@@ -1,0 +1,7 @@
+{
+	"disposition": "note",
+	"reason": null,
+	"criterion_quote": "Texture race: starting 20 mm above field capacity with no watering and ET zeroed, sand is back within 1 mm of capacity in ~1 day (≤ 30 h) while clay takes ~2.5 days (≥ 54 h).",
+	"evidence_citation": "src/lib/irrigation/soilclock.test.ts",
+	"summary": "The ticket's own sand drainage half-life of 12 h puts a 20 mm surplus back within 1 mm of field capacity at 52 h, not the 30 h the criterion asks for, so the race test asserts the measured 52 h against clay's 260 h instead."
+}
