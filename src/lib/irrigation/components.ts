@@ -1,0 +1,353 @@
+/**
+ * The component-first hardware vocabulary for drip planning: what pipe classes
+ * exist, what fittings join them, what devices put water on the ground, where
+ * the water comes in, and what sits between the tap and the first lateral.
+ *
+ * Numbers come from docs/knowledge/irrigation-numbers.md (extension guidance +
+ * manufacturer spec sheets) and are rounded planning figures in the same spirit
+ * as catalog.ts — this is a layout tool, not a hydraulic calculator.
+ *
+ * Units follow types.ts: meters, y-down, pressure in kPa, pipe flow and device
+ * flow in liters/hour (Lph), supply flow in liters/minute (Lpm).
+ */
+import type { Vec2 } from './types';
+
+// ---------------------------------------------------------------------------
+// Pipe
+// ---------------------------------------------------------------------------
+
+/**
+ * The four pipe classes a drip network is built from, coarsest to finest:
+ * the buried poly mainline, the ½″ poly lateral, the ¼″ micro feeder that
+ * jumps off it, and inline drip tape for row planting.
+ */
+export type PipeClass = 'mainline' | 'lateral-13mm' | 'feeder-6mm' | 'drip-tape';
+
+/** Hydraulic envelope of one pipe class. */
+export interface PipeSpec {
+	/** Inside diameter, millimeters — the dimension Hazen-Williams wants. */
+	innerDiameterMm: number;
+	/** Most flow this class should ever carry, liters/hour. */
+	maxFlowLph: number;
+	/** Longest single run off one feed point, meters. */
+	maxRunM: number;
+	/** Hazen-Williams roughness coefficient C. */
+	hazenWilliamsC: number;
+}
+
+/**
+ * Pipe specs, all polyethylene (Hazen-Williams **C = 140**; irrigation-numbers.md
+ * "Hydraulics"). Caps:
+ * - `mainline` — 1″ poly, Hunter chart cap 13 GPM ≈ 2950 Lph; run kept to 100 m
+ *   so meter-side loss stays inside the ≤10%-of-static budget (Rain Bird Step 4).
+ * - `lateral-13mm` — ½″ poly drip lateral, 200 GPH ≈ 750 Lph, **max run 60 m**
+ *   (the ½″ lateral guidance already encoded as catalog.ts `MAX_RUN_M`).
+ * - `feeder-6mm` — ¼″ micro-tubing spur, ~120 Lph and short by design; past
+ *   ~9 m the pressure at the last emitter falls out of its working range.
+ * - `drip-tape` — 5/8″ 8 mil at nominal 8 psi (55 kPa). The 90% EU tables
+ *   (Rivulis, 595 ft @ 0.34 gpm/100 ft) simplify here to **150 m at 0.3 m
+ *   emitter spacing**; 500 emitters × 2.2 Lph = 1100 Lph at the inlet.
+ */
+export const PIPE_CLASSES: Readonly<Record<PipeClass, PipeSpec>> = {
+	mainline: { innerDiameterMm: 25.4, maxFlowLph: 2950, maxRunM: 100, hazenWilliamsC: 140 },
+	'lateral-13mm': { innerDiameterMm: 13.6, maxFlowLph: 750, maxRunM: 60, hazenWilliamsC: 140 },
+	'feeder-6mm': { innerDiameterMm: 6, maxFlowLph: 120, maxRunM: 9, hazenWilliamsC: 140 },
+	'drip-tape': { innerDiameterMm: 15.9, maxFlowLph: 1100, maxRunM: 150, hazenWilliamsC: 140 }
+} as const;
+
+/** Every pipe class, in coarsest-to-finest order. */
+export const PIPE_CLASS_ORDER: readonly PipeClass[] = [
+	'mainline',
+	'lateral-13mm',
+	'feeder-6mm',
+	'drip-tape'
+] as const;
+
+/** Look up a pipe class, loudly. */
+export function pipeSpec(cls: PipeClass): PipeSpec {
+	const spec = PIPE_CLASSES[cls];
+	if (!spec) throw new Error(`unknown pipe class: ${cls}`);
+	return spec;
+}
+
+// ---------------------------------------------------------------------------
+// Fittings
+// ---------------------------------------------------------------------------
+
+/**
+ * How pipe runs are joined, turned, split and closed. `valve` is the fitting
+ * seat in a run (a ball or solenoid valve body); the control-zone valve stage
+ * below is the same part in its assembly position.
+ */
+export type FittingKind = 'elbow' | 'tee' | 'cross' | 'coupler' | 'valve' | 'flush-end';
+
+/** Every fitting kind, stable order (BOM lines list in this order). */
+export const FITTING_KINDS: readonly FittingKind[] = [
+	'elbow',
+	'tee',
+	'cross',
+	'coupler',
+	'valve',
+	'flush-end'
+] as const;
+
+/**
+ * Pipe ports per fitting — how many tubing connections it terminates. Used to
+ * turn a solved cell's N/E/S/W connection count into a fitting choice, and to
+ * check a flush end really does close the run (NRCS CPS 441 requires a flush
+ * end or flush manifold on every drip lateral).
+ */
+export const FITTING_PORTS: Readonly<Record<FittingKind, number>> = {
+	elbow: 2,
+	tee: 3,
+	cross: 4,
+	coupler: 2,
+	valve: 2,
+	'flush-end': 1
+} as const;
+
+// ---------------------------------------------------------------------------
+// Devices
+// ---------------------------------------------------------------------------
+
+/** One measured point of a device's flow curve. */
+export interface FlowPoint {
+	/** Inlet pressure, kilopascals. */
+	kPa: number;
+	/** Discharge at that pressure, liters/hour. */
+	lph: number;
+}
+
+/** What actually emits water at the end of a run. */
+export type DeviceKind =
+	'emitter-pc' | 'emitter-basic' | 'flag-emitter' | 'bubbler' | 'micro-spray' | 'inline-tape';
+
+/** Discharge behaviour and wetted footprint of one device. */
+export interface DeviceSpec {
+	/**
+	 * Flow curve, ascending by `kPa`, spanning the device's working range.
+	 * Pressure-compensating devices are flat across it; the rest follow
+	 * roughly q ∝ √P (turbulent-path emitters).
+	 */
+	flowLphAtPressure: readonly FlowPoint[];
+	/** True when the device holds flow flat across its whole listed range. */
+	pressureCompensating: boolean;
+	/** How far one device wets sideways, meters. Omitted where it depends on soil alone. */
+	wettedRadiusM?: number;
+}
+
+/**
+ * Device catalog. Sources:
+ * - `emitter-pc` — pressure-compensating button emitter, **4 Lph flat over
+ *   100–350 kPa** (the PC emitter already assumed by catalog.ts `EMITTER_LPH`;
+ *   Rain Bird Xeri-Bug PC class).
+ * - `emitter-basic` — non-compensating turbulent emitter, ~2 Lph at 100 kPa
+ *   rising as √P; keep ≥ 15 psi (103 kPa) at the end of the run (Rain Bird /
+ *   NRCS point-emitter guidance).
+ * - `flag-emitter` — take-apart flag emitter, non-compensating, ~1 GPH class.
+ * - `bubbler` — pressure-compensating tree/shrub bubbler, **30 Lph** flat
+ *   (Rain Bird 1400-series class); floods a basin rather than spraying.
+ * - `micro-spray` — non-compensating micro-spray on a ¼″ feeder, ~40 Lph at
+ *   200 kPa with a ~1.5 m throw.
+ * - `inline-tape` — one tape outlet at **0.3 m spacing, 2.2 Lph at the 8 psi
+ *   (55 kPa) nominal**, curve spanning the tape's 4–15 psi window
+ *   (irrigation-numbers.md "Drip / tape").
+ */
+export const DEVICE_CATALOG: Readonly<Record<DeviceKind, DeviceSpec>> = {
+	'emitter-pc': {
+		flowLphAtPressure: [
+			{ kPa: 100, lph: 4 },
+			{ kPa: 150, lph: 4 },
+			{ kPa: 200, lph: 4 },
+			{ kPa: 250, lph: 4 },
+			{ kPa: 300, lph: 4 },
+			{ kPa: 350, lph: 4 }
+		],
+		pressureCompensating: true,
+		wettedRadiusM: 0.35
+	},
+	'emitter-basic': {
+		flowLphAtPressure: [
+			{ kPa: 100, lph: 2 },
+			{ kPa: 150, lph: 2.4 },
+			{ kPa: 200, lph: 2.8 },
+			{ kPa: 250, lph: 3.2 },
+			{ kPa: 300, lph: 3.5 },
+			{ kPa: 350, lph: 3.7 }
+		],
+		pressureCompensating: false,
+		wettedRadiusM: 0.35
+	},
+	'flag-emitter': {
+		flowLphAtPressure: [
+			{ kPa: 100, lph: 2.6 },
+			{ kPa: 150, lph: 3.2 },
+			{ kPa: 200, lph: 3.7 },
+			{ kPa: 250, lph: 4.1 },
+			{ kPa: 300, lph: 4.5 },
+			{ kPa: 350, lph: 4.9 }
+		],
+		pressureCompensating: false,
+		wettedRadiusM: 0.35
+	},
+	bubbler: {
+		flowLphAtPressure: [
+			{ kPa: 100, lph: 30 },
+			{ kPa: 150, lph: 30 },
+			{ kPa: 200, lph: 30 },
+			{ kPa: 250, lph: 30 },
+			{ kPa: 300, lph: 30 },
+			{ kPa: 350, lph: 30 }
+		],
+		pressureCompensating: true,
+		wettedRadiusM: 0.6
+	},
+	'micro-spray': {
+		flowLphAtPressure: [
+			{ kPa: 100, lph: 28 },
+			{ kPa: 150, lph: 34.6 },
+			{ kPa: 200, lph: 40 },
+			{ kPa: 250, lph: 44.7 },
+			{ kPa: 300, lph: 49 },
+			{ kPa: 350, lph: 52.9 }
+		],
+		pressureCompensating: false,
+		wettedRadiusM: 1.5
+	},
+	'inline-tape': {
+		flowLphAtPressure: [
+			{ kPa: 28, lph: 1.6 },
+			{ kPa: 40, lph: 1.9 },
+			{ kPa: 55, lph: 2.2 },
+			{ kPa: 70, lph: 2.5 },
+			{ kPa: 103, lph: 3 }
+		],
+		pressureCompensating: false,
+		wettedRadiusM: 0.25
+	}
+} as const;
+
+/** Every device kind, stable order. */
+export const DEVICE_KINDS: readonly DeviceKind[] = [
+	'emitter-pc',
+	'emitter-basic',
+	'flag-emitter',
+	'bubbler',
+	'micro-spray',
+	'inline-tape'
+] as const;
+
+/** Look up a device, loudly. */
+export function deviceSpec(kind: DeviceKind): DeviceSpec {
+	const spec = DEVICE_CATALOG[kind];
+	if (!spec) throw new Error(`unknown device kind: ${kind}`);
+	return spec;
+}
+
+/** Emitter spacing along drip tape, meters — the spacing its 2.2 Lph outlet is quoted at. */
+export const TAPE_EMITTER_SPACING_M = 0.3;
+
+// ---------------------------------------------------------------------------
+// Source
+// ---------------------------------------------------------------------------
+
+/**
+ * Where the water enters the plan: the hose bib / point of connection, and
+ * what it can deliver. Static pressure is what the tap reads with nothing
+ * running; the control-zone regulator knocks it down to the zone's working
+ * pressure (irrigation-numbers.md "Water supply / design capacity").
+ */
+export interface SourceSpec {
+	/** Position in plan-local meters (y down). */
+	at: Vec2;
+	/**
+	 * Which way the bib points, degrees from +x, clockwise on screen. The first
+	 * pipe segment may only leave the source in this direction — you cannot bend
+	 * tubing back through the wall the tap is mounted on.
+	 */
+	facingDeg: number;
+	/** Static pressure at the tap, kilopascals. */
+	staticKPa: number;
+	/** Most flow the supply may be asked for, liters/minute (≤ 75% of meter safe flow). */
+	maxFlowLpm: number;
+}
+
+// ---------------------------------------------------------------------------
+// Control zone
+// ---------------------------------------------------------------------------
+
+/**
+ * The assembly between the tap and the first lateral, in flow order:
+ * **backflow → valve → filter → regulator → header** (Colorado State fs 4.702;
+ * Rain Bird control-zone kits; irrigation-numbers.md POC assembly order).
+ * The order is a safety property, not a preference: the filter must sit
+ * upstream of the regulator so grit never reaches its seat, and the backflow
+ * preventer must sit upstream of everything.
+ */
+export type ControlZoneStage = 'backflow' | 'valve' | 'filter' | 'regulator' | 'header';
+
+/** The fixed flow order of a control zone. Never reorder. */
+export const CONTROL_ZONE_STAGE_ORDER: readonly ControlZoneStage[] = [
+	'backflow',
+	'valve',
+	'filter',
+	'regulator',
+	'header'
+] as const;
+
+/** One stage of the assembly, carrying the setting that stage is specified by. */
+export type ControlZoneComponent =
+	| { stage: 'backflow' }
+	| { stage: 'valve' }
+	| { stage: 'filter'; mesh: number }
+	| { stage: 'regulator'; kPa: number }
+	| { stage: 'header'; pipe: PipeClass };
+
+/** Which kind of drip zone the kit is feeding — it sets the regulator. */
+export type DripZoneStyle = 'tape' | 'point-emitter';
+
+/** A control-zone kit: its components in flow order, plus the two settings worth naming. */
+export interface ControlZoneKit {
+	style: DripZoneStyle;
+	/** Components in flow order — always matches `CONTROL_ZONE_STAGE_ORDER`. */
+	components: readonly ControlZoneComponent[];
+	/** Filter mesh number. */
+	filterMesh: number;
+	/** Regulator outlet pressure, kilopascals. */
+	regulatorKPa: number;
+}
+
+/** Default filter for drip: **150 mesh** (150–200 mesh for tape; Rivulis, NRCS CPS 441). */
+export const DEFAULT_FILTER_MESH = 150;
+
+/** Tape regulator: **55 kPa (8 psi)** — tape's nominal, and mandatory preset (Rivulis; Penn State). */
+export const TAPE_REGULATOR_KPA = 55;
+
+/** Point-emitter regulator: **170 kPa (25 psi)** — inside the 15–50 psi emitter window (Rain Bird). */
+export const POINT_EMITTER_REGULATOR_KPA = 170;
+
+const kitFor = (style: DripZoneStyle, regulatorKPa: number): ControlZoneKit => ({
+	style,
+	components: [
+		{ stage: 'backflow' },
+		{ stage: 'valve' },
+		{ stage: 'filter', mesh: DEFAULT_FILTER_MESH },
+		{ stage: 'regulator', kPa: regulatorKPa },
+		{ stage: 'header', pipe: 'lateral-13mm' }
+	],
+	filterMesh: DEFAULT_FILTER_MESH,
+	regulatorKPa
+});
+
+/** The stock control-zone kits, one per zone style. */
+export const CONTROL_ZONE_KITS: Readonly<Record<DripZoneStyle, ControlZoneKit>> = {
+	tape: kitFor('tape', TAPE_REGULATOR_KPA),
+	'point-emitter': kitFor('point-emitter', POINT_EMITTER_REGULATOR_KPA)
+} as const;
+
+/** The stock kit for a zone style. */
+export function controlZoneKit(style: DripZoneStyle): ControlZoneKit {
+	const kit = CONTROL_ZONE_KITS[style];
+	if (!kit) throw new Error(`unknown drip zone style: ${style}`);
+	return kit;
+}
