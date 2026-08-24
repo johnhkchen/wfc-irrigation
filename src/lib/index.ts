@@ -7,6 +7,16 @@ export { layoutSprinklerZone } from './irrigation/heads';
 export { buildDripInput, solveDrip, validateNetwork } from './irrigation/wfc';
 export type { DripInput } from './irrigation/wfc';
 export { analyze, sprinklerRateAt } from './irrigation/analysis';
+export { simulate, defaultProgram } from './irrigation/soilclock';
+export type { ScheduledRun, MoistureSeries, SimulateOptions } from './irrigation/soilclock';
+export {
+	AWC_MM_PER_M,
+	ROOT_DEPTH_M,
+	INTAKE_MM_PER_HR,
+	DRAIN_HALF_LIFE_H,
+	ETO_MM_PER_DAY,
+	PLOT_KL
+} from './irrigation/soilclock';
 export { buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';
