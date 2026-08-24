@@ -351,3 +351,67 @@ export function controlZoneKit(style: DripZoneStyle): ControlZoneKit {
 	if (!kit) throw new Error(`unknown drip zone style: ${style}`);
 	return kit;
 }
+
+// ---------------------------------------------------------------------------
+// Materialized system — the typed part graph a solved network turns into
+// ---------------------------------------------------------------------------
+
+/** One straight run of pipe between two points, plan-local meters. */
+export interface PipeSegment {
+	id: string;
+	class: PipeClass;
+	/** Upstream end (towards the kit). */
+	from: Vec2;
+	/** Downstream end. */
+	to: Vec2;
+	lengthM: number;
+}
+
+/** One placed fitting: where pipe turns, splits or crosses. */
+export interface Fitting {
+	id: string;
+	kind: FittingKind;
+	at: Vec2;
+}
+
+/** One placed device, with the flow it is planned at (liters/hour). */
+export interface PlacedDevice {
+	id: string;
+	kind: DeviceKind;
+	at: Vec2;
+	flowLph: number;
+}
+
+/** Which list a part lives in — the discriminator of a `DripPartRef`. */
+export type DripPartKind = 'kit' | 'segment' | 'fitting' | 'device';
+
+/** A reference to one part of a `DripSystem`. Ids are unique within their kind. */
+export interface DripPartRef {
+	kind: DripPartKind;
+	id: string;
+}
+
+/**
+ * One tree edge: `child` is fed by `parent`. Following `parent` from any part
+ * reaches the kit in finitely many steps — that is what lets a caller walk a
+ * device back to the valve it hangs off.
+ */
+export interface DripEdge {
+	child: DripPartRef;
+	parent: DripPartRef;
+}
+
+/**
+ * A solved drip network expressed as parts you can buy and plumb: the control
+ * zone at the tap, the pipe runs, the fittings joining them, the devices at the
+ * ends, and the tree that says what feeds what.
+ */
+export interface DripSystem {
+	zoneId: string;
+	kit: ControlZoneKit;
+	segments: PipeSegment[];
+	fittings: Fitting[];
+	devices: PlacedDevice[];
+	edges: DripEdge[];
+	notes: string[];
+}
