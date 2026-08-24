@@ -1,0 +1,259 @@
+/**
+ * Domain types for the irrigation planner.
+ *
+ * Conventions (every module in src/lib/irrigation follows these):
+ * - Units are METERS in plan-local coordinates: x grows right, y grows DOWN
+ *   (screen space — SVG renders these coordinates directly).
+ * - Angles are DEGREES, measured from the +x axis, increasing CLOCKWISE on
+ *   screen (which is the mathematically positive direction when y points down).
+ * - Water volume is LITERS, application depth is MILLIMETERS.
+ * - Flow is liters/minute (Lpm) for supply and heads, liters/hour (Lph) for
+ *   drip emitters — matching how the hardware is actually labeled.
+ * - Rings are simple polygons (no holes), vertices in order, NOT closed
+ *   (first vertex is not repeated at the end).
+ */
+
+export type Vec2 = readonly [number, number];
+
+/** Simple polygon boundary: ordered vertices, first not repeated at the end. */
+export type Ring = Vec2[];
+
+/** What a piece of ground is. Watering targets and rendering both key off this. */
+export type PlotKind = 'lawn' | 'bed' | 'tree-well' | 'structure' | 'paving';
+
+/** One contiguous piece of the yard: a lawn, a bed, a tree well, the house, a path. */
+export interface Plot {
+	id: string;
+	name: string;
+	kind: PlotKind;
+	ring: Ring;
+}
+
+export type SoilTexture = 'sand' | 'loam' | 'clay';
+
+/**
+ * What you can actually measure at the house: pressure on a hose-bib gauge,
+ * the size stamped on the water meter, and the buried line that feeds it.
+ */
+export interface SupplyMeasurement {
+	/** Static (no-flow) pressure at the point of connection, kPa. */
+	staticKPa: number;
+	/** Nominal water-meter size, mm (15 = 5/8″, 20 = 3/4″, 25 = 1″). */
+	meterSizeMm: 15 | 20 | 25;
+	/** The service line from the meter to the point of connection. */
+	serviceLine: {
+		/** Inside diameter, mm. */
+		diameterMm: number;
+		material: 'pvc' | 'poly';
+		/** Run length, meters. */
+		lengthM: number;
+	};
+}
+
+/** What that supply can safely give the irrigation system. */
+export interface DesignCapacity {
+	/** Flow the system may draw, liters/minute. */
+	maxFlowLpm: number;
+	/** Pressure left to work with at the point of connection, kPa. */
+	workingKPa: number;
+	/** Plain-voice explanation of what bound the numbers. */
+	notes: string[];
+}
+
+/** The property being planned. */
+export interface Yard {
+	id: string;
+	name: string;
+	/** Bounding size [width, height] in meters; all plot coordinates live in [0,w]x[0,h]. */
+	size: Vec2;
+	plots: Plot[];
+	/** Point of connection — the spigot/valve manifold everything runs from. */
+	poc: Vec2;
+	/** Flow available at the POC, liters/minute. Fallback when `supply` is absent. */
+	supplyLpm: number;
+	/**
+	 * Measured supply at the house. When present, design capacity is derived
+	 * from it (see supply.ts) instead of trusting `supplyLpm`.
+	 */
+	supply?: SupplyMeasurement;
+	soil: SoilTexture;
+}
+
+export type WateringMethod = 'spray' | 'rotor' | 'drip';
+
+/** How often and how long a zone runs. */
+export interface Regimen {
+	/** Minutes per run. */
+	minutes: number;
+	/** Runs per week. */
+	runsPerWeek: number;
+}
+
+/** A hydrozone: plots that share one valve and one schedule. */
+export interface Hydrozone {
+	id: string;
+	name: string;
+	method: WateringMethod;
+	plotIds: string[];
+	regimen: Regimen;
+}
+
+// ---------------------------------------------------------------------------
+// Sprinklers (lawns)
+// ---------------------------------------------------------------------------
+
+/** A sprinkler head product: how far it throws and how hard it rains. */
+export interface HeadModel {
+	id: string;
+	name: string;
+	kind: Exclude<WateringMethod, 'drip'>;
+	/** Throw radius in meters. Head-to-head spacing means lattice spacing <= this. */
+	radiusM: number;
+	/**
+	 * Nominal field precipitation rate (mm/hr) when laid out head-to-head at
+	 * full overlap — the number on the spec sheet, not the single-head peak.
+	 */
+	precipMmPerHr: number;
+	/** Flow of a FULL-CIRCLE head at the nominal radiusM, liters/minute. Matched precipitation: flow scales with thrown area (radius²) and arc/360. */
+	fullCircleFlowLpm: number;
+	/**
+	 * Nozzle throws available for this body (meters), smallest to largest.
+	 * The layout engine picks the nozzle whose (adjustable) throw equals the
+	 * lattice spacing, so each head's water ends at its neighbor heads.
+	 */
+	nozzleRadiiM: number[];
+}
+
+/** One placed sprinkler head. */
+export interface SprinklerHead {
+	id: string;
+	zoneId: string;
+	plotId: string;
+	at: Vec2;
+	modelId: string;
+	/**
+	 * This head's actual set throw, meters: its nozzle dialed to the lattice
+	 * spacing so the stream ends at the neighboring heads (head-to-head).
+	 */
+	radiusM: number;
+	/** Start of the watered arc, degrees (see angle convention above). */
+	arcStartDeg: number;
+	/** Angular width of the watered arc, degrees; 360 = full circle. */
+	arcDeg: number;
+	/** Matched-precipitation flow: fullCircleFlowLpm * (radiusM/model.radiusM)² * arcDeg / 360. */
+	flowLpm: number;
+}
+
+/** The head layout for one zone. */
+export interface SprinklerLayout {
+	zoneId: string;
+	modelId: string;
+	heads: SprinklerHead[];
+	/** Actual lattice spacing used per axis after stretch-to-fit, meters (max across plots). */
+	spacingM: number;
+	notes: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Drip (beds, tree wells) — laid out by the banded WFC solver
+// ---------------------------------------------------------------------------
+
+/** A raster of cells over (part of) the yard. Cell (c,r) covers origin + [c,r]*cellM .. +cellM. */
+export interface GridSpec {
+	origin: Vec2;
+	cellM: number;
+	cols: number;
+	rows: number;
+}
+
+/** Bitmask for tubing connections out of a cell. */
+export const N = 1,
+	E = 2,
+	S = 4,
+	W = 8;
+
+/** One cell of laid tubing. */
+export interface DripCell {
+	col: number;
+	row: number;
+	/** Bitmask of N/E/S/W tubing connections. */
+	connections: number;
+	/**
+	 * Distance band from the source, counted in cells. Band 0 is the source.
+	 * Every non-source pipe cell has exactly one connected neighbor at band-1
+	 * (its parent) — this is what guarantees the network is a connected tree.
+	 */
+	band: number;
+	/** True if this cell hosts a drip emitter. */
+	emitter: boolean;
+}
+
+/** A solved drip network for one zone. */
+export interface DripNetwork {
+	zoneId: string;
+	grid: GridSpec;
+	/** Cell coordinates of the band-0 source. */
+	source: { col: number; row: number };
+	/** Only cells that carry tubing. */
+	cells: DripCell[];
+	/** Flow of each emitter, liters/hour. */
+	emitterLph: number;
+	/** Total tubing length, meters. */
+	tubingM: number;
+	fittings: { elbows: number; tees: number; crosses: number };
+	/** Solver attempts consumed (restarts + samples). */
+	attempts: number;
+	notes: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Water analysis
+// ---------------------------------------------------------------------------
+
+/** Weekly applied-water raster. */
+export interface AnalysisGrid extends GridSpec {
+	/** mm of water per week per cell, row-major (r * cols + c). NaN = outside every watered plot. */
+	mmPerWeek: Float32Array;
+}
+
+export type ZoneVerdict = 'under' | 'ok' | 'over';
+
+/** How one zone's watering came out. */
+export interface ZoneStats {
+	zoneId: string;
+	/** Depth stats over the zone's plot area, mm/week. */
+	minMm: number;
+	avgMm: number;
+	maxMm: number;
+	/**
+	 * Lower-quartile distribution uniformity (industry DU_LQ): mean of the
+	 * driest quarter divided by the overall mean. 1.0 = perfectly even;
+	 * 0.7+ is considered good for sprinklers.
+	 */
+	duLq: number;
+	/** Total water this zone puts down in a week, liters. */
+	litersPerWeek: number;
+	/** Instantaneous demand while the zone runs, liters/minute. */
+	flowLpm: number;
+	/** What its plots want, mm/week (from PlotKind targets). */
+	targetMmPerWeek: number;
+	verdict: ZoneVerdict;
+	notes: string[];
+}
+
+export interface WaterReport {
+	grid: AnalysisGrid;
+	zones: ZoneStats[];
+}
+
+// ---------------------------------------------------------------------------
+// The whole plan
+// ---------------------------------------------------------------------------
+
+export interface IrrigationPlan {
+	yard: Yard;
+	zones: Hydrozone[];
+	sprinklers: SprinklerLayout[];
+	dripNets: DripNetwork[];
+	report: WaterReport;
+}
