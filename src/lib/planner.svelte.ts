@@ -48,6 +48,8 @@ import { DEFAULT_WINDOW, programForPlan } from './irrigation/program.ts';
 import type { Program } from './irrigation/program.ts';
 import { buildStations } from './irrigation/stations.ts';
 import type { Station } from './irrigation/stations.ts';
+import { mergeZones, suggestZoneMerges } from './irrigation/unify.ts';
+import type { MergeSuggestion } from './irrigation/unify.ts';
 import { buildTargetRaster, momentLabel, renderHeatmap, renderMoistureFrame } from './heatmap.ts';
 import type { Heatmap, HeatmapMode } from './heatmap.ts';
 import {
@@ -312,6 +314,28 @@ export class Planner {
 		const i = this.zones.findIndex((z) => z.id === zoneId);
 		if (i < 0) return;
 		this.zones.splice(i, 1);
+		this.requestRebuild();
+	}
+
+	/**
+	 * Neighboring zones that want the same water and could share one valve —
+	 * see unify.ts for what "the same" has to mean before this says so.
+	 */
+	merges: MergeSuggestion[] = $derived(suggestZoneMerges(this.zones, this.yard));
+
+	/**
+	 * Unite the zones a suggestion names. The first zone is the keeper: it holds
+	 * on to its id, and so to its palette slot — a zone's color follows the zone
+	 * and is never repainted. It takes on every plot of the zones folded in and
+	 * the longest of their schedules (unify.ts), which then go.
+	 *
+	 * A stale suggestion (a zone already gone) shrinks to whatever it still
+	 * names; fewer than two zones left is nothing to do.
+	 */
+	applyMerge(suggestion: MergeSuggestion): void {
+		const united = mergeZones(this.zones, suggestion);
+		if (united === this.zones) return;
+		this.zones = united;
 		this.requestRebuild();
 	}
 
