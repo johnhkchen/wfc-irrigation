@@ -107,6 +107,18 @@ export interface DripInput {
 	 * they keep.
 	 */
 	selectBy?: 'installer' | 'surveyor';
+	/**
+	 * What a direction change costs the deterministic router's fan-out,
+	 * overriding {@link TURN_COST}. A non-negative INTEGER, like every other
+	 * price on that grid — a fraction would put the priority queue's comparisons
+	 * at the mercy of a rounding bit and cost the router its determinism.
+	 *
+	 * Only a test standing up the pre-T-014-02 control (`turnCost: 0`, the
+	 * turn-blind Dijkstra) has any business setting this. Routing only: no hard
+	 * rule, no domain and no validator reads it, and the banded-WFC solver does
+	 * not read it at all.
+	 */
+	turnCost?: number;
 }
 
 // ---------------------------------------------------------------------------

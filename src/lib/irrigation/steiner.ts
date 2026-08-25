@@ -14,7 +14,11 @@
  * splice in the whole shortest path to it. "Most cheaply" is a Dijkstra fanned
  * out from EVERY cell already in the tree at once, so a terminal is measured
  * against the nearest pipe rather than against the source — which is the whole
- * difference between a tree and a fan of separate runs. Entering a cell that
+ * difference between a tree and a fan of separate runs. It fans out over
+ * (cell, incoming direction) rather than over cells, so that carrying straight
+ * on through a cell costs what the cell costs and turning in it costs
+ * {@link TURN_COST} more: an installer pulls straight runs, and a staircase and
+ * a straight pull are otherwise the same number of cells. Entering a cell that
  * touches the existing tree costs {@link ADJACENT_COST} where an open cell
  * costs {@link OPEN_COST}: paths that hug pipe already in the ground are
  * cheaper than paths through open dirt, so parallel runs collapse onto shared
@@ -33,9 +37,11 @@
  * whole grid to itself, and everything after it had to work around that first
  * run. {@link improveSteiner} fixes what it can after the fact — it pulls each
  * terminal's private branch back out and re-routes it against the tree the
- * others built, keeping the new route only when it is strictly shorter, and it
- * runs the whole build a second time joining the FARTHEST terminal first, then
- * ships whichever of the two trees carries less tubing. Both halves are
+ * others built, keeping the new route only when the INSTALLER is better off
+ * (`installerScore`, not raw meters, so the pass never trades one long run for
+ * two short jogs), and it runs the whole build a second time joining the
+ * FARTHEST terminal first, then ships whichever of the two trees is the
+ * cheaper install. Both halves are
  * deterministic and rng-free, so the refined tree is still one network per
  * input, and refining an already-refined tree changes nothing.
  *
@@ -101,6 +107,30 @@ export const ADJACENT_COST = 9;
  */
 export const SHARED_COST = 2;
 
+/**
+ * What it costs to change direction in a cell: **15**, an integer like every
+ * other price here so the priority queue never compares a rounding bit.
+ *
+ * The Dijkstra below prices cells, and a path that stair-steps across a yard
+ * touches exactly as many cells as one that runs straight — so without this
+ * the two are the same route and the search picks between them on a tie. They
+ * are not the same route to the person laying the pipe. Every direction change
+ * is a bend stake driven, a coil fought straight again, or a fitting cut, and
+ * an installer will walk a longer straight run rather than jog.
+ *
+ * Fifteen is a turn priced at **1.5 open cells** ({@link OPEN_COST} = 10),
+ * which is {@link ELBOW_COST}'s scale against a meter of tubing carried onto
+ * this grid: a turn is worth a real detour and never worth a long one. Small
+ * enough that a run still bends around a keep-out without hesitating; large
+ * enough that the staircase never wins a tie.
+ */
+export const TURN_COST = 15;
+
+/** States per cell in the fan-out: one per incoming direction, plus "no turn owed". */
+const DIRS = 5;
+/** The state a tree cell starts in — nothing was entered, so nothing is a turn. */
+const FREE_DIR = 4;
+
 /** Stand-in for "nothing has been dug yet" — indexing it always reads 0. */
 const EMPTY_OPEN = new Uint8Array(0);
 
@@ -134,14 +164,28 @@ class RouteState {
 	readonly kids: Int32Array;
 	/** How many tree cells share an edge with this cell. */
 	readonly adj: Int32Array;
-	/** Whose fan-out reached a cell, filled by {@link dijkstra}. */
+	/**
+	 * Which STATE a state was reached from, filled by {@link dijkstra}: index
+	 * `i * DIRS + d`, where `d` is the direction the run was travelling when it
+	 * entered cell `i` ({@link FREE_DIR} at a cell it started on).
+	 */
 	readonly from: Int32Array;
+	/**
+	 * The tree cell the last {@link pathTo} hangs its path off — the cell one
+	 * hop back from `path[0]`, already carrying pipe. -1 before any path is read.
+	 */
+	attach = -1;
 	size = 0;
 
 	private readonly SPAN: number;
+	private readonly turn: number;
 	private readonly key: Float64Array;
 	private readonly depth: Int32Array;
 	private readonly settledFlag: Uint8Array;
+	/** 1 once the CHEAPEST state of a cell has settled — what `settled` reports. */
+	private readonly cellDone: Uint8Array;
+	/** The state the last {@link dijkstra} settled its returned target in. */
+	private hitState = -1;
 	private readonly heapD: Float64Array;
 	private readonly heapI: Int32Array;
 	private heapLen = 0;
@@ -150,16 +194,18 @@ class RouteState {
 		readonly cols: number,
 		readonly rows: number,
 		readonly passable: Uint8Array,
-		readonly open: Uint8Array
+		readonly open: Uint8Array,
+		turnCost: number = TURN_COST
 	) {
 		const n = cols * rows;
 		this.n = n;
+		this.turn = turnCost;
 		this.inTree = new Uint8Array(n);
 		this.band = new Int32Array(n).fill(-1);
 		this.parent = new Int32Array(n).fill(-1);
 		this.kids = new Int32Array(n);
 		this.adj = new Int32Array(n);
-		this.from = new Int32Array(n).fill(-1);
+		this.from = new Int32Array(n * DIRS).fill(-1);
 		// The Dijkstra key is lexicographic — path cost first, then how deep the
 		// cell would hang off the source — packed into one number as
 		// `cost * (n + 1) + depth`. Cost decides; depth only breaks its ties, and
@@ -168,13 +214,15 @@ class RouteState {
 		// cost the same tubing, but the snake spends the whole band budget and
 		// the comb spends almost none.
 		this.SPAN = n + 1;
-		this.key = new Float64Array(n);
-		this.depth = new Int32Array(n);
-		this.settledFlag = new Uint8Array(n);
-		// Every cell is pushed once as a tree source plus at most once per
-		// incoming edge, so five slots a cell is a ceiling the queue cannot reach.
-		this.heapD = new Float64Array(n * 5 + 8);
-		this.heapI = new Int32Array(n * 5 + 8);
+		this.key = new Float64Array(n * DIRS);
+		this.depth = new Int32Array(n * DIRS);
+		this.settledFlag = new Uint8Array(n * DIRS);
+		this.cellDone = new Uint8Array(n);
+		// A state is pushed once as a tree source plus at most once per state of
+		// the one cell that can enter it in that direction, so DIRS slots a state
+		// is a ceiling the queue cannot reach.
+		this.heapD = new Float64Array(n * DIRS * DIRS + 8);
+		this.heapI = new Int32Array(n * DIRS * DIRS + 8);
 	}
 
 	inGrid(c: number, r: number): boolean {
@@ -215,7 +263,7 @@ class RouteState {
 	}
 
 	settled(i: number): boolean {
-		return this.settledFlag[i] === 1;
+		return this.cellDone[i] === 1;
 	}
 
 	private less(a: number, b: number): boolean {
@@ -269,35 +317,70 @@ class RouteState {
 	}
 
 	/**
+	 * The heading the pipe already runs on into tree cell `i` — the direction its
+	 * parent edge points. {@link FREE_DIR} at the source, which no run enters.
+	 */
+	private headingInto(i: number): number {
+		const p = this.parent[i];
+		if (p < 0) return FREE_DIR;
+		const pc = p % this.cols,
+			pr = (p / this.cols) | 0;
+		for (let d = 0; d < 4; d++) if ((pr + DR[d]) * this.cols + (pc + DC[d]) === i) return d;
+		return FREE_DIR;
+	}
+
+	/**
 	 * Multi-source Dijkstra over passable ground with every tree cell a source
 	 * at cost 0. Returns the first target to settle — the one the tree reaches
 	 * most cheaply, then most shallowly, then by lowest index — or, at
 	 * `farthest`, the LAST one to settle after the whole grid is exhausted.
 	 * -1 when no target is reachable at all.
+	 *
+	 * The search is over (cell, incoming direction), not cells: carrying on
+	 * straight through a cell costs what the cell costs, and turning in it costs
+	 * that plus {@link TURN_COST}. Same grid, same prices, same tie order — a
+	 * staircase and a straight pull simply stop being the same route. A tree
+	 * cell is entered from nowhere, so its first step out is never a turn.
 	 */
 	dijkstra(isTarget: (i: number) => boolean, farthest = false): number {
-		const { n, cols, passable, open, inTree, band, adj, from, key, depth, SPAN } = this;
+		const { n, cols, passable, open, inTree, band, adj, from, key, depth, SPAN, turn } = this;
 		key.fill(Infinity);
 		depth.fill(0);
 		from.fill(-1);
 		this.settledFlag.fill(0);
+		this.cellDone.fill(0);
 		this.heapLen = 0;
+		this.hitState = -1;
 		for (let i = 0; i < n; i++)
 			if (inTree[i]) {
-				depth[i] = band[i];
-				key[i] = band[i]; // cost 0, depth = the band it already has
-				this.push(key[i], i);
+				const s = i * DIRS + this.headingInto(i);
+				depth[s] = band[i];
+				key[s] = band[i]; // cost 0, depth = the band it already has
+				this.push(key[s], s);
 			}
 		let last = -1;
+		let lastState = -1;
 		while (this.heapLen > 0) {
-			const i = this.pop();
-			if (this.settledFlag[i]) continue;
-			this.settledFlag[i] = 1;
-			if (isTarget(i)) {
-				if (!farthest) return i;
-				last = i;
+			const s = this.pop();
+			if (this.settledFlag[s]) continue;
+			this.settledFlag[s] = 1;
+			const i = (s / DIRS) | 0;
+			const din = s - i * DIRS;
+			// A cell settles once, in the cheapest direction it can be entered by;
+			// its dearer states stay live, because a turn paid here can be cheaper
+			// than the two a straighter arrival would owe further on.
+			if (!this.cellDone[i]) {
+				this.cellDone[i] = 1;
+				if (isTarget(i)) {
+					if (!farthest) {
+						this.hitState = s;
+						return i;
+					}
+					last = i;
+					lastState = s;
+				}
 			}
-			const cost = Math.floor(key[i] / SPAN);
+			const cost = Math.floor(key[s] / SPAN);
 			const c = i % cols,
 				r = (i / cols) | 0;
 			for (let d = 0; d < 4; d++) {
@@ -305,7 +388,11 @@ class RouteState {
 					nr = r + DR[d];
 				if (!this.inGrid(nc, nr)) continue;
 				const j = nr * cols + nc;
-				if (!passable[j] || this.settledFlag[j]) continue;
+				// A tree cell is already a source at cost 0; there is never anything
+				// to gain by walking into one from outside.
+				if (!passable[j] || inTree[j]) continue;
+				const js = j * DIRS + d;
+				if (this.settledFlag[js]) continue;
 				// Ground an earlier run already opened is the cheapest there is. The
 				// cell BESIDE it is worth exactly what a cell beside this run's own
 				// pipe is worth and no more: heading for a corridor is worth a small
@@ -316,29 +403,48 @@ class RouteState {
 						: open[j] !== 0 || adj[j] > 0
 							? ADJACENT_COST
 							: OPEN_COST;
-				const nk = (cost + step) * SPAN + depth[i] + 1;
-				if (nk < key[j]) {
-					key[j] = nk;
-					depth[j] = depth[i] + 1;
-					from[j] = i;
-					this.push(nk, j);
-				} else if (nk === key[j] && i < from[j]) {
+				// The turn is charged where it is made — leaving cell `i` on a
+				// heading it was not entered on.
+				const bend = din !== FREE_DIR && din !== d ? turn : 0;
+				const nk = (cost + step + bend) * SPAN + depth[s] + 1;
+				if (nk < key[js]) {
+					key[js] = nk;
+					depth[js] = depth[s] + 1;
+					from[js] = s;
+					this.push(nk, js);
+				} else if (nk === key[js] && s < from[js]) {
 					// Same cost and same depth by a different route: keep the
-					// lower-index parent, so a tie never depends on settle order.
-					from[j] = i;
+					// lower-index predecessor, so a tie never depends on settle order.
+					from[js] = s;
 				}
 			}
 		}
+		if (farthest) this.hitState = lastState;
 		return farthest ? last : -1;
 	}
 
 	/**
 	 * The off-tree cells the last {@link dijkstra} would splice in to reach
-	 * `target`, root-first: `path[0]`'s parent is already in the tree.
+	 * `target`, root-first: `path[0]`'s parent is {@link attach}, which is
+	 * already in the tree.
 	 */
 	pathTo(target: number): number[] {
 		const path: number[] = [];
-		for (let i = target; i >= 0 && !this.inTree[i]; i = this.from[i]) path.push(i);
+		this.attach = -1;
+		for (let s = this.hitState; s >= 0; s = this.from[s]) {
+			const i = (s / DIRS) | 0;
+			if (this.inTree[i]) {
+				this.attach = i;
+				break;
+			}
+			path.push(i);
+		}
+		if (this.attach < 0 || path.length === 0 || path[0] !== target) {
+			// The walk did not end on the tree, or `target` is not the cell the last
+			// fan-out settled: there is no path to splice.
+			this.attach = -1;
+			return [];
+		}
 		path.reverse();
 		return path;
 	}
@@ -386,7 +492,13 @@ function readTerminals(input: DripInput): Terminals | null {
  */
 function growTree(input: DripInput, order: InsertOrder, t: Terminals): RouteState | null {
 	const { grid, passable, maxBands } = input;
-	const st = new RouteState(grid.cols, grid.rows, passable, input.openGround ?? EMPTY_OPEN);
+	const st = new RouteState(
+		grid.cols,
+		grid.rows,
+		passable,
+		input.openGround ?? EMPTY_OPEN,
+		input.turnCost ?? TURN_COST
+	);
 
 	/** Terminals still to reach, ascending by cell index so ties resolve the same way twice. */
 	const pending = new Set<number>();
@@ -405,8 +517,8 @@ function growTree(input: DripInput, order: InsertOrder, t: Terminals): RouteStat
 		// Splice the path in root-first so every cell's band is its parent's plus
 		// one — tree depth, which is what the validator reads a band as.
 		const path = st.pathTo(target);
-		const root = st.from[path[0]];
-		if (root < 0 || !st.inTree[root]) return null; // unreachable; dijkstra already guards it
+		const root = st.attach;
+		if (path.length === 0 || root < 0) return null; // unreachable; dijkstra already guards it
 		if (st.band[root] + path.length > maxBands) return null; // longer than one run may be
 
 		let prev = root;
@@ -500,6 +612,7 @@ export function routeSteiner(input: DripInput): DripNetwork | null {
 	return emitNetwork(input, st, t, (deepest, tubingM, cellCount) => [
 		`greedy Steiner tree: ${input.emitters.length} terminals joined nearest-first, ${cellCount} pipe cells, ${tubingM.toFixed(2)} m of tubing, deepest band ${deepest}/${input.maxBands}`,
 		`path costs ${OPEN_COST} through open ground and ${ADJACENT_COST} beside pipe already laid (${(ADJACENT_COST / OPEN_COST).toFixed(2)}x), so runs gather onto shared trunks`,
+		`a direction change costs ${input.turnCost ?? TURN_COST} on top of the cell (${((input.turnCost ?? TURN_COST) / OPEN_COST).toFixed(2)} open cells), so the search buys long straight runs rather than stair-steps`,
 		'deterministic: no rng, no sampling, no restarts — one input, one network'
 	]);
 }
@@ -511,7 +624,13 @@ export function routeSteiner(input: DripInput): DripNetwork | null {
 /** Read a finished network back into a standing tree. Null if it is not one. */
 function stateFromNetwork(input: DripInput, net: DripNetwork, t: Terminals): RouteState | null {
 	const { cols } = input.grid;
-	const st = new RouteState(cols, input.grid.rows, input.passable, input.openGround ?? EMPTY_OPEN);
+	const st = new RouteState(
+		cols,
+		input.grid.rows,
+		input.passable,
+		input.openGround ?? EMPTY_OPEN,
+		input.turnCost ?? TURN_COST
+	);
 	// Shallowest first, so a cell's parent is always already standing.
 	const cells = [...net.cells].sort((a, b) => a.band - b.band);
 	for (const c of cells) {
@@ -698,10 +817,10 @@ function refineTree(st: RouteState, t: Terminals, input: DripInput): void {
 			const reached = st.dijkstra((i) => i === term);
 			if (reached === term) {
 				const path = st.pathTo(term);
-				const root = st.from[path[0]];
+				const root = st.attach;
 				if (
+					path.length > 0 &&
 					root >= 0 &&
-					st.inTree[root] &&
 					st.band[root] + path.length <= maxBands // a refinement past the budget is no refinement
 				) {
 					let prev = root;
