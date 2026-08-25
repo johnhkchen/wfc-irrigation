@@ -2,11 +2,14 @@
  * Laterals: the pipe from a valve out to the sprinklers it turns on.
  *
  * Heads get placed (heads.ts) and grouped onto valves (stations.ts), and then
- * nothing feeds them. This module fills that gap, and it does it with the SAME
- * banded-WFC solver that lays drip — because the question is the same question:
- * run one connected tree from one source to a set of points, through ground you
- * are allowed to dig, without staircasing. Reading the solver's words for a
- * sprinkler station:
+ * nothing feeds them. This module fills that gap, and since T-013-02 it does it
+ * with the DETERMINISTIC router (steiner.ts): a station's terminals are fixed —
+ * the valve box at one end, the heads at the other — so there is no layout to
+ * discover, and the refined greedy tree is the best known run. It still speaks
+ * the same solver input the banded-WFC solver takes, because the question is
+ * the same question: run one connected tree from one source to a set of points,
+ * through ground you are allowed to dig, without staircasing. Reading that
+ * input's words for a sprinkler station:
  *
  * - **source** — the station's valve, which sits in one of the manifold's
  *   valve boxes (manifold.ts). Without a manifold in hand it falls back to the
@@ -18,7 +21,10 @@
  * - **band** — distance from the valve in cells, capped at a 90 m lateral run.
  *
  * Connectivity, tree topology and turn pricing all come free from that. The
- * solver is not forked and not copied: what is here is the translation.
+ * router is not forked and not copied: what is here is the translation. What
+ * banded WFC would have laid instead is priced once per station and written
+ * into the run's notes — information for a person reading the plan, never a
+ * vote on what ships.
  *
  * A head standing on ground nobody may dig — a spray in the middle of a paved
  * strip, or inside a keep-out someone drew after the heads were placed — is
@@ -45,7 +51,8 @@ import type { DripSystem, PipeClass } from './components';
 import type { DripInput } from './wfc';
 import type { Station } from './stations';
 import type { Manifold } from './manifold';
-import { solveDrip } from './wfc';
+import type { SupplyRouter } from './steiner';
+import { routeSupply } from './steiner';
 import type { OpenGround } from './trenches';
 import { openGroundMask, recordTrench } from './trenches';
 import { diggableMask } from './keep-out';
@@ -146,6 +153,14 @@ export interface LateralOptions {
 	 * exactly as it was before T-011-03.
 	 */
 	openGround?: OpenGround;
+	/**
+	 * Which router lays the run (default `steiner`, and nothing shipping ever
+	 * asks for anything else). A station's terminals are fixed — the valve box
+	 * at one end, the heads at the other — so the deterministic tree is simply
+	 * the best known route. The `wfc` setting is here so a test can dig the
+	 * same yard the old way and measure the difference.
+	 */
+	router?: SupplyRouter;
 }
 
 /** Resolve `Station.headIds` against the layouts the heads came from. */
@@ -188,7 +203,7 @@ function valveCell(
 	const box = manifold ? valveBoxOf(manifold, stationId) : null;
 	if (box && passable[box.cell.row * grid.cols + box.cell.col]) return box.cell;
 	const i = nearestDiggableCell(grid, passable, yard.poc);
-	if (i < 0) return { col: 0, row: 0 }; // no diggable ground at all; solveDrip refuses it
+	if (i < 0) return { col: 0, row: 0 }; // no diggable ground at all; the router refuses it
 	return { col: i % grid.cols, row: (i / grid.cols) | 0 };
 }
 
@@ -339,7 +354,10 @@ function routeOne(
 	}
 
 	const input = buildLateralInput(station, yard, opts);
-	const net = solveDrip(input);
+	const net = routeSupply(input, {
+		tubing: LATERAL_PIPE_CLASS,
+		...(opts.router ? { router: opts.router } : {})
+	});
 	if (!net)
 		notes.push(
 			`No run from the valve reaches all ${station.heads.length} sprinklers on ${station.id} ` +

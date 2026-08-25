@@ -87,11 +87,13 @@ export interface MaterializeOptions {
 	runClass?: PipeClass;
 	/**
 	 * What sits at a must-reach cell, when the answer is not a dripper: the
-	 * device kind and the flow it really draws, or `null` to let the plot kinds
-	 * decide as usual. This is how a sprinkler head gets on the end of a
-	 * lateral without materialization having to know what a head is.
+	 * device kind and the flow it really draws, `null` to let the plot kinds
+	 * decide as usual, or `'none'` for a cell that is a destination without
+	 * being a device — the valve box a mainline leg terminates in. This is how
+	 * a sprinkler head gets on the end of a lateral without materialization
+	 * having to know what a head is.
 	 */
-	deviceAt?: (cell: DripCell, at: Vec2) => { kind: DeviceKind; flowLph: number } | null;
+	deviceAt?: (cell: DripCell, at: Vec2) => { kind: DeviceKind; flowLph: number } | 'none' | null;
 }
 
 /**
@@ -229,6 +231,7 @@ export function materialize(
 		const host = partAtCell.get(key(cell.col, cell.row));
 		if (!host) continue; // unreachable cell — validateNetwork rejects these upstream
 		const override = opts.deviceAt?.(cell, at) ?? null;
+		if (override === 'none') continue; // a destination, not a device — a valve box
 		const plotKind = kindAt(at);
 
 		// The device kind follows the ground; the flow follows the cell, which

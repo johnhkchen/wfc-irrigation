@@ -1,10 +1,20 @@
 /**
  * The orchestrator: yard + zones in, full irrigation plan out.
- * Sprinkler zones get head-to-head lattices; drip zones get WFC-solved
- * networks — beds included, so the serpentine dripline through a bed is
- * solved rather than templated — the sprinkler valves get laterals run out to
- * their heads by that same solver, and everything then flows through the one
- * water analysis.
+ *
+ * Sprinkler zones get head-to-head lattices. Everything that is SUPPLY — the
+ * mainline out to the valve boxes, each station's laterals, and a drip spine
+ * running out to scattered plants — is routed deterministically (T-013-02):
+ * refined Steiner from steiner.ts, because a supply run's terminals are fixed
+ * and there is no layout to discover. What banded WFC would have laid instead
+ * is priced once per run and written into that run's notes, information only.
+ *
+ * The banded-WFC solver keeps the job it is genuinely for: laying the dense
+ * emitter FIELD inside a bed, where the serpentine dripline's shape is the
+ * whole question and is worth sampling for. A drip zone holding a bed is an
+ * emitter field; a drip zone that is only tree wells is a supply spine with
+ * bubblers on the end of it, and routes like one.
+ *
+ * Everything then flows through the one water analysis.
  *
  * The yard is dug in ONE sequence, not network by network in isolation
  * (T-011-03): the mainline first, then the sprinkler valves thirstiest first,
@@ -13,8 +23,11 @@
  * digging its own a cell away.
  */
 import type { DripNetwork, Hydrozone, IrrigationPlan, SprinklerLayout, Yard } from './types';
+import type { DripInput } from './wfc';
 import { layoutSprinklerZone } from './heads';
 import { buildDripInput, solveDrip } from './wfc';
+import type { SupplyRouter } from './steiner';
+import { routeSupply } from './steiner';
 import { analyze } from './analysis';
 import { buildStations } from './stations';
 import { lateralStations, routeLaterals } from './laterals';
@@ -25,6 +38,32 @@ import { effectiveSupplyLpm } from './supply';
 export interface PlanOptions {
 	/** Seed for the drip solver; new seed = new layout ("reshuffle"). */
 	seed?: number;
+	/**
+	 * Which router lays the yard's SUPPLY runs — the mainline, the station
+	 * laterals, and any drip spine (default `steiner`).
+	 *
+	 * Nothing shipping ever sets this. It exists so a test can dig the same
+	 * yard WFC-primary, the way the planner did before T-013-02, and measure
+	 * the two against each other. The in-bed emitter fields are unaffected:
+	 * those are the solver's own job either way.
+	 */
+	router?: SupplyRouter;
+}
+
+/** What a drip zone's in-bed dripline is made of — the ½″ lateral. */
+const DRIP_PIPE_CLASS = 'lateral-13mm';
+
+/**
+ * Whether a drip zone's emitters ARE the planting — a bed's in-bed lattice,
+ * raised or at grade — rather than a handful of points a spine runs out to.
+ *
+ * A bed is watered by a field of dripline laid across the whole of it, and the
+ * shape of that field is what the banded-WFC solver is for. A zone of tree
+ * wells is the other thing: a few fixed terminals with bubblers on them, which
+ * is a supply run wearing a drip zone's name.
+ */
+function isEmitterField(zone: Hydrozone, yard: Yard): boolean {
+	return yard.plots.some((plot) => plot.kind === 'bed' && zone.plotIds.includes(plot.id));
 }
 
 export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}): IrrigationPlan {
@@ -45,7 +84,7 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 	// the valve cut, which nothing downstream would survive.
 	const coldDrip: DripNetwork[] = [];
 	for (const zone of dripZones) {
-		const net = solveDrip(buildDripInput(zone, yard, { seed: opts.seed }));
+		const net = routeDripZone(zone, yard, buildDripInput(zone, yard, { seed: opts.seed }), opts);
 		if (net) coldDrip.push(net);
 		// An unsolvable zone simply produces no network; analyze() notes that it waters nothing.
 	}
@@ -65,12 +104,14 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 	// and the mainline routed before there is anywhere for a lateral to start.
 	const manifold = planManifold(stations, sprinklers, coldDrip, yard, {
 		seed: opts.seed,
-		openGround: ground
+		openGround: ground,
+		...(opts.router ? { router: opts.router } : {})
 	});
 	const laterals = routeLaterals(lateralStations(stations, sprinklers), yard, {
 		seed: opts.seed,
 		manifold,
-		openGround: ground
+		openGround: ground,
+		...(opts.router ? { router: opts.router } : {})
 	});
 
 	// Now the drip, over ground the pipe crews have already opened.
@@ -78,7 +119,7 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 	for (const zone of dripZones) {
 		const input = buildDripInput(zone, yard, { seed: opts.seed });
 		input.openGround = openGroundMask(ground, input.grid);
-		const net = solveDrip(input);
+		const net = routeDripZone(zone, yard, input, opts);
 		if (net) {
 			recordTrench(ground, `the ${zone.id} drip line`, net);
 			dripNets.push(net);
@@ -95,6 +136,34 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 
 	const report = analyze(yard, zones, sprinklers, shipped);
 	return { yard, zones, sprinklers, dripNets: shipped, laterals, manifold, report };
+}
+
+/**
+ * Lay one drip zone: the sampler for an emitter field, the deterministic
+ * router for a spine.
+ *
+ * Either way the network comes back saying which router laid it and how much
+ * tubing that took, so a person reading the plan never has to guess.
+ */
+function routeDripZone(
+	zone: Hydrozone,
+	yard: Yard,
+	input: DripInput,
+	opts: PlanOptions
+): DripNetwork | null {
+	if (!isEmitterField(zone, yard))
+		return routeSupply(input, {
+			tubing: `${DRIP_PIPE_CLASS} drip spine`,
+			...(opts.router ? { router: opts.router } : {})
+		});
+	const net = solveDrip(input);
+	if (net)
+		net.notes.push(
+			`router: banded WFC, sampled — ${net.tubingM.toFixed(2)} m of ${DRIP_PIPE_CLASS} ` +
+				`dripline. This zone's emitters are the bed itself, so the shape of the field is the ` +
+				`question and is worth sampling for.`
+		);
+	return net;
 }
 
 /** Whether two sets of drip networks cut the same valves, by id and in order. */

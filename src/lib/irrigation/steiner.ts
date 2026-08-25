@@ -21,7 +21,13 @@
  * trunks instead of sprawling. A cell an EARLIER network already opened
  * (`DripInput.openGround`, trenches.ts) is cheaper still at
  * {@link SHARED_COST} — that ground needs no digging at all, and this is where
- * the yard's runs come to share one trench.
+ * the yard's runs come to share one trench; the ground within one cell of it
+ * is priced like ground beside this run's own pipe, since it still has to be
+ * dug.
+ *
+ * With open ground in hand the objective itself shifts: a tree is judged on
+ * the meters it OPENS first and the meters of pipe it lays second, because
+ * that is what the trencher is quoting. See {@link improveSteiner}.
  *
  * Greedy has a known weakness: whichever terminal was joined first got the
  * whole grid to itself, and everything after it had to work around that first
@@ -66,16 +72,24 @@ export const OPEN_COST = 10;
 export const ADJACENT_COST = 9;
 
 /**
- * What it costs to route through a cell an EARLIER network already opened (or
- * the ground within one cell of it — `DripInput.openGround`): **0.5** of an
- * open cell, the cheapest ground on the grid.
+ * What it costs to route through a cell an EARLIER network already opened
+ * (`DripInput.openGround` at {@link OPEN_TRENCH}): **0.2** of an open cell,
+ * the cheapest ground on the grid.
  *
  * Deeper than the discount for hugging this run's own trunk, because the
  * saving is bigger. Two of this network's own runs side by side still need one
  * trench dug; a run that drops into a trench somebody else's pipe is already
- * lying in needs no digging at all. That is worth a real detour, and a half is
- * how long a detour it is worth: up to twice the cells, if they are cells
- * nobody has to open.
+ * lying in needs no digging at all. That is worth a real detour, and a fifth
+ * is how long a detour it is worth: up to five times the cells, if they are
+ * cells nobody has to open.
+ *
+ * The ground WITHIN ONE CELL of that trench is a different thing and is priced
+ * at {@link ADJACENT_COST} instead — heading for a corridor is worth a small
+ * detour, but a meter beside a trench is still a meter somebody has to open,
+ * and trenches.ts bills it as one. Pricing the halo as though it were free
+ * makes a yard dig MORE, not less: on the sample yard it took the ground
+ * opened from 135.5 m to 158.5 m, because every run wandered through a halo it
+ * then had to pay to dig.
  */
 export const SHARED_COST = 2;
 
@@ -284,7 +298,16 @@ class RouteState {
 				if (!this.inGrid(nc, nr)) continue;
 				const j = nr * cols + nc;
 				if (!passable[j] || this.settledFlag[j]) continue;
-				const step = open[j] === OPEN_TRENCH ? SHARED_COST : adj[j] > 0 ? ADJACENT_COST : OPEN_COST;
+				// Ground an earlier run already opened is the cheapest there is. The
+				// cell BESIDE it is worth exactly what a cell beside this run's own
+				// pipe is worth and no more: heading for a corridor is worth a small
+				// detour, but that meter still has to be opened by somebody.
+				const step =
+					open[j] === OPEN_TRENCH
+						? SHARED_COST
+						: open[j] !== 0 || adj[j] > 0
+							? ADJACENT_COST
+							: OPEN_COST;
 				const nk = (cost + step) * SPAN + depth[i] + 1;
 				if (nk < key[j]) {
 					key[j] = nk;
@@ -511,6 +534,33 @@ function stateFromNetwork(input: DripInput, net: DripNetwork, t: Terminals): Rou
 }
 
 /**
+ * Cells of a run that nobody has dug yet — the meters this run opens itself.
+ *
+ * A cell already carrying an earlier network's trench is ground that needs no
+ * digging, so it is not counted. With no open ground in hand this is simply
+ * the cell count.
+ */
+function freshCells(st: RouteState, cells: readonly number[]): number {
+	let fresh = 0;
+	for (const i of cells) if (st.open[i] !== OPEN_TRENCH) fresh++;
+	return fresh;
+}
+
+/** Whether `path` is cheaper to dig than `branch`: fresh ground first, pipe second. */
+function cheaperToDig(st: RouteState, path: readonly number[], branch: readonly number[]): boolean {
+	const a = freshCells(st, path);
+	const b = freshCells(st, branch);
+	return a < b || (a === b && path.length < branch.length);
+}
+
+/** The whole standing tree's fresh ground, in cells. */
+function freshSize(st: RouteState): number {
+	let fresh = 0;
+	for (let i = 0; i < st.n; i++) if (st.inTree[i] && st.open[i] !== OPEN_TRENCH) fresh++;
+	return fresh;
+}
+
+/**
  * Delete-and-reroute sweeps, in place.
  *
  * For each terminal in a fixed order — ascending cell index, so the sweep is
@@ -551,7 +601,11 @@ function refineTree(st: RouteState, t: Terminals, maxBands: number): void {
 				if (
 					root >= 0 &&
 					st.inTree[root] &&
-					path.length < branch.length && // strictly shorter, or it was not worth it
+					// Strictly cheaper to DIG, or it was not worth it: fewer meters of
+					// fresh ground first, fewer meters of pipe to break that tie. With
+					// no open ground in hand the two are the same number, and this is
+					// the plain "strictly shorter" rule it has always been.
+					cheaperToDig(st, path, branch) &&
 					st.band[root] + path.length <= maxBands // a refinement past the budget is no refinement
 				) {
 					let prev = root;
@@ -577,21 +631,36 @@ function refineTree(st: RouteState, t: Terminals, maxBands: number): void {
  * sweeps above, run on `net` itself. Then the ORDER DUEL: `routeSteiner`
  * joins the nearest terminal first, which is a good guess and not always the
  * right one, so this builds the farthest-first tree too, refines that the same
- * way, and ships whichever tree carries less tubing (a tie keeps nearest-first,
+ * way, and ships whichever tree is cheaper to dig (a tie keeps nearest-first,
  * the order that was already here).
  *
- * Never returns more tubing than it was handed — when neither pass finds a
- * shorter tree it returns `net` itself, untouched — so it is safe to run over
- * any valid network, and running it on its own output changes nothing.
+ * "Cheaper to dig" is meters of FRESH ground first and meters of pipe second.
+ * On a zone routed cold the two are the same number and this is plain "less
+ * tubing" — never returns more tubing than it was handed, and returns `net`
+ * itself untouched when neither pass finds a better tree. Handed
+ * `DripInput.openGround`, they part company: a run that drops into a trench
+ * somebody already opened is cheaper to dig than a shorter one through fresh
+ * dirt, and this pass will spend pipe to buy that. Which is the whole point of
+ * routing a yard in sequence — see trenches.ts.
+ *
+ * Safe to run over any valid network, and running it on its own output changes
+ * nothing either way.
  */
 export function improveSteiner(net: DripNetwork, input: DripInput): DripNetwork {
 	const t = readTerminals(input);
 	if (!t) return net;
 	const cellM = input.grid.cellM;
 	const tubing = (st: RouteState): number => (st.size - 1) * cellM;
+	/** Meters of ground a tree opens itself — its pipe, less what is already dug. */
+	const digM = (st: RouteState): number => Math.max(0, freshSize(st) - 1) * cellM;
+	/** Cheaper to dig: fresh ground first, pipe to break the tie. */
+	const cheaper = (a: RouteState, b: RouteState): boolean =>
+		digM(a) < digM(b) - 1e-9 || (Math.abs(digM(a) - digM(b)) <= 1e-9 && a.size < b.size);
 
 	const near = stateFromNetwork(input, net, t);
 	if (!near) return net; // not a tree this pass knows how to read; leave it alone
+	const wasDigM = digM(near);
+	const wasSize = near.size;
 	refineTree(near, t, input.maxBands);
 	const nearM = tubing(near);
 
@@ -602,23 +671,32 @@ export function improveSteiner(net: DripNetwork, input: DripInput): DripNetwork 
 	if (far) {
 		refineTree(far, t, input.maxBands);
 		farM = tubing(far);
-		if (farM < nearM - 1e-9) {
+		if (cheaper(far, near)) {
 			best = far;
 			winner = 'farthest';
 		}
 	}
 
-	const bestM = tubing(best);
-	if (bestM >= net.tubingM - 1e-9) return net; // nothing gained: hand back what came in
+	// Nothing gained: hand back what came in.
+	const bestDigM = digM(best);
+	if (!(bestDigM < wasDigM - 1e-9 || (bestDigM <= wasDigM + 1e-9 && best.size < wasSize)))
+		return net;
 
 	const duel =
 		farM === null
 			? 'farthest-first found no tree, so the nearest-first one ships'
 			: `insertion-order duel: nearest-first ${nearM.toFixed(2)} m vs farthest-first ${farM.toFixed(2)} m — kept ${winner}-first`;
+	const dug = input.openGround
+		? [
+				`ground opened: ${wasDigM.toFixed(2)} m → ${bestDigM.toFixed(2)} m — the meters this run ` +
+					`digs itself, the rest dropping into trench earlier runs already opened`
+			]
+		: [];
 	return (
 		emitNetwork(input, best, t, (deepest, tubingM, cellCount) => [
 			`refined Steiner tree: ${input.emitters.length} terminals, ${cellCount} pipe cells, ${tubingM.toFixed(2)} m of tubing, deepest band ${deepest}/${input.maxBands}`,
 			`refined: ${net.tubingM.toFixed(2)} m → ${tubingM.toFixed(2)} m`,
+			...dug,
 			'delete-and-reroute swept every terminal in index order until a whole pass changed nothing',
 			duel,
 			'deterministic: no rng, no sampling, no restarts — one input, one network'
@@ -649,10 +727,89 @@ export interface RouterComparison {
  * the pretty layout costs nothing extra in pipe; a large one says the shaping
  * is being paid for in meters.
  */
-export function compareRouters(input: DripInput): RouterComparison {
-	const greedy = routeSteiner(input);
-	const steiner = greedy ? improveSteiner(greedy, input) : null;
+export function compareRouters(input: DripInput, steiner?: DripNetwork | null): RouterComparison {
+	// A caller that has already routed this input deterministically hands the
+	// tree in rather than paying for it twice; the answer is the same either way.
+	const tree =
+		steiner !== undefined
+			? steiner
+			: (() => {
+					const greedy = routeSteiner(input);
+					return greedy ? improveSteiner(greedy, input) : null;
+				})();
 	const wfc = solveDrip(input);
-	const ratio = steiner && wfc && steiner.tubingM > 0 ? wfc.tubingM / steiner.tubingM : null;
-	return { steiner, wfc, ratio };
+	const ratio = tree && wfc && tree.tubingM > 0 ? wfc.tubingM / tree.tubingM : null;
+	return { steiner: tree, wfc, ratio };
+}
+
+// ---------------------------------------------------------------------------
+// routeSupply: the one entry point every supply run in a plan goes through
+// ---------------------------------------------------------------------------
+
+/**
+ * Which router lays a supply run.
+ *
+ * `steiner` is the shipping answer and the default. `wfc` exists so a test can
+ * dig the same yard the old way and measure the difference; nothing on the
+ * shipping path ever asks for it.
+ */
+export type SupplyRouter = 'steiner' | 'wfc';
+
+/** What {@link routeSupply} needs to know beyond the input itself. */
+export interface SupplyRouteOptions {
+	/** What this run is made of, named in the notes — a pipe class from components.ts. */
+	tubing?: string;
+	/** Which router lays it (default `steiner`). */
+	router?: SupplyRouter;
+}
+
+/**
+ * Lay one supply run — mainline, a station's laterals, a drip spine out to
+ * scattered plants — deterministically.
+ *
+ * A supply run has FIXED terminals: the valve box is where it is, the heads
+ * are where they are, and there is no shape to discover. So the greedy tree
+ * refined ({@link routeSteiner} then {@link improveSteiner}) is simply the
+ * best known answer, and sampling toward it was indirection. The banded-WFC
+ * solver keeps the job it is genuinely for — laying a dense emitter field
+ * inside a bed, where the shape of the lattice is the whole question.
+ *
+ * The sampler is still run once, through {@link compareRouters}, and what it
+ * would have laid goes in the notes. That is information for a person reading
+ * the plan, not a vote: the deterministic tree ships either way.
+ *
+ * Null on the refusals `routeSteiner` reports — nothing to water, a source on
+ * ground no trench may open, a terminal nothing reaches, a run past `maxBands`.
+ */
+export function routeSupply(input: DripInput, opts: SupplyRouteOptions = {}): DripNetwork | null {
+	if ((opts.router ?? 'steiner') === 'wfc') return solveDrip(input);
+
+	const greedy = routeSteiner(input);
+	if (!greedy) return null;
+	const net = improveSteiner(greedy, input);
+
+	const made = opts.tubing ? ` of ${opts.tubing}` : '';
+	net.notes.push(
+		`router: ${net === greedy ? 'greedy' : 'refined'} Steiner, deterministic — ` +
+			`${net.tubingM.toFixed(2)} m${made}, laid from fixed terminals with no sampling and no seed`
+	);
+
+	if (input.openGround) {
+		let openCells = 0;
+		for (const level of input.openGround) if (level !== 0) openCells++;
+		net.notes.push(
+			`trench sharing on: ${openCells} cells of ground earlier networks already opened ` +
+				`(and the ground within one cell of it) cost ${SHARED_COST} to route through against ` +
+				`${OPEN_COST} for fresh ground`
+		);
+	}
+
+	const { wfc, ratio } = compareRouters(input, net);
+	net.notes.push(
+		wfc === null || ratio === null
+			? 'banded WFC found nothing to price this against, so there is no comparison ratio (information only)'
+			: `banded WFC would lay ${wfc.tubingM.toFixed(2)} m against this ${net.tubingM.toFixed(2)} m — ` +
+					`ratio ${ratio.toFixed(3)} (information only; the deterministic tree ships)`
+	);
+	return net;
 }

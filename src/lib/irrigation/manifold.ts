@@ -20,10 +20,13 @@
  *   pair that digs the least ground overall — mainline out plus a straight-line
  *   estimate of each station's run home.
  *
- * - **Mainline.** Routed by the SAME banded-WFC solver that lays drip and
- *   laterals, one run at a time with exactly one must-reach cell: tap → first
- *   box, then first box → second box where there is one. The backflow preventer
- *   sits at the tap end of that first run, which is the only place it can go.
+ * - **Mainline.** Routed deterministically (T-013-02): the refined Steiner tree
+ *   from steiner.ts, one leg at a time with exactly one must-reach cell — tap →
+ *   first box, then first box → second box where there is one. A leg has fixed
+ *   terminals and no shape to discover, so the greedy tree refined IS the
+ *   answer; the sampler is run once for the comparison note and nothing more.
+ *   The backflow preventer sits at the tap end of that first run, which is the
+ *   only place it can go.
  *
  * - **Trench meters.** Pipe and wire share a trench, and two runs that follow
  *   the same cells share it too. {@link sharedTrenchM} counts the ground opened
@@ -42,7 +45,8 @@ import type { PipeClass } from './components';
 import { PIPE_CLASSES } from './components';
 import type { Station } from './stations';
 import type { DripInput } from './wfc';
-import { solveDrip } from './wfc';
+import type { SupplyRouter } from './steiner';
+import { routeSupply } from './steiner';
 import type { OpenGround } from './trenches';
 import { openGround, openGroundMask, recordTrench, trenchLedger } from './trenches';
 import { diggableMask } from './keep-out';
@@ -145,6 +149,14 @@ export interface ManifoldOptions {
 	 * routes the mainline exactly as T-009-02 did.
 	 */
 	openGround?: OpenGround;
+	/**
+	 * Which router lays the mainline (default `steiner`, and nothing shipping
+	 * ever asks for anything else). The mainline's terminals are fixed — the
+	 * tap at one end, a valve box at the other — so there is no layout to
+	 * discover and the deterministic tree is simply the best known route. The
+	 * `wfc` setting is here so a test can dig the same yard the old way.
+	 */
+	router?: SupplyRouter;
 }
 
 // ---------------------------------------------------------------------------
@@ -400,7 +412,8 @@ function routeLeg(
 	carriedLph: number,
 	seed: number | undefined,
 	notes: string[],
-	ground?: OpenGround
+	ground?: OpenGround,
+	router?: SupplyRouter
 ): MainlineRun {
 	if (from.col === to.col && from.row === to.row) {
 		notes.push(
@@ -408,7 +421,10 @@ function routeLeg(
 		);
 		return { fromId, toId, net: null, lengthM: 0 };
 	}
-	const net = solveDrip(buildMainlineInput(grid, passable, from, to, carriedLph, seed, ground));
+	const net = routeSupply(buildMainlineInput(grid, passable, from, to, carriedLph, seed, ground), {
+		tubing: MAINLINE_PIPE_CLASS,
+		...(router ? { router } : {})
+	});
 	if (ground) recordTrench(ground, MAINLINE_LABEL, net);
 	if (!net) {
 		notes.push(
@@ -531,7 +547,8 @@ export function planManifold(
 			carriedLph,
 			opts.seed,
 			notes,
-			opts.openGround
+			opts.openGround,
+			opts.router
 		)
 	];
 	if (boxes.length > 1) {
@@ -546,7 +563,8 @@ export function planManifold(
 				carriedLph,
 				opts.seed,
 				notes,
-				opts.openGround
+				opts.openGround,
+				opts.router
 			)
 		);
 	}

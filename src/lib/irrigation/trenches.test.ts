@@ -201,15 +201,22 @@ const sprinklerStations = lateralStations(stations, shared.sprinklers);
 
 /**
  * The control: the same yard, the same seed, the same valves in the same
- * boxes — every run routed as a stranger, which is what this planner did
- * before T-011-03.
+ * boxes — every run routed as a stranger by the banded-WFC solver, which is
+ * what this planner did before T-011-03.
+ *
+ * `router: 'wfc'` is not decoration. Since T-013-02 a supply run is laid by
+ * the deterministic router, so a control left on the default would be the new
+ * planner minus its sharing, not the old planner. The pre-T-011-03 yard is the
+ * sampler's yard, and that is what the reduction below is measured against.
  */
 const controlManifold = planManifold(stations, shared.sprinklers, shared.dripNets, sampleYard, {
-	seed: SEED
+	seed: SEED,
+	router: 'wfc'
 });
 const controlLaterals = routeLaterals(sprinklerStations, sampleYard, {
 	seed: SEED,
-	manifold: controlManifold
+	manifold: controlManifold,
+	router: 'wfc'
 });
 
 const trenchM = (g: GridSpec, nets: readonly (DripNetwork | null)[]): number =>
