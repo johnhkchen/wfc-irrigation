@@ -55,8 +55,9 @@
 import { frictionLossKPa } from './hydraulic-audit';
 import type { PortalGate } from './portals';
 import { crossesOnce, gateAllows, withoutGate } from './portals';
-import { withTautMeters } from './taut';
-import type { DripCell, DripNetwork } from './types';
+import { networkPolylines, withTautMeters } from './taut';
+import { routeOpen } from './open-tree';
+import type { DripCell, DripNetwork, Yard } from './types';
 import { E, N, S, W } from './types';
 import type { DripInput } from './wfc';
 import type { PriceList } from './wfc';
@@ -1058,6 +1059,16 @@ export interface SupplyRouteOptions {
 	/** Which router lays it (default `steiner`). */
 	router?: SupplyRouter;
 	/**
+	 * Plan supply runs in the OPEN — on true free-space Euclidean distances —
+	 * before validating them on the grid (T-019-01, open-tree.ts). Default true,
+	 * and true is the shipping behavior.
+	 *
+	 * Only a test standing up the pre-T-019-01 control has any business turning
+	 * it off. Routing only: no hard rule, no domain and no validator reads it,
+	 * and the banded-WFC solver does not read it at all.
+	 */
+	openRoute?: boolean;
+	/**
 	 * Lay this run under its portal gate WITHOUT the free-first attempt below.
 	 *
 	 * The free-first shortcut exists because a run that already crosses once
@@ -1068,6 +1079,17 @@ export interface SupplyRouteOptions {
 	 * away.
 	 */
 	forceGate?: boolean;
+	/**
+	 * The yard this run is dug in. With one in hand the run is PLANNED IN THE
+	 * OPEN first (open-tree.ts): its topology is chosen on true free-space
+	 * Euclidean distances rather than on rectilinear grid ones, junctions
+	 * settle toward the ~120 degree meet, and a corridor beside a bed edge or a
+	 * path edge is priced a little under open ground. The grid still validates
+	 * the result and the grid router still lays every run the open plan cannot.
+	 *
+	 * Without one, this is exactly the router that shipped before T-019-01.
+	 */
+	yard?: Yard;
 }
 
 /**
@@ -1135,16 +1157,93 @@ export function routeSupply(input: DripInput, opts: SupplyRouteOptions = {}): Dr
 	return free;
 }
 
+/**
+ * Meters of a network's real polylines that run over FRESH ground — everything
+ * it lays, less whatever already lies in a trench somebody else opened
+ * (`DripInput.openGround`, trenches.ts). With no open ground in hand this is
+ * simply what the run lays.
+ *
+ * Sampled at half a cell, which is the same step every other measure on this
+ * raster uses.
+ */
+function freshMetersOf(net: DripNetwork, input: DripInput): number {
+	const lines = networkPolylines(net);
+	const { origin, cellM, cols, rows } = input.grid;
+	const ground = input.openGround;
+	let fresh = 0;
+	for (const line of lines) {
+		for (let i = 1; i < line.length; i++) {
+			const a = line[i - 1];
+			const b = line[i];
+			const legM = Math.hypot(b[0] - a[0], b[1] - a[1]);
+			const steps = Math.max(1, Math.ceil(legM / (cellM / 2)));
+			for (let k = 0; k < steps; k++) {
+				if (!ground) {
+					fresh += legM / steps;
+					continue;
+				}
+				const t = (k + 0.5) / steps;
+				const c = Math.floor((a[0] + (b[0] - a[0]) * t - origin[0]) / cellM);
+				const r = Math.floor((a[1] + (b[1] - a[1]) * t - origin[1]) / cellM);
+				const inGrid = c >= 0 && c < cols && r >= 0 && r < rows;
+				if (!inGrid || ground[r * cols + c] !== OPEN_TRENCH) fresh += legM / steps;
+			}
+		}
+	}
+	return fresh;
+}
+
 /** One run laid by the deterministic router, with its notes written. */
 function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null {
 	const greedy = routeSteiner(input);
 	if (!greedy) return null;
-	const net = improveSteiner(greedy, input);
+	const grid = improveSteiner(greedy, input);
+
+	// Planned in the open where the yard is in hand and no portal gate has to be
+	// obeyed — the gate is a rule about which CELL a run crosses on, and a plan
+	// made in continuous space has no way to honour it (see portals.ts), so a
+	// gated run stays on the grid router that can.
+	//
+	// Both runs are laid and the one that lays less pipe ships. On a yard with
+	// something to sweep round that is the open plan by a wide margin; on a
+	// fence bed, where straight was already optimal, the two agree and the grid
+	// route is kept unchanged.
+	const open =
+		opts.yard && opts.openRoute !== false && !input.portals
+			? routeOpen(input, { yard: opts.yard, maxBands: bandCeiling(input) })
+			: null;
+	// Judged the way the trencher quotes: meters of ground this run has to OPEN
+	// first, meters of pipe second. With no trench already in the yard the two
+	// are the same number and this is plain "less pipe"; where an earlier run
+	// has opened one, a route that drops into it beats a shorter one through
+	// fresh dirt — which is the whole point of routing a yard in sequence
+	// (trenches.ts), and it is the grid router that knows how to do it.
+	const gridM = grid.tautM ?? grid.tubingM;
+	const openM = open?.tautM ?? Infinity;
+	const gridFresh = freshMetersOf(grid, input);
+	const openFresh = open ? freshMetersOf(open, input) : Infinity;
+	const openWins =
+		openFresh < gridFresh - 1e-6 || (openFresh <= gridFresh + 1e-6 && openM < gridM - 1e-6);
+	const net = open && openWins ? open : grid;
+	if (open && net === open)
+		net.notes.push(
+			`planned in the open against the grid route: ${openM.toFixed(2)} m laid against ` +
+				`${gridM.toFixed(2)} m — the open plan ships`
+		);
+	else if (open)
+		net.notes.push(
+			`planned in the open as well and it laid ${openM.toFixed(2)} m against this ` +
+				`${gridM.toFixed(2)} m, so the grid route ships`
+		);
 
 	const made = opts.tubing ? ` of ${opts.tubing}` : '';
 	net.notes.push(
-		`router: ${net === greedy ? 'greedy' : 'refined'} Steiner, deterministic — ` +
-			`${net.tubingM.toFixed(2)} m${made}, laid from fixed terminals with no sampling and no seed`
+		net === open
+			? `router: free-space Steiner, deterministic — ${net.tubingM.toFixed(2)} m${made} on the ` +
+					`grid, ${(net.tautM ?? net.tubingM).toFixed(2)} m as it is really laid, planned in ` +
+					`continuous space from fixed terminals and validated on the grid`
+			: `router: ${net === greedy ? 'greedy' : 'refined'} Steiner, deterministic — ` +
+					`${net.tubingM.toFixed(2)} m${made}, laid from fixed terminals with no sampling and no seed`
 	);
 
 	if (input.openGround) {

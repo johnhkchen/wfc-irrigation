@@ -28,7 +28,8 @@ import { TAPE_SPEC } from './components';
 import { dist, makeRng, pointInRing, ringCentroid } from './geometry';
 import { diggableMask, isDiggable } from './keep-out';
 import { elevationAt } from './terrain';
-import { tautNote, withTautMeters } from './taut';
+import { networkPolylines, tautNote, withTautMeters } from './taut';
+import { classifyTautCorners } from './bends';
 import { improveSteiner, routeSteiner } from './steiner';
 import type { PortalGate } from './portals';
 import type { PipeClass } from './components';
@@ -419,6 +420,39 @@ export function parallelRunPairs(net: DripNetwork): number {
  * earlier run already opened. One pass, shared by both scores below so they
  * can never drift apart on what they are counting.
  */
+
+/**
+ * The pipe class a score prices turns in when nobody has said otherwise — the
+ * ½″ lateral, the same default `materialize` lays a run in. A score is a
+ * comparison between two trees on one input, so what matters is that both are
+ * read the same way.
+ */
+const SCORED_RUN_CLASS: PipeClass = 'lateral-13mm';
+
+/**
+ * Elbows and staircase kinks read off a network's PLANNED polylines rather
+ * than off its cells: a corner is an elbow when the bend rules say the pipe
+ * cannot sweep it, and two fittings landing within a cell of each other are a
+ * kink pair — the same staircase signature the cell-based tally names, asked
+ * of the run that actually gets dug.
+ */
+function plannedTurns(net: DripNetwork): { elbows: number; kinkPairs: number } {
+	const { cellM } = net.grid;
+	let elbows = 0;
+	let kinkPairs = 0;
+	for (const line of networkPolylines(net)) {
+		const kinds = classifyTautCorners(SCORED_RUN_CLASS, line, cellM);
+		let last = -1;
+		for (let i = 1; i + 1 < line.length; i++) {
+			if (kinds[i] !== 'fitting') continue;
+			elbows++;
+			if (last >= 0 && dist(line[last], line[i]) <= cellM + 1e-9) kinkPairs++;
+			last = i;
+		}
+	}
+	return { elbows, kinkPairs };
+}
+
 function tallyNetwork(
 	net: DripNetwork,
 	openGround?: Uint8Array
@@ -441,14 +475,25 @@ function tallyNetwork(
 		sharedM = 0;
 	const connOf = new Map<number, number>();
 	for (const c of net.cells) connOf.set(c.row * cols + c.col, c.connections);
+	// A run planned in the open (open-tree.ts) is a polyline, and the cells under
+	// it are the validator's record of it rather than its shape — so its TURNS
+	// are counted off the polyline, where the bend rules can say which of them a
+	// real pipe sweeps through and which cost a fitting. A grid route has no
+	// polyline of its own to read and is counted exactly as it always was.
+	const planned = net.routes && net.routes.length > 0 ? plannedTurns(net) : null;
+	if (planned) {
+		elbows = planned.elbows;
+		kinkPairs = planned.kinkPairs;
+	}
 	for (const c of net.cells) {
 		const p = popc4(c.connections);
-		if (isElbowMask(c.connections)) elbows++;
-		else if (p === 3) tees++;
+		if (isElbowMask(c.connections)) {
+			if (!planned) elbows++;
+		} else if (p === 3) tees++;
 		else if (p === 4) crosses++;
 		if (!c.emitter) nonEmitter++;
 		if (c.band > deepest) deepest = c.band;
-		if (isElbowMask(c.connections)) {
+		if (!planned && isElbowMask(c.connections)) {
 			if (c.connections & E && isElbowMask(connOf.get(c.row * cols + c.col + 1))) kinkPairs++;
 			if (c.connections & S && isElbowMask(connOf.get((c.row + 1) * cols + c.col))) kinkPairs++;
 		}

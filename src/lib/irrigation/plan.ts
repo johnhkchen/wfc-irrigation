@@ -60,6 +60,16 @@ export interface PlanOptions {
 	 */
 	router?: SupplyRouter;
 	/**
+	 * Plan supply runs in the OPEN — on true free-space Euclidean distances —
+	 * before validating them on the grid (T-019-01, open-tree.ts). Default true,
+	 * and true is the shipping behavior.
+	 *
+	 * Only a test standing up the pre-T-019-01 control has any business turning
+	 * it off. Routing only: no hard rule, no domain and no validator reads it,
+	 * and the banded-WFC solver does not read it at all.
+	 */
+	openRoute?: boolean;
+	/**
 	 * Whether every supply run is held to ONE way into each piece of the ground
 	 * its zone waters (portals.ts, default true — the shipping behavior).
 	 *
@@ -252,7 +262,8 @@ export function* planSteps(
 		zones,
 		...(opts.portals === false ? { portals: false } : {}),
 		...(opts.feedPoint === false ? { feedPoint: false } : {}),
-		...(opts.router ? { router: opts.router } : {})
+		...(opts.router ? { router: opts.router } : {}),
+		...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
 	};
 	let splits: Map<string, string[][]> = new Map();
 	// Written by every pass and read after the last one. The loop below always
@@ -290,7 +301,8 @@ export function* planSteps(
 		manifold = planManifold(stations, sprinklers, coldDrip, yard, {
 			seed: opts.seed,
 			openGround: ground,
-			...(opts.router ? { router: opts.router } : {})
+			...(opts.router ? { router: opts.router } : {}),
+			...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
 		});
 		endManifold();
 		const resolved = lateralStations(stations, sprinklers);
@@ -456,7 +468,9 @@ function layDripZone(
 		const spine = (i: DripInput): DripNetwork | null =>
 			routeSupply(i, {
 				tubing: `${DRIP_PIPE_CLASS} drip spine`,
-				...(opts.router ? { router: opts.router } : {})
+				yard,
+				...(opts.router ? { router: opts.router } : {}),
+				...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
 			});
 		// routeSupply reads the gate off the input and decides for itself whether
 		// this spine has to be held to it.

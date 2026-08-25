@@ -143,7 +143,15 @@ describe('the deterministic plan against a WFC-primary one', () => {
 			// Both arms laid free of the T-016-01 portal rule: the sampler cannot
 			// read a portal, so holding only the deterministic arm to one would be
 			// comparing two different questions rather than two routers.
-			const free = buildPlan(sampleYard, sampleZones, { seed: SEED, portals: false });
+			// And both laid by the GRID router: planning a run in the open
+			// (T-019-01) is something only the deterministic arm can do, so
+			// leaving it on here would compare two routers rather than two ways
+			// of choosing between the same one's trees.
+			const free = buildPlan(sampleYard, sampleZones, {
+				seed: SEED,
+				portals: false,
+				openRoute: false
+			});
 			expect(supplyTubingM(wfcPrimary)).toBeCloseTo(supplyTubingM(free), 9);
 		}
 	);

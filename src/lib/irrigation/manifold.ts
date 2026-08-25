@@ -157,6 +157,16 @@ export interface ManifoldOptions {
 	 * `wfc` setting is here so a test can dig the same yard the old way.
 	 */
 	router?: SupplyRouter;
+	/**
+	 * Plan supply runs in the OPEN — on true free-space Euclidean distances —
+	 * before validating them on the grid (T-019-01, open-tree.ts). Default true,
+	 * and true is the shipping behavior.
+	 *
+	 * Only a test standing up the pre-T-019-01 control has any business turning
+	 * it off. Routing only: no hard rule, no domain and no validator reads it,
+	 * and the banded-WFC solver does not read it at all.
+	 */
+	openRoute?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +415,7 @@ export function buildMainlineInput(
 function routeLeg(
 	grid: GridSpec,
 	passable: Uint8Array,
+	yard: Yard,
 	fromId: string,
 	from: { col: number; row: number },
 	toId: string,
@@ -413,7 +424,8 @@ function routeLeg(
 	seed: number | undefined,
 	notes: string[],
 	ground?: OpenGround,
-	router?: SupplyRouter
+	router?: SupplyRouter,
+	openRoute?: boolean
 ): MainlineRun {
 	if (from.col === to.col && from.row === to.row) {
 		notes.push(
@@ -423,7 +435,9 @@ function routeLeg(
 	}
 	const net = routeSupply(buildMainlineInput(grid, passable, from, to, carriedLph, seed, ground), {
 		tubing: MAINLINE_PIPE_CLASS,
-		...(router ? { router } : {})
+		yard,
+		...(router ? { router } : {}),
+		...(openRoute === undefined ? {} : { openRoute })
 	});
 	if (ground) recordTrench(ground, MAINLINE_LABEL, net);
 	if (!net) {
@@ -540,6 +554,7 @@ export function planManifold(
 		routeLeg(
 			grid,
 			passable,
+			yard,
 			'the tap',
 			tapCell,
 			boxes[0].id,
@@ -548,7 +563,8 @@ export function planManifold(
 			opts.seed,
 			notes,
 			opts.openGround,
-			opts.router
+			opts.router,
+			opts.openRoute
 		)
 	];
 	if (boxes.length > 1) {
@@ -556,6 +572,7 @@ export function planManifold(
 			routeLeg(
 				grid,
 				passable,
+				yard,
 				boxes[0].id,
 				boxes[0].cell,
 				boxes[1].id,
@@ -564,7 +581,8 @@ export function planManifold(
 				opts.seed,
 				notes,
 				opts.openGround,
-				opts.router
+				opts.router,
+				opts.openRoute
 			)
 		);
 	}

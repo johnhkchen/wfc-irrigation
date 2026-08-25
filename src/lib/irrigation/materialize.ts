@@ -36,10 +36,10 @@ import { DEVICE_CATALOG, POINT_EMITTER_REGULATOR_KPA, controlZoneKit } from './c
 import type { SourceSpec } from './components';
 import type { DripCell, DripNetwork, Hydrozone, PlotKind, Vec2, Yard } from './types';
 import { E, emitterFlowLph, N, S, W } from './types';
-import { angleOfDeg, dist, normDeg, pointInRing } from './geometry';
+import { angleOfDeg, dist, distToSegment, normDeg, pointInRing } from './geometry';
 import { PIPE_BEND_POLICY, applyBendRules, snapRigidPolyline } from './bends';
 import type { SnappedTurn } from './bends';
-import { corridorOf, pullTautIndices } from './taut';
+import { corridorOf, plannedRun, pullTautIndices } from './taut';
 import type { Profiler } from './profile';
 import { NOOP_PROFILER } from './profile';
 
@@ -228,14 +228,19 @@ export function materialize(
 			//    only at a fitting) snap what is left to angles that exist.
 			const endTaut = profiler.start('pull the runs taut');
 			const corridor = corridorOf(net.grid, cells, yard);
-			let kept = pullTautIndices(corners, corridor);
-			let points = kept.map((i) => corners[i]);
+			// A run planned in the open (open-tree.ts) already IS the polyline —
+			// it was chosen in continuous space and the cells under it are the
+			// validator's record of it, so there is nothing to pull. Everything
+			// else is a grid route and gets the string pull it always did.
+			const planned = plannedRun(net, { cells, corners });
+			let kept: number[] | null = planned ? null : pullTautIndices(corners, corridor);
+			let points = planned ?? kept!.map((i) => corners[i]);
 			let turns: SnappedTurn[] | null = null;
 			if (rigidRun) {
 				const snapped = snapRigidPolyline(points, corridor);
 				points = snapped.points;
 				turns = snapped.turns;
-				kept = snapped.keep.map((k) => kept[k]);
+				kept = kept ? snapped.keep.map((k) => kept![k]) : null;
 			}
 			endTaut();
 
@@ -275,13 +280,28 @@ export function materialize(
 			const lastLeg = Math.max(0, legs.length - 1);
 			const legOfCorner = (v: number): number => {
 				let leg = 0;
-				for (let i = 1; i < kept.length - 1; i++) if (kept[i] <= v) leg = i;
+				for (let i = 1; i < kept!.length - 1; i++) if (kept![i] <= v) leg = i;
+				return Math.min(leg, lastLeg);
+			};
+			/** Which leg of a planned run passes closest to a cell — the one it hangs off. */
+			const legNearest = (at: Vec2): number => {
+				let leg = 0;
+				let best = Infinity;
+				for (let i = 0; i + 1 < points.length; i++) {
+					const d = distToSegment(at, points[i], points[i + 1]);
+					if (d < best - 1e-9) {
+						best = d;
+						leg = i;
+					}
+				}
 				return Math.min(leg, lastLeg);
 			};
 			for (let i = 1; i < cells.length; i++) {
 				if (i === cells.length - 1 && terminalKind !== null) continue;
 				const c = cells[i];
-				if (legs.length > 0) partAtCell.set(key(c.col, c.row), legs[legOfCorner(cornerOfCell[i])]);
+				if (legs.length === 0) continue;
+				const leg = kept ? legOfCorner(cornerOfCell[i]) : legNearest(center(c.col, c.row));
+				partAtCell.set(key(c.col, c.row), legs[leg]);
 			}
 
 			if (terminalKind !== null) {

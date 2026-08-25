@@ -167,6 +167,16 @@ export interface LateralOptions {
 	 */
 	router?: SupplyRouter;
 	/**
+	 * Plan supply runs in the OPEN — on true free-space Euclidean distances —
+	 * before validating them on the grid (T-019-01, open-tree.ts). Default true,
+	 * and true is the shipping behavior.
+	 *
+	 * Only a test standing up the pre-T-019-01 control has any business turning
+	 * it off. Routing only: no hard rule, no domain and no validator reads it,
+	 * and the banded-WFC solver does not read it at all.
+	 */
+	openRoute?: boolean;
+	/**
 	 * The zones the stations belong to, so a run knows which ground is the
 	 * ground it waters and can be brought across its edge ONCE (portals.ts).
 	 * Absent — a caller holding only stations — the run falls back to the plots
@@ -432,7 +442,9 @@ function routeOne(
 	const input = buildLateralInput(station, yard, opts);
 	const route = {
 		tubing: LATERAL_PIPE_CLASS,
-		...(opts.router ? { router: opts.router } : {})
+		yard,
+		...(opts.router ? { router: opts.router } : {}),
+		...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
 	};
 	let net = routeSupply(input, route);
 	if (!net)

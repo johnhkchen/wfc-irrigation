@@ -1,0 +1,634 @@
+/**
+ * Routing in the open: Euclidean shortest paths over ground you may dig.
+ *
+ * Every route in this planner used to be chosen on the 4-connected grid, so a
+ * run that wanted to cut a corner was priced as a staircase and a run that
+ * wanted to follow a curve was priced as a flight of 90 degree jogs. The taut
+ * pass (taut.ts) softened the picture afterwards, but only INSIDE the corridor
+ * the run already occupied — it could straighten a staircase and it could not
+ * change which way the run went. Topology chosen on rectilinear distances is
+ * how a comb of teeth into a trunk survives a smoothing pass: the teeth were
+ * already committed before anything was pulled straight.
+ *
+ * So the route is planned here first, in continuous space, and the grid is
+ * asked afterwards — as a validator, not as a router (see open-tree.ts).
+ *
+ * What is in here:
+ * - **Clearance.** A trench has a width. A path is legal when every point
+ *   along it — sampled at no more than half a cell — sits on ground
+ *   `isDiggable` allows AND at least {@link TRENCH_CLEARANCE_M} (half a
+ *   trench) from anything it does not. `isDiggable` stays the only oracle for
+ *   the yes/no; the clearance is measured against the same rings it consults.
+ * - **A visibility graph.** Nodes are the corners of every un-diggable ring,
+ *   pushed outward clear of it, plus points along the OFFSET CURVES of the
+ *   yard's plot boundaries at one trench's offset. Edges are the pairs that
+ *   can see each other across diggable ground. The Euclidean shortest path
+ *   between two points over open ground is a polyline through those corners,
+ *   which is exactly what this graph spells.
+ * - **Edge following.** A step from one offset-curve point to the NEXT one
+ *   along the same curve costs {@link EDGE_FOLLOW_FACTOR} of its meters,
+ *   because one clean trench beside a bed edge or a path edge is how an
+ *   installer digs — cheaper to cut, cheaper to backfill, and invisible when
+ *   the garden grows in. It is a preference and nothing more: the meters a
+ *   route really lays are always its true length.
+ * - **Weiszfeld.** {@link relaxJunction} slides a three-way junction toward
+ *   the point that minimises the sum of the distances to its three arms — the
+ *   Fermat point, where the three legs meet at 120 degrees on open ground.
+ *
+ * Deterministic: no rng, no clock, fixed iteration counts, ties broken by
+ * index. Pure and framework-free. Units follow types.ts — meters, y down.
+ */
+import { dist, distToSegment, pointInRing } from './geometry';
+import { isDiggable, plotIsKeepOut } from './keep-out';
+import type { Ring, Vec2, Yard } from './types';
+
+/** How wide a trench is cut, meters — a mattock's width, not a pipe's. */
+export const TRENCH_WIDTH_M = 0.15;
+
+/** How far a pipe stays from ground nobody may dig: half a trench. */
+export const TRENCH_CLEARANCE_M = TRENCH_WIDTH_M / 2;
+
+/**
+ * What a meter beside a plot boundary costs against a meter through open
+ * ground. Below 1: one clean trench along a feature line is worth a small
+ * detour to reach.
+ */
+export const EDGE_FOLLOW_FACTOR = 0.9;
+
+/** How far off a plot boundary its candidate corridor runs, meters. */
+export const EDGE_OFFSET_M = TRENCH_WIDTH_M;
+
+/** How far apart the points on an offset curve stand, meters. */
+export const CURVE_NODE_SPACING_M = 1;
+
+/**
+ * How far an obstacle's own corner is pushed out from it before it becomes a
+ * node: a whole trench, so a route bending round it is comfortably clear
+ * rather than sitting on the clearance limit.
+ */
+export const CORNER_INFLATE_M = TRENCH_WIDTH_M;
+
+/**
+ * How coarsely an un-diggable ring is simplified before its corners become
+ * nodes. The fixtures densify every ring to 0.35 m edges, so without this a
+ * circle would contribute a hundred nodes that all say the same thing.
+ */
+export const CORNER_SIMPLIFY_M = 0.25;
+
+/** How many Weiszfeld steps {@link relaxJunction} takes. Fixed, so it is reproducible. */
+export const WEISZFELD_ITERATIONS = 32;
+
+/** Float slack, meters. */
+const EPS_M = 1e-9;
+
+// ---------------------------------------------------------------------------
+// Clearance: the ground, and how far a point stands from the edge of it
+// ---------------------------------------------------------------------------
+
+interface Obstacle {
+	ring: Ring;
+	min: Vec2;
+	max: Vec2;
+}
+
+/** A uniform bucket grid over every un-diggable ring's EDGES. */
+interface EdgeHash {
+	cellM: number;
+	min: Vec2;
+	cols: number;
+	rows: number;
+	/** Edge ids per bucket; an edge id is `ringIndex * 1e6 + vertexIndex`. */
+	buckets: Array<Array<readonly [Vec2, Vec2]>>;
+}
+
+/**
+ * Every ring `isDiggable` refuses: a keep-out plot's boundary, and the yard's
+ * standalone keep-outs. Read in the same order `isDiggable` reads them, so the
+ * two can never disagree about which ground is which.
+ */
+export function keepOutRings(yard: Yard): Ring[] {
+	const rings: Ring[] = [];
+	for (const plot of yard.plots) if (plotIsKeepOut(plot)) rings.push(plot.ring);
+	for (const ring of yard.keepOuts ?? []) rings.push(ring);
+	return rings;
+}
+
+function bboxOf(ring: Ring): { min: Vec2; max: Vec2 } {
+	let minX = Infinity,
+		minY = Infinity,
+		maxX = -Infinity,
+		maxY = -Infinity;
+	for (const [x, y] of ring) {
+		if (x < minX) minX = x;
+		if (y < minY) minY = y;
+		if (x > maxX) maxX = x;
+		if (y > maxY) maxY = y;
+	}
+	return { min: [minX, minY], max: [maxX, maxY] };
+}
+
+function buildEdgeHash(obstacles: readonly Obstacle[], cellM: number): EdgeHash {
+	let minX = Infinity,
+		minY = Infinity,
+		maxX = -Infinity,
+		maxY = -Infinity;
+	for (const o of obstacles) {
+		if (o.min[0] < minX) minX = o.min[0];
+		if (o.min[1] < minY) minY = o.min[1];
+		if (o.max[0] > maxX) maxX = o.max[0];
+		if (o.max[1] > maxY) maxY = o.max[1];
+	}
+	if (!Number.isFinite(minX)) {
+		minX = minY = 0;
+		maxX = maxY = 0;
+	}
+	const cols = Math.max(1, Math.ceil((maxX - minX) / cellM) + 1);
+	const rows = Math.max(1, Math.ceil((maxY - minY) / cellM) + 1);
+	const buckets: EdgeHash['buckets'] = [];
+	for (let i = 0; i < cols * rows; i++) buckets.push([]);
+	const hash: EdgeHash = { cellM, min: [minX, minY], cols, rows, buckets };
+	for (const o of obstacles) {
+		for (let i = 0; i < o.ring.length; i++) {
+			const a = o.ring[i];
+			const b = o.ring[(i + 1) % o.ring.length];
+			const c0 = clampIdx(Math.floor((Math.min(a[0], b[0]) - minX) / cellM), cols);
+			const c1 = clampIdx(Math.floor((Math.max(a[0], b[0]) - minX) / cellM), cols);
+			const r0 = clampIdx(Math.floor((Math.min(a[1], b[1]) - minY) / cellM), rows);
+			const r1 = clampIdx(Math.floor((Math.max(a[1], b[1]) - minY) / cellM), rows);
+			for (let r = r0; r <= r1; r++)
+				for (let c = c0; c <= c1; c++) buckets[r * cols + c].push([a, b]);
+		}
+	}
+	return hash;
+}
+
+const clampIdx = (i: number, n: number): number => (i < 0 ? 0 : i >= n ? n - 1 : i);
+
+/** Is any un-diggable EDGE within `withinM` of `p`? */
+function nearAnEdge(hash: EdgeHash, p: Vec2, withinM: number): boolean {
+	const { cellM, min, cols, rows, buckets } = hash;
+	const c0 = Math.floor((p[0] - withinM - min[0]) / cellM);
+	const c1 = Math.floor((p[0] + withinM - min[0]) / cellM);
+	const r0 = Math.floor((p[1] - withinM - min[1]) / cellM);
+	const r1 = Math.floor((p[1] + withinM - min[1]) / cellM);
+	for (let r = Math.max(0, r0); r <= Math.min(rows - 1, r1); r++)
+		for (let c = Math.max(0, c0); c <= Math.min(cols - 1, c1); c++)
+			for (const [a, b] of buckets[r * cols + c]) if (distToSegment(p, a, b) < withinM) return true;
+	return false;
+}
+
+// ---------------------------------------------------------------------------
+// The free space itself
+// ---------------------------------------------------------------------------
+
+/** One visibility-graph edge: where it goes, what it lays, what it costs. */
+interface Sightline {
+	to: number;
+	lengthM: number;
+	costM: number;
+}
+
+/** The open ground of one yard, with the graph a route is planned on. */
+export interface FreeSpace {
+	yard: Yard;
+	/** The raster this space is sampled against — samples fall every `cellM / 2`. */
+	cellM: number;
+	sampleM: number;
+	clearanceM: number;
+	edgeFollowFactor: number;
+	/** Visibility-graph node positions, obstacle corners first. */
+	nodes: Vec2[];
+	/** Which offset curve a node stands on, or -1 for an obstacle corner. */
+	curveOf: Int32Array;
+	/** Where along that curve it stands. -1 for an obstacle corner. */
+	stepOf: Int32Array;
+	adj: Sightline[][];
+	obstacles: Obstacle[];
+	hash: EdgeHash;
+	/** Answers already worked out, so a tree built by trial does not pay twice. */
+	memo: Map<string, FreePath | null>;
+	/** Which nodes a loose point can see, remembered for the same reason. */
+	sight: Map<string, Int32Array>;
+}
+
+/** What {@link freePath} found: the polyline, its meters, and what it cost. */
+export interface FreePath {
+	/** From the start point to the goal, both included. */
+	points: Vec2[];
+	/** True Euclidean meters — what actually gets laid. */
+	lengthM: number;
+	/** Meters as the router priced them, with the edge-following discount applied. */
+	costM: number;
+}
+
+/** How a free space is cut for one yard. */
+export interface FreeSpaceOptions {
+	/** The routing raster's cell, meters — sets the sampling step. */
+	cellM: number;
+	/** How far a pipe stays from un-diggable ground (default half a trench). */
+	clearanceM?: number;
+	/** What a meter along a plot boundary costs (default {@link EDGE_FOLLOW_FACTOR}). */
+	edgeFollowFactor?: number;
+}
+
+/**
+ * May a pipe sit here? `isDiggable` decides whether the ground is ours at all;
+ * the clearance decides whether a trench of real width fits without cutting
+ * into ground that is not.
+ */
+export function freeAt(fs: FreeSpace, p: Vec2): boolean {
+	if (nearAnEdge(fs.hash, p, fs.clearanceM)) return false;
+	// `fs.obstacles` are exactly the rings `isDiggable` refuses — same rings,
+	// same ray cast, read in the same order (see {@link keepOutRings}) — so
+	// asking them directly is asking the one oracle, only without walking the
+	// diggable plots it would skip anyway. A test pins the two together over
+	// the whole yard; if they ever part company it says so.
+	for (const o of fs.obstacles)
+		if (p[0] >= o.min[0] && p[0] <= o.max[0] && p[1] >= o.min[1] && p[1] <= o.max[1])
+			if (pointInRing(p, o.ring)) return false;
+	return true;
+}
+
+/**
+ * {@link freeAt} without the clearance — the plain "may we dig here?", asked of
+ * `isDiggable` itself. Here so a caller (and the test that pins the two) can
+ * tell the two questions apart.
+ */
+export function diggableAt(fs: FreeSpace, p: Vec2): boolean {
+	return isDiggable(p, fs.yard);
+}
+
+/**
+ * May the pipe run straight from `a` to `b`? Sampled every half cell, both
+ * ends included — the coarsest step that cannot walk clean over something it
+ * should have seen.
+ */
+export function freeSightline(fs: FreeSpace, a: Vec2, b: Vec2): boolean {
+	const steps = Math.max(1, Math.ceil(dist(a, b) / fs.sampleM));
+	for (let i = 0; i <= steps; i++) {
+		const t = i / steps;
+		if (!freeAt(fs, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])) return false;
+	}
+	return true;
+}
+
+/** Ramer-Douglas-Peucker, so a densified ring stops being a hundred corners. */
+function simplify(points: readonly Vec2[], tolM: number): Vec2[] {
+	if (points.length <= 2) return [...points];
+	let worst = -1;
+	let worstD = 0;
+	const a = points[0];
+	const b = points[points.length - 1];
+	for (let i = 1; i < points.length - 1; i++) {
+		const d = distToSegment(points[i], a, b);
+		if (d > worstD) {
+			worstD = d;
+			worst = i;
+		}
+	}
+	if (worstD <= tolM) return [a, b];
+	const left = simplify(points.slice(0, worst + 1), tolM);
+	const right = simplify(points.slice(worst), tolM);
+	return [...left.slice(0, -1), ...right];
+}
+
+/** The outward unit normal of a ring at vertex `i` — away from what it encloses. */
+function outwardAt(ring: Ring, i: number): Vec2 {
+	const prev = ring[(i - 1 + ring.length) % ring.length];
+	const next = ring[(i + 1) % ring.length];
+	const dx = next[0] - prev[0];
+	const dy = next[1] - prev[1];
+	const l = Math.hypot(dx, dy);
+	if (l < EPS_M) return [0, 0];
+	// Both sides of the chord through the neighbours; take the one that leaves
+	// the ring. A tiny probe is enough — the ring is simple.
+	const n: Vec2 = [-dy / l, dx / l];
+	const probe: Vec2 = [ring[i][0] + n[0] * 1e-4, ring[i][1] + n[1] * 1e-4];
+	return pointInRing(probe, ring) ? [-n[0], -n[1]] : n;
+}
+
+/** A ring pushed `offsetM` outward, vertex by vertex along its outward normal. */
+function offsetRing(ring: Ring, offsetM: number): Vec2[] {
+	const out: Vec2[] = [];
+	for (let i = 0; i < ring.length; i++) {
+		const n = outwardAt(ring, i);
+		out.push([ring[i][0] + n[0] * offsetM, ring[i][1] + n[1] * offsetM]);
+	}
+	return out;
+}
+
+/** A closed polyline walked at `spacingM`, first point kept, order preserved. */
+function resampleClosed(points: readonly Vec2[], spacingM: number): Vec2[] {
+	if (points.length === 0) return [];
+	const out: Vec2[] = [points[0]];
+	let carried = 0;
+	for (let i = 0; i < points.length; i++) {
+		const a = points[i];
+		const b = points[(i + 1) % points.length];
+		const legM = dist(a, b);
+		if (legM < EPS_M) continue;
+		let at = spacingM - carried;
+		while (at < legM - EPS_M) {
+			const t = at / legM;
+			out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+			at += spacingM;
+		}
+		carried = legM - (at - spacingM);
+	}
+	return out;
+}
+
+/**
+ * Cut the free space of one yard: the clearance oracle, the visibility graph,
+ * and the offset curves a route may prefer to follow.
+ */
+export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
+	const clearanceM = opts.clearanceM ?? TRENCH_CLEARANCE_M;
+	const obstacles: Obstacle[] = keepOutRings(yard).map((ring) => ({ ring, ...bboxOf(ring) }));
+	const hash = buildEdgeHash(obstacles, Math.max(0.5, clearanceM * 4));
+	const fs: FreeSpace = {
+		yard,
+		cellM: opts.cellM,
+		sampleM: opts.cellM / 2,
+		clearanceM,
+		edgeFollowFactor: opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR,
+		nodes: [],
+		curveOf: new Int32Array(0),
+		stepOf: new Int32Array(0),
+		adj: [],
+		obstacles,
+		hash,
+		memo: new Map(),
+		sight: new Map()
+	};
+
+	const nodes: Vec2[] = [];
+	const curveOf: number[] = [];
+	const stepOf: number[] = [];
+
+	// Corners first: every un-diggable ring, simplified, each surviving corner
+	// pushed clear of the ring it belongs to. These are the points a Euclidean
+	// shortest path bends at.
+	for (const o of obstacles) {
+		const coarse = simplify([...o.ring, o.ring[0]], CORNER_SIMPLIFY_M).slice(0, -1);
+		for (let i = 0; i < coarse.length; i++) {
+			const n = outwardAt(coarse, i);
+			const p: Vec2 = [
+				coarse[i][0] + n[0] * (clearanceM + CORNER_INFLATE_M),
+				coarse[i][1] + n[1] * (clearanceM + CORNER_INFLATE_M)
+			];
+			if (!freeAt(fs, p)) continue;
+			nodes.push(p);
+			curveOf.push(-1);
+			stepOf.push(-1);
+		}
+	}
+
+	// Then the offset curves: one trench's offset outside every plot boundary,
+	// walked at a meter a step. A stretch that runs into a wall or a keep-out
+	// simply stops being a curve there and picks up again on the far side, so a
+	// curve is always a run of points a trench could really follow.
+	let curveId = 0;
+	for (const plot of yard.plots) {
+		const ring = resampleClosed(offsetRing(plot.ring, EDGE_OFFSET_M), CURVE_NODE_SPACING_M);
+		let run: Vec2[] = [];
+		const flush = (): void => {
+			if (run.length >= 2) {
+				for (let i = 0; i < run.length; i++) {
+					nodes.push(run[i]);
+					curveOf.push(curveId);
+					stepOf.push(i);
+				}
+				curveId++;
+			}
+			run = [];
+		};
+		for (const p of ring) {
+			if (freeAt(fs, p)) run.push(p);
+			else flush();
+		}
+		flush();
+	}
+
+	fs.nodes = nodes;
+	fs.curveOf = Int32Array.from(curveOf);
+	fs.stepOf = Int32Array.from(stepOf);
+	fs.adj = nodes.map(() => []);
+	for (let i = 0; i < nodes.length; i++) {
+		for (let j = i + 1; j < nodes.length; j++) {
+			if (!freeSightline(fs, nodes[i], nodes[j])) continue;
+			const lengthM = dist(nodes[i], nodes[j]);
+			// Consecutive points on one offset curve ARE that curve: the discount
+			// is for following it, not for cutting across the ground it encloses.
+			const along =
+				fs.curveOf[i] >= 0 &&
+				fs.curveOf[i] === fs.curveOf[j] &&
+				Math.abs(fs.stepOf[i] - fs.stepOf[j]) === 1;
+			const costM = along ? lengthM * fs.edgeFollowFactor : lengthM;
+			fs.adj[i].push({ to: j, lengthM, costM });
+			fs.adj[j].push({ to: i, lengthM, costM });
+		}
+	}
+	return fs;
+}
+
+/** One free space per yard and raster, cut once and handed out. */
+const CACHE = new WeakMap<Yard, Map<string, FreeSpace>>();
+
+/** {@link buildFreeSpace}, remembered — the same yard is not cut twice. */
+export function freeSpaceFor(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
+	let byKey = CACHE.get(yard);
+	if (!byKey) {
+		byKey = new Map();
+		CACHE.set(yard, byKey);
+	}
+	const key = `${opts.cellM}|${opts.clearanceM ?? TRENCH_CLEARANCE_M}|${opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR}`;
+	const found = byKey.get(key);
+	if (found) return found;
+	const fs = buildFreeSpace(yard, opts);
+	byKey.set(key, fs);
+	return fs;
+}
+
+// ---------------------------------------------------------------------------
+// The shortest path itself
+// ---------------------------------------------------------------------------
+
+const memoKey = (a: Vec2, b: Vec2): string =>
+	`${a[0].toFixed(4)},${a[1].toFixed(4)}>${b[0].toFixed(4)},${b[1].toFixed(4)}`;
+
+/**
+ * The shortest way to lay pipe from `a` to `b` over ground that may be dug,
+ * keeping half a trench clear of ground that may not.
+ *
+ * Straight when it can be. Otherwise a polyline bending round the corners of
+ * whatever is in the way, preferring — by {@link EDGE_FOLLOW_FACTOR} — to run
+ * along a plot boundary's offset curve where one is going the same way.
+ * Null when no run of open ground joins the two at all.
+ *
+ * Deterministic: the graph is built in a fixed order and every tie in the
+ * search is broken by node index, so one pair of points has one answer.
+ */
+export function freePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
+	const key = memoKey(a, b);
+	const seen = fs.memo.get(key);
+	if (seen !== undefined) return seen;
+	const answer = solvePath(fs, a, b);
+	fs.memo.set(key, answer);
+	return answer;
+}
+
+/** {@link freePath}'s cost, or `Infinity` where there is no path. */
+export function freeCost(fs: FreeSpace, a: Vec2, b: Vec2): number {
+	return freePath(fs, a, b)?.costM ?? Infinity;
+}
+
+/** {@link freePath}'s true meters, or `Infinity` where there is no path. */
+export function freeLength(fs: FreeSpace, a: Vec2, b: Vec2): number {
+	return freePath(fs, a, b)?.lengthM ?? Infinity;
+}
+
+/** Which graph nodes a loose point can see, remembered per point. */
+function visibleNodes(fs: FreeSpace, p: Vec2): Int32Array {
+	const key = `${p[0].toFixed(4)},${p[1].toFixed(4)}`;
+	const seen = fs.sight.get(key);
+	if (seen) return seen;
+	const out: number[] = [];
+	for (let i = 0; i < fs.nodes.length; i++) if (freeSightline(fs, p, fs.nodes[i])) out.push(i);
+	const packed = Int32Array.from(out);
+	fs.sight.set(key, packed);
+	return packed;
+}
+
+function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
+	if (!freeAt(fs, a) || !freeAt(fs, b)) return null;
+	const straight = freeSightline(fs, a, b) ? dist(a, b) : Infinity;
+
+	const n = fs.nodes.length;
+	const START = n;
+	const GOAL = n + 1;
+	const cost = new Float64Array(n + 2).fill(Infinity);
+	const laid = new Float64Array(n + 2).fill(Infinity);
+	const from = new Int32Array(n + 2).fill(-1);
+	const done = new Uint8Array(n + 2);
+
+	const fromStart = visibleNodes(fs, a);
+	const toGoal = visibleNodes(fs, b);
+	const goalSet = new Set(toGoal);
+
+	cost[START] = 0;
+	laid[START] = 0;
+	if (Number.isFinite(straight)) {
+		cost[GOAL] = straight;
+		laid[GOAL] = straight;
+		from[GOAL] = START;
+	}
+	for (const i of fromStart) {
+		const d = dist(a, fs.nodes[i]);
+		cost[i] = d;
+		laid[i] = d;
+		from[i] = START;
+	}
+
+	// A few hundred nodes: a linear scan settles them faster than a heap does,
+	// and it settles them in index order, which is what makes ties reproducible.
+	for (;;) {
+		let best = -1;
+		for (let i = 0; i < n + 2; i++)
+			if (!done[i] && cost[i] < Infinity && (best < 0 || cost[i] < cost[best] - EPS_M)) best = i;
+		if (best < 0 || best === GOAL) break;
+		done[best] = 1;
+		if (best === START) continue;
+		for (const e of fs.adj[best]) {
+			const c = cost[best] + e.costM;
+			if (c < cost[e.to] - EPS_M) {
+				cost[e.to] = c;
+				laid[e.to] = laid[best] + e.lengthM;
+				from[e.to] = best;
+			}
+		}
+		if (goalSet.has(best)) {
+			const d = dist(fs.nodes[best], b);
+			const c = cost[best] + d;
+			if (c < cost[GOAL] - EPS_M) {
+				cost[GOAL] = c;
+				laid[GOAL] = laid[best] + d;
+				from[GOAL] = best;
+			}
+		}
+	}
+
+	if (!Number.isFinite(cost[GOAL])) return null;
+	const points: Vec2[] = [b];
+	for (let i = from[GOAL]; i >= 0 && i !== START; i = from[i]) points.push(fs.nodes[i]);
+	points.push(a);
+	points.reverse();
+	return { points, lengthM: laid[GOAL], costM: cost[GOAL] };
+}
+
+// ---------------------------------------------------------------------------
+// Where three runs meet
+// ---------------------------------------------------------------------------
+
+/**
+ * Slide a junction toward the point its arms would rather meet at.
+ *
+ * Three pipes meeting at a point lay least tubing when they meet at 120
+ * degrees — the Fermat point of the triangle their far ends make — and the
+ * classic way to find it is Weiszfeld's iteration: step to the arms' weighted
+ * average, weights one over the current distance, over and over. A fixed
+ * {@link WEISZFELD_ITERATIONS} steps, so the answer is the same answer every
+ * time rather than however far a tolerance loop happened to get.
+ *
+ * The move is only taken while the junction can still SEE every arm across
+ * open ground: a junction that would have to slide behind the house is not a
+ * junction the installer can dig, so the last point that could is the answer,
+ * and against a wall that is the point it started from.
+ */
+export function relaxJunction(
+	fs: FreeSpace,
+	arms: readonly Vec2[],
+	start: Vec2,
+	iterations: number = WEISZFELD_ITERATIONS
+): Vec2 {
+	if (arms.length < 3) return start;
+	const visible = (p: Vec2): boolean =>
+		freeAt(fs, p) && arms.every((arm) => freeSightline(fs, p, arm));
+	let best = start;
+	let at = start;
+	for (let k = 0; k < iterations; k++) {
+		let wx = 0,
+			wy = 0,
+			w = 0;
+		for (const arm of arms) {
+			const d = dist(at, arm);
+			if (d < 1e-6) return best; // standing on an arm: there is nothing to move toward
+			wx += arm[0] / d;
+			wy += arm[1] / d;
+			w += 1 / d;
+		}
+		if (!(w > 0)) return best;
+		const next: Vec2 = [wx / w, wy / w];
+		if (dist(next, at) < 1e-6) {
+			if (visible(next)) best = next;
+			return best;
+		}
+		at = next;
+		if (visible(at)) best = at;
+	}
+	return best;
+}
+
+/** The three angles, degrees, between consecutive arms leaving `at`. */
+export function meetAnglesDeg(at: Vec2, arms: readonly Vec2[]): number[] {
+	const bearings = arms
+		.map((arm) => (Math.atan2(arm[1] - at[1], arm[0] - at[0]) * 180) / Math.PI)
+		.map((d) => ((d % 360) + 360) % 360)
+		.sort((x, y) => x - y);
+	const out: number[] = [];
+	for (let i = 0; i < bearings.length; i++)
+		out.push(
+			i === bearings.length - 1 ? 360 - bearings[i] + bearings[0] : bearings[i + 1] - bearings[i]
+		);
+	return out;
+}

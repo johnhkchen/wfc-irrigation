@@ -220,6 +220,44 @@ export function tautRun(run: NetworkRun, grid: GridSpec, yard?: Yard): Vec2[] {
 	return pullTaut(run.corners, corridorOf(grid, run.cells, yard));
 }
 
+/** How a route is found by the two cells its ends fall in. */
+const routeKey = (from: { col: number; row: number }, to: { col: number; row: number }): string =>
+	`${from.col},${from.row}>${to.col},${to.row}`;
+
+/**
+ * The continuous run this network was PLANNED as, where it was planned in the
+ * open (open-tree.ts) — matched to a solved run by the cells its two ends fall
+ * in, either way round. Null on a network the grid router laid, which is every
+ * network that carries no `routes` at all.
+ */
+export function plannedRun(net: DripNetwork, run: NetworkRun): Vec2[] | null {
+	if (!net.routes || net.routes.length === 0) return null;
+	const first = run.cells[0];
+	const last = run.cells[run.cells.length - 1];
+	for (const route of net.routes) {
+		if (routeKey(route.from, route.to) === routeKey(first, last)) return route.points;
+		if (routeKey(route.to, route.from) === routeKey(first, last))
+			return [...route.points].reverse();
+	}
+	return null;
+}
+
+/**
+ * The polyline one run really lays: the continuous route it was planned as
+ * where there is one, and otherwise the run pulled taut inside its own
+ * corridor. This is the ONE place that choice is made — the meters, the
+ * side-by-side measure, the parts list and the picture all come through here,
+ * so none of them can read a different pipe from the others.
+ */
+export function runPolyline(net: DripNetwork, run: NetworkRun, yard?: Yard): Vec2[] {
+	return plannedRun(net, run) ?? tautRun(run, net.grid, yard);
+}
+
+/** Every run of a network as the polyline it really lays, in `networkRuns` order. */
+export function networkPolylines(net: DripNetwork, yard?: Yard): Vec2[][] {
+	return networkRuns(net).map((run) => runPolyline(net, run, yard));
+}
+
 /**
  * What a whole network really lays, in taut Euclidean meters.
  *
@@ -229,7 +267,7 @@ export function tautRun(run: NetworkRun, grid: GridSpec, yard?: Yard): Vec2[] {
  */
 export function tautNetworkM(net: DripNetwork, yard?: Yard): number {
 	let total = 0;
-	for (const run of networkRuns(net)) total += polylineLength(tautRun(run, net.grid, yard));
+	for (const line of networkPolylines(net, yard)) total += polylineLength(line);
 	return total;
 }
 
@@ -300,7 +338,7 @@ export function selfParallelStretches(
 	const withinM = opts.withinM ?? cellM;
 	const clearM = cellM * TEE_CLEARANCE_CELLS;
 	const step = cellM * PARALLEL_SAMPLE_FRACTION;
-	const taut = networkRuns(net).map((run) => tautRun(run, net.grid, opts.yard));
+	const taut = networkPolylines(net, opts.yard);
 	const ends = taut.map((line) => [line[0], line[line.length - 1]] as const);
 	const walks = taut.map((line) => sampleAlong(line, step));
 

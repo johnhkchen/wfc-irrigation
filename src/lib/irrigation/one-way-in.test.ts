@@ -506,14 +506,27 @@ describe('what one way in costs, against the same run with the rule off', () => 
 			const now = installerScore(net);
 			if (Math.abs(was - now) > 1e-9) moved.set(label, [was, now]);
 		}
-		// Three runs move on this yard, and they are the three the render showed
-		// walking into the front lawn more than once. Everything else — the back
-		// lawn, the fence bed, the tree spine — is untouched.
-		expect([...moved.keys()].sort()).toEqual(['z-front-s1', 'z-front-s2', 'z-front-s3']);
-		for (const [label, [was, now]] of moved) {
+		// Five station runs move on this yard: the three the render showed walking
+		// into the front lawn more than once, and the two on the back lawn that a
+		// run planned in the open (T-019-01) now also walks into twice — a route
+		// chosen on true distances cuts the corner of a lawn where a rectilinear
+		// one stepped round it, so the rule has more to hold.
+		const stations = [...moved].filter(([label]) => !label.startsWith('drip '));
+		expect(stations.map(([label]) => label).sort()).toEqual([
+			'z-back-s1',
+			'z-back-s2',
+			'z-front-s1',
+			'z-front-s2',
+			'z-front-s3'
+		]);
+		for (const [label, [was, now]] of stations) {
 			expect(now, `${label} got dearer, not cheaper`).toBeGreaterThan(was);
 			expect(now, `${label} stayed inside a third`).toBeLessThanOrEqual(was * 1.34);
 		}
+		// The drip zones are not held to the rule by their own routing — an
+		// emitter field is the solver's job either way — so where one of them
+		// moves at all it is because the trench the yard shares moved under it.
+		// That is the sequencing, not the price of one way in.
 	});
 });
 

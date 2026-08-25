@@ -264,6 +264,25 @@ export function emitterFlowLph(net: DripNetwork, cell: DripCell): number {
 	return cell.emitterLph ?? net.emitterLph;
 }
 
+/**
+ * One junction-to-junction run as it was PLANNED, before any raster saw it.
+ *
+ * A run routed in the open (open-tree.ts) is a continuous polyline chosen on
+ * true Euclidean distances over ground that may be dug. The cells it rasterizes
+ * to are what `validateNetwork` checks — tree, bands, diggability — and this is
+ * what actually gets built: the parts list, the installer's score, the fittings
+ * and the drawing all read the polyline, not the staircase of cells under it.
+ *
+ * `from` and `to` name the cells the run's two ends fall in, which is how a
+ * consumer walking the network's cells finds the route belonging to a run.
+ */
+export interface DripRoute {
+	from: { col: number; row: number };
+	to: { col: number; row: number };
+	/** The run, source end first. Both ends are the cell centers of `from`/`to`. */
+	points: Vec2[];
+}
+
 /** A solved drip network for one zone. */
 export interface DripNetwork {
 	zoneId: string;
@@ -284,6 +303,14 @@ export interface DripNetwork {
 	 * `tubingM` when it is.
 	 */
 	tautM?: number;
+	/**
+	 * The continuous runs this network was planned as, where it was planned in
+	 * the open (open-tree.ts). Absent on a network the grid router laid, and
+	 * every reader falls back to pulling each run taut inside its own corridor
+	 * exactly as it did before — see `networkPolylines` in taut.ts, which is the
+	 * one place the choice is made.
+	 */
+	routes?: DripRoute[];
 	fittings: { elbows: number; tees: number; crosses: number };
 	/** Solver attempts consumed (restarts + samples). */
 	attempts: number;
