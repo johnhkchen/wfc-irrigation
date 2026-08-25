@@ -9,6 +9,26 @@ export type { DripInput } from './irrigation/wfc';
 export { materialize, FEEDER_STUB_M, FACING_NOTE, KIT_NODE_ID } from './irrigation/materialize';
 export { dripDrawing, SWEEP_RADIUS_M } from './irrigation/drip-path';
 export type { DripDrawing, DripRun, TurnKind } from './irrigation/drip-path';
+export {
+	BURIED_DASH_M,
+	HEAD_BODY_R_M,
+	HEAD_NOZZLE_M,
+	PIPE_CASING_M,
+	PIPE_LEGEND_ROWS,
+	PIPE_LINEWORK,
+	PIPE_NOMINAL_OD_MM,
+	PIPE_RENDER_SCALE,
+	TAPE_TICK_HALF_M,
+	headNozzleEnd,
+	pipeCoreWidthM,
+	pipeLinework,
+	pipeRunLabel,
+	pipeWidthM,
+	polylineLengthM,
+	segmentPath,
+	tapeTicks
+} from './irrigation/linework';
+export type { PipeLegendRow, PipeLinework, PipeMaterial } from './irrigation/linework';
 export { analyze, sprinklerRateAt } from './irrigation/analysis';
 export { simulate, defaultProgram } from './irrigation/soilclock';
 export type { ScheduledRun, MoistureSeries, SimulateOptions } from './irrigation/soilclock';
@@ -66,3 +86,28 @@ export {
 export { buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';
+export {
+	planHeadworks,
+	placeHeadworks,
+	headworksWordLines,
+	inSentence,
+	HEADWORKS_GLYPHS,
+	HEADWORKS_BOX,
+	HEADWORKS_COL_STEP,
+	HEADWORKS_ROW_STEP,
+	HEADWORKS_WORD_ROOM,
+	HEADWORKS_WORD_CHARS,
+	HEADWORKS_MARGIN_M,
+	HEADWORKS_UNIT_MAX_M,
+	HEADWORKS_UNIT_MIN_M,
+	CONTROL_ZONE_ITEM,
+	SOLENOID_ITEM,
+	timerItem
+} from './irrigation/headworks';
+export type {
+	Headworks,
+	HeadworksInput,
+	HeadworksPart,
+	HeadworksPartKind,
+	HeadworksPlacement
+} from './irrigation/headworks';
