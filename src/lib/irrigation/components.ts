@@ -480,6 +480,11 @@ export interface DripSystem {
 	kit: ControlZoneKit;
 	segments: PipeSegment[];
 	fittings: Fitting[];
+	/**
+	 * Direction changes the pipe sweeps through on its own, with no fitting —
+	 * counted, never bought. Set by the bend rules in bends.ts.
+	 */
+	bends: number;
 	devices: PlacedDevice[];
 	edges: DripEdge[];
 	notes: string[];

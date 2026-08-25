@@ -6,7 +6,8 @@
  * The whole pass is one walk of the network's tree, rooted at the band-0 source:
  * - the source cell hosts the control-zone kit;
  * - a cell where the pipe turns is an `elbow`, three connections a `tee`,
- *   four a `cross`;
+ *   four a `cross` — and bends.ts then decides which of those turns the pipe
+ *   can simply sweep through instead of buying an elbow for;
  * - everything between two of those is interior to a straight run, and a
  *   maximal straight run collapses to one `lateral-13mm` segment;
  * - an emitter cell hangs a device off whatever part covers it.
@@ -36,6 +37,7 @@ import type { SourceSpec } from './components';
 import type { DripCell, DripNetwork, Hydrozone, PlotKind, Vec2, Yard } from './types';
 import { E, N, S, W } from './types';
 import { angleOfDeg, normDeg, pointInRing } from './geometry';
+import { applyBendRules } from './bends';
 
 /** The id the control-zone kit is referenced by in `DripSystem.edges`. */
 export const KIT_NODE_ID = 'kit';
@@ -264,7 +266,12 @@ export function materialize(
 		if (against) notes.push(FACING_NOTE);
 	}
 
-	return { zoneId: zone.id, kit, segments, fittings, devices, edges, notes };
+	// Turns are placed as elbows above; the bend rules decide which of them a
+	// real pipe actually needs a fitting for.
+	return applyBendRules(
+		{ zoneId: zone.id, kit, segments, fittings, bends: 0, devices, edges, notes },
+		cellM
+	);
 }
 
 /**

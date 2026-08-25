@@ -30,6 +30,7 @@ function straightLateral(steps: number): DripSystem {
 		kit: controlZoneKit('point-emitter'),
 		segments,
 		fittings: [],
+		bends: 0,
 		devices: [],
 		edges: segments.map((s, i) => ({
 			child: { kind: 'segment' as const, id: s.id },

@@ -93,6 +93,7 @@ function reachesKit(system: DripSystem, start: DripPartRef): boolean {
 const shapeOf = (s: DripSystem) => ({
 	segments: s.segments,
 	fittings: s.fittings,
+	bends: s.bends,
 	devices: s.devices,
 	edges: s.edges
 });
@@ -108,10 +109,12 @@ describe('materialize', () => {
 		expect(feeders[0].lengthM).toBeCloseTo(0.3, 12);
 		expect(system.segments).toHaveLength(6);
 
-		// One tee where the branch leaves the spine, elbows at both corners.
+		// One tee where the branch leaves the spine. Both corners are isolated
+		// turns in 13 mm poly, so the tubing sweeps them and buys nothing.
 		expect(system.fittings.filter((f) => f.kind === 'tee')).toHaveLength(1);
-		expect(system.fittings.filter((f) => f.kind === 'elbow')).toHaveLength(2);
-		expect(system.fittings).toHaveLength(3);
+		expect(system.fittings.filter((f) => f.kind === 'elbow')).toHaveLength(0);
+		expect(system.fittings).toHaveLength(1);
+		expect(system.bends).toBe(2);
 		expect(system.fittings.find((f) => f.kind === 'tee')!.at).toEqual([1.25, 0.25]);
 
 		// The emitter inside the tree well is a bubbler; the bare one a point emitter.

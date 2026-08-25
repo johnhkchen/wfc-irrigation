@@ -71,6 +71,7 @@ function straightRun(): DripSystem {
 			{ id: 'seg-3', class: 'lateral-13mm', from: at(20), to: at(30), lengthM: SEG_M }
 		],
 		fittings: [],
+		bends: 0,
 		devices: [
 			{ id: 'dev-1', kind: 'emitter-pc', at: at(10), flowLph: 200 },
 			{ id: 'dev-2', kind: 'emitter-pc', at: at(20), flowLph: 200 },

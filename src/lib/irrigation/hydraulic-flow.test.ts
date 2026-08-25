@@ -90,6 +90,7 @@ function overloadedSystem(): DripSystem {
 		kit: controlZoneKit('point-emitter'),
 		segments: [{ id: 'seg-stub', class: 'feeder-6mm', from: [0, 0], to: [1, 0], lengthM: 1 }],
 		fittings: [],
+		bends: 0,
 		devices,
 		edges: [
 			{ child: { kind: 'segment', id: 'seg-stub' }, parent: { kind: 'kit', id: KIT_NODE_ID } },

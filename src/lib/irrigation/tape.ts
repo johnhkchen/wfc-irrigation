@@ -321,7 +321,9 @@ function tapeSystem(
 		}
 	}
 
-	return { zoneId, kit, segments, fittings, devices, edges, notes: [...notes] };
+	// Tape rows are laid straight off the header, so there is no turn here for
+	// the bend rules to sweep.
+	return { zoneId, kit, segments, fittings, bends: 0, devices, edges, notes: [...notes] };
 }
 
 /** Every outlet position in a layout, in row then along-row order. */
