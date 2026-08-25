@@ -83,6 +83,14 @@ export interface OpenNode {
 	parent: number;
 	/** The run from the parent to here, both ends included. Empty at the source. */
 	path: Vec2[];
+	/**
+	 * What that run cost the router — its meters with the edge-following
+	 * discount and the grain multiplier already in them (freespace.ts). 0 at the
+	 * source. This, not {@link openTreeLengthM}, is what every pass below
+	 * accepts by: a pass that GROWS the tree on one price list and KEEPS it on
+	 * another would spend the greedy build's grain-aware choices back again.
+	 */
+	costM: number;
 	/** True where this point is something the run must reach, not a junction. */
 	terminal: boolean;
 }
@@ -103,6 +111,19 @@ export function openTreeLegs(tree: OpenTree): Vec2[][] {
 export function openTreeLengthM(tree: OpenTree): number {
 	let total = 0;
 	for (const leg of openTreeLegs(tree)) total += polylineLength(leg);
+	return total;
+}
+
+/**
+ * What the tree COST the router: every leg as {@link freeCost} priced it, the
+ * edge-following discount and the grain multiplier included.
+ *
+ * The same number the greedy build chose by, so the sweeps below keep what it
+ * chose. With no grain and nothing to follow this is plain meters again.
+ */
+export function openTreeCostM(tree: OpenTree): number {
+	let total = 0;
+	for (const node of tree.nodes) if (node.parent >= 0) total += node.costM;
 	return total;
 }
 
@@ -179,13 +200,20 @@ function spliceIn(fs: FreeSpace, tree: OpenTree, target: Vec2, attach: Attach): 
 		const tail = freePath(fs, attach.at, child.at);
 		if (!head || !tail) return false;
 		parent = tree.nodes.length;
-		tree.nodes.push({ at: attach.at, parent: child.parent, path: head.points, terminal: false });
+		tree.nodes.push({
+			at: attach.at,
+			parent: child.parent,
+			path: head.points,
+			costM: head.costM,
+			terminal: false
+		});
 		child.parent = parent;
 		child.path = tail.points;
+		child.costM = tail.costM;
 	}
 	const run = freePath(fs, tree.nodes[parent].at, target);
 	if (!run) return false;
-	tree.nodes.push({ at: target, parent, path: run.points, terminal: true });
+	tree.nodes.push({ at: target, parent, path: run.points, costM: run.costM, terminal: true });
 	return true;
 }
 
@@ -196,6 +224,7 @@ function copyTree(tree: OpenTree): OpenTree {
 			at: n.at,
 			parent: n.parent,
 			path: n.path.map((p) => [p[0], p[1]] as Vec2),
+			costM: n.costM,
 			terminal: n.terminal
 		}))
 	};
@@ -228,6 +257,7 @@ function dropLeaf(fs: FreeSpace, tree: OpenTree, leaf: number): boolean {
 		if (!joined) return false;
 		tree.nodes[only].parent = grand;
 		tree.nodes[only].path = joined.points;
+		tree.nodes[only].costM = joined.costM;
 		tree.nodes.splice(at, 1);
 		const shift2 = (i: number): number => (i > at ? i - 1 : i);
 		for (const node of tree.nodes) if (node.parent >= 0) node.parent = shift2(node.parent);
@@ -250,7 +280,7 @@ export function buildOpenTree(
 	terminals: readonly Vec2[]
 ): OpenTree | null {
 	const tree: OpenTree = {
-		nodes: [{ at: source, parent: -1, path: [], terminal: true }]
+		nodes: [{ at: source, parent: -1, path: [], costM: 0, terminal: true }]
 	};
 	const pending = terminals.map((p, i) => ({ p, i })).filter(({ p }) => dist(p, source) > EPS_M);
 
@@ -286,8 +316,10 @@ export function buildOpenTree(
 /**
  * Delete-and-reroute, in place: pull each terminal's private run out and lay it
  * again against the tree the others built, keeping the new run only when it is
- * strictly shorter. A tie keeps what was there, so two equally good routes
- * never trade places forever.
+ * strictly cheaper on the router's own price list ({@link openTreeCostM}) —
+ * the grain included, so a sweep cannot undo what the grain-aware build chose.
+ * A tie keeps what was there, so two equally good routes never trade places
+ * forever.
  */
 export function refineOpenTree(fs: FreeSpace, tree: OpenTree): void {
 	for (let sweep = 0; sweep < OPEN_REFINE_SWEEPS; sweep++) {
@@ -306,7 +338,7 @@ export function refineOpenTree(fs: FreeSpace, tree: OpenTree): void {
 			if (leaf < 0) continue;
 			const kids = kidsOf(tree);
 			if (kids[leaf].length > 0) continue; // not a leaf: nothing private to pull
-			const was = openTreeLengthM(tree);
+			const was = openTreeCostM(tree);
 			const backup = copyTree(tree);
 			if (!dropLeaf(fs, tree, leaf)) {
 				tree.nodes = backup.nodes;
@@ -314,7 +346,7 @@ export function refineOpenTree(fs: FreeSpace, tree: OpenTree): void {
 			}
 			const found = bestAttach(fs, tree, at);
 			if (found && spliceIn(fs, tree, at, found.attach)) {
-				if (openTreeLengthM(tree) < was - 1e-6) {
+				if (openTreeCostM(tree) < was - 1e-6) {
 					changed = true;
 					continue;
 				}
@@ -331,6 +363,13 @@ export function refineOpenTree(fs: FreeSpace, tree: OpenTree): void {
  * A junction is moved only when all three legs can still be laid from the new
  * point and the three together are no longer than they were — so the pass can
  * open a comb out into sweeps and can never spend meters doing it.
+ *
+ * Judged on METERS and not on the grain-quoted cost the sweeps above use, on
+ * purpose. Weiszfeld is solving for the Fermat point, which is a statement
+ * about lengths; on open ground its three arms meet at 120 degrees and no
+ * pair of them can be on-grain, so quoting the move with the grain on it would
+ * refuse the relaxation and leave a squarer junction laying more pipe. Where
+ * three runs meet, meters is the honest judge (T-019-01).
  */
 export function relaxJunctions(fs: FreeSpace, tree: OpenTree): void {
 	const kids = kidsOf(tree);
@@ -346,7 +385,7 @@ export function relaxJunctions(fs: FreeSpace, tree: OpenTree): void {
 		];
 		const moved = relaxJunction(fs, armPoints, node.at);
 		if (dist(moved, node.at) < 1e-6) continue;
-		const legs: Array<{ node: number; path: Vec2[] }> = [];
+		const legs: Array<{ node: number; path: Vec2[]; costM: number }> = [];
 		let ok = true;
 		let after = 0;
 		let before = 0;
@@ -356,7 +395,7 @@ export function relaxJunctions(fs: FreeSpace, tree: OpenTree): void {
 			if (!run) ok = false;
 			else {
 				after += run.lengthM;
-				legs.push({ node: i, path: run.points });
+				legs.push({ node: i, path: run.points, costM: run.costM });
 			}
 		}
 		for (const k of arms) {
@@ -365,12 +404,15 @@ export function relaxJunctions(fs: FreeSpace, tree: OpenTree): void {
 			if (!run) ok = false;
 			else {
 				after += run.lengthM;
-				legs.push({ node: k, path: run.points });
+				legs.push({ node: k, path: run.points, costM: run.costM });
 			}
 		}
 		if (!ok || after > before + 1e-9) continue;
 		tree.nodes[i].at = moved;
-		for (const leg of legs) tree.nodes[leg.node].path = leg.path;
+		for (const leg of legs) {
+			tree.nodes[leg.node].path = leg.path;
+			tree.nodes[leg.node].costM = leg.costM;
+		}
 	}
 }
 
@@ -561,7 +603,12 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 	const srcI = input.source.row * cols + input.source.col;
 	if (!passable[srcI]) return null;
 
-	const fs = freeSpaceFor(opts.yard, { cellM });
+	const fs = freeSpaceFor(opts.yard, {
+		cellM,
+		// The grain multiplier rides on the input, so a control run and the
+		// shipped run cut two free spaces rather than sharing one (T-021-02).
+		...(input.grainWeight === undefined ? {} : { grainWeight: input.grainWeight })
+	});
 	const sourceAt = centerOf(grid, input.source.col, input.source.row);
 	const sourceAnchor = anchorFor(fs, sourceAt, cellM);
 	if (!sourceAnchor) return null;

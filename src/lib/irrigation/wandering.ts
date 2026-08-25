@@ -45,7 +45,7 @@ import type { PipeClass } from './components';
 import { minBendRadiusM, sweepFits, turnBetweenDeg } from './bends';
 import { worstPathLossKPa } from './feed-point';
 import type { NetworkFlows } from './feed-point';
-import { freeAt, freeLength, freePath, freeSightline, freeSpaceFor } from './freespace';
+import { freeAt, freeCost, freeLength, freePath, freeSightline, freeSpaceFor } from './freespace';
 import type { FreeSpace } from './freespace';
 import { dist, polylineLength } from './geometry';
 import { traceLegWidening } from './open-tree';
@@ -495,11 +495,17 @@ interface Branch {
  * plant it comes in at is chosen to make the LONGER of the two halves as short
  * as it can be — there is no point balancing a walk nobody takes — and ties go
  * to the earlier plant, so one tour has one cut.
+ *
+ * `tourLegM` and `fromPortal` are the walk as the ROUTER prices it, grain and
+ * all, because that is what "the longer half" should mean to it; `portalM` is
+ * the same supply leg in true meters, which is what the branch carries as
+ * `preM` for every hydraulic rail downstream.
  */
 function branchesOf(
 	tour: readonly number[],
 	tourLegM: readonly number[],
 	fromPortal: readonly number[],
+	portalM: readonly number[],
 	k: number
 ): Branch[] {
 	const n = tour.length;
@@ -521,7 +527,7 @@ function branchesOf(
 			cut = j;
 		}
 	}
-	const supplyM = fromPortal[tour[cut]];
+	const supplyM = portalM[tour[cut]];
 	return [
 		{ from: null, seq: [tour[cut], ...tour.slice(0, cut).reverse()], preM: 0 },
 		{ from: tour[cut], seq: tour.slice(cut + 1), preM: supplyM }
@@ -559,7 +565,10 @@ export function routeWanderingLine(input: WanderingInput): DripNetwork | null {
 	const srcI = input.source.row * cols + input.source.col;
 	if (!passable[srcI]) return null;
 
-	const fs = freeSpaceFor(yard, { cellM });
+	const fs = freeSpaceFor(yard, {
+		cellM,
+		...(input.grainWeight === undefined ? {} : { grainWeight: input.grainWeight })
+	});
 	const sourceAt = centerOf(grid, input.source.col, input.source.row);
 	const sourceAnchor = anchorFor(fs, sourceAt, cellM);
 	if (!sourceAnchor) return null;
@@ -591,17 +600,30 @@ export function routeWanderingLine(input: WanderingInput): DripNetwork | null {
 	// Cell order, so one bed is one line however its plots happened to list it.
 	visits.sort((a, b) => a.cell - b.cell);
 
-	// -- Every leg measured on the free-space Euclidean metric.
+	// -- Every leg measured on the free-space metric, twice over.
+	//
+	// `costs` is what the tour is CHOSEN by: free-space meters with the grain
+	// charged on them (T-021-02), so a hop that cuts across the ground's own
+	// direction has to beat a slightly longer one that goes with it. `lengthM`
+	// is the same hop's true meters, which is what the pipe accounting below
+	// spends — a coil is bought by the meter whatever the router preferred.
 	const n = visits.length;
 	const costs: Float64Array[] = [];
-	for (let i = 0; i <= n; i++) costs.push(new Float64Array(n + 1));
+	const lengthM: Float64Array[] = [];
+	for (let i = 0; i <= n; i++) {
+		costs.push(new Float64Array(n + 1));
+		lengthM.push(new Float64Array(n + 1));
+	}
 	const pointOf = (i: number): Vec2 => (i === 0 ? sourceAnchor : visits[i - 1].anchor);
 	for (let i = 0; i <= n; i++) {
 		for (let j = i + 1; j <= n; j++) {
 			const d = freeLength(fs, pointOf(i), pointOf(j));
 			if (!Number.isFinite(d)) return null; // nothing joins these two at all
-			costs[i][j] = d;
-			costs[j][i] = d;
+			const c = freeCost(fs, pointOf(i), pointOf(j));
+			costs[i][j] = c;
+			costs[j][i] = c;
+			lengthM[i][j] = d;
+			lengthM[j][i] = d;
 		}
 	}
 
@@ -613,6 +635,10 @@ export function routeWanderingLine(input: WanderingInput): DripNetwork | null {
 	const legM: number[] = [];
 	for (let i = 0; i < n; i++) legM.push(costs[i === 0 ? 0 : tour[i - 1] + 1][tour[i] + 1]);
 	const fromPortal = visits.map((_, k) => costs[0][k + 1]);
+	// What the supply leg into a mid-tour feed really lays, in meters — the cut
+	// is BALANCED on the grain-weighted walk above, but `preM` is pipe already
+	// walked and every rail downstream reads it as meters.
+	const portalM = visits.map((_, k) => lengthM[0][k + 1]);
 
 	// -- One line if one line passes; otherwise the fewest branches that do.
 	const flows: NetworkFlows = { cls: WANDERING_LINE_CLASS };
@@ -625,7 +651,7 @@ export function routeWanderingLine(input: WanderingInput): DripNetwork | null {
 			fs,
 			sourceAnchor,
 			visits,
-			branchesOf(tour, legM, fromPortal, k)
+			branchesOf(tour, legM, fromPortal, portalM, k)
 		);
 		if (!candidate) {
 			tried.push(
