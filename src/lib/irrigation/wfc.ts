@@ -27,6 +27,10 @@ import { EMITTER_LPH, EMITTER_SPACING_M, MAX_RUN_M, WETTED_RADIUS_M } from './ca
 import { TAPE_SPEC } from './components';
 import { TAPE_ROW_SPACING_M } from './tape';
 import { dist, makeRng, pointInRing, ringCentroid } from './geometry';
+import { TWIST_COST, excessTurnDeg, yardGrainField } from './grain';
+import type { GrainField } from './grain';
+
+export { TWIST_COST } from './grain';
 import { diggableMask, isDiggable } from './keep-out';
 import { elevationAt } from './terrain';
 import { networkPolylines, tautNote, withTautMeters } from './taut';
@@ -146,6 +150,31 @@ export interface DripInput {
 	 * not read it at all.
 	 */
 	turnCost?: number;
+	/**
+	 * What a meter across the grain of the ground costs this run on top of
+	 * itself, overriding {@link GRAIN_WEIGHT} — the multiplier every free-space
+	 * leg is priced by (grain.ts, freespace.ts).
+	 *
+	 * Only a test standing up the pre-T-021-02 control (`grainWeight: 0`, the
+	 * grain-blind router) has any business setting this. Routing only: no hard
+	 * rule, no domain and no validator reads it, and the banded-WFC solver does
+	 * not read it at all.
+	 */
+	grainWeight?: number;
+	/**
+	 * The grain of the yard this run is laid in (grain.ts), where the caller
+	 * had a yard to read it from — `buildDripInput` sets it, a hand-built input
+	 * in a test may not.
+	 *
+	 * SCORING only, and only where two layouts of the same run are compared as
+	 * the POLYLINES they are really laid as: the open-versus-looped ladder duel
+	 * in strips.ts. It is deliberately NOT read by {@link scoreFor}, because
+	 * the deterministic router's refinement pass judges candidate trees from
+	 * their cells (`stateScore` in steiner.ts) where there is no polyline to
+	 * read a turn off — and half a pass on one price list and half on another
+	 * is worse than a pass that never charges the twist at all.
+	 */
+	grain?: GrainField;
 	/**
 	 * Where this run is allowed to cross into the ground its zone waters
 	 * (portals.ts). One portal cell per area of the zone, decided before the
@@ -557,12 +586,14 @@ function pricedScore(
 	prices: PriceList,
 	parallelPenalty: number,
 	openGround?: Uint8Array,
-	pressure?: PressureContext
+	pressure?: PressureContext,
+	grain?: GrainField
 ): number {
 	const t = tallyNetwork(net, openGround);
 	return (
 		laidM(net) -
 		t.sharedM +
+		TWIST_COST * excessTurningDeg(net, grain) +
 		prices.elbow * t.elbows +
 		prices.tee * t.tees +
 		prices.cross * t.crosses +
@@ -707,6 +738,14 @@ export const DEPTH_WEIGHT = 0.05;
  * the runs it has nothing to say about — and where it does speak up, a tee
  * that pays for itself in pressure finally reads as the bargain it is.
  *
+ * Since T-021-02 there is a second such term, and it is about the ground
+ * rather than the hardware: {@link TWIST_COST} × the degrees this network
+ * turns that the GRAIN of the yard never asked it to (grain.ts). It is zero
+ * without a {@link GrainField} — every caller with no yard in hand prices
+ * exactly what it always did — and zero for a run that bends only where the
+ * ground bends, so a contour row through a curved bed pays nothing for its
+ * curve while a zigzag across a straight one pays for every degree.
+ *
  * The one term that does not survive: `scoreNetwork`'s 0.3 per non-emitting
  * pipe cell. It is a second, quieter charge for laying pipe on top of
  * `tubingM`, and with fittings priced honestly it only muddies what a meter
@@ -717,9 +756,26 @@ export function installerScore(
 	net: DripNetwork,
 	parallelPenalty = PARALLEL_RUN_PENALTY,
 	openGround?: Uint8Array,
-	pressure?: PressureContext
+	pressure?: PressureContext,
+	grain?: GrainField
 ): number {
-	return pricedScore(net, INSTALLER_PRICES, parallelPenalty, openGround, pressure);
+	return pricedScore(net, INSTALLER_PRICES, parallelPenalty, openGround, pressure, grain);
+}
+
+/**
+ * Degrees this network turns that its ground never asked for, summed over
+ * every run it is really laid as — the taut polylines, which is what the
+ * fittings, the drawing and the rest of this score already read.
+ *
+ * Zero without a field: a score asked about a network with no yard behind it
+ * has nothing to compare the turning to, and guessing would be worse than
+ * saying nothing.
+ */
+function excessTurningDeg(net: DripNetwork, grain?: GrainField): number {
+	if (!grain) return 0;
+	let degrees = 0;
+	for (const line of networkPolylines(net)) degrees += excessTurnDeg(grain, line);
+	return degrees;
 }
 
 /**
@@ -884,6 +940,7 @@ export function buildDripInput(
 	// house, the paving, a flagged plot and a standalone keep-out all land here
 	// as one mask.
 	const passable = diggableMask(grid, yard);
+	const grain = yardGrainField(yard);
 
 	// Every required cell, with what it will discharge. A bed — raised or at
 	// grade — gets its whole in-bed lattice at the soil's emitter spacing, so
@@ -934,7 +991,8 @@ export function buildDripInput(
 		source,
 		emitters,
 		maxBands: Math.floor(MAX_RUN_M / cellM),
-		emitterLph: EMITTER_LPH
+		emitterLph: EMITTER_LPH,
+		grain
 	};
 	if (opts?.seed !== undefined) input.seed = opts.seed;
 	if (bedRings.length > 0)

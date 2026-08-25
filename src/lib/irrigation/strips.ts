@@ -517,8 +517,12 @@ function bestLadder(
 	if (!looped || !looped.closureSegments || looped.closureSegments.length === 0) return open;
 	const pressure = bedPressure(input);
 	const penalty = input.parallelRunPenalty ?? PARALLEL_RUN_PENALTY;
-	const openScore = installerScore(open, penalty, input.openGround, pressure);
-	const loopScore = installerScore(looped, penalty, input.openGround, pressure);
+	// Priced with the grain in hand where the input carries one (T-021-02), so
+	// the twist term speaks: a contour row and the return header that closes it
+	// both bend with the ground and owe nothing for the bend, and a ladder that
+	// wanders off the grain to close itself pays for every degree of it.
+	const openScore = installerScore(open, penalty, input.openGround, pressure, input.grain);
+	const loopScore = installerScore(looped, penalty, input.openGround, pressure, input.grain);
 
 	const flows = pressure ? { cls: pressure.cls } : undefined;
 	const openSpread = flows ? pressureSpreadKPa(open, flows) : 0;
