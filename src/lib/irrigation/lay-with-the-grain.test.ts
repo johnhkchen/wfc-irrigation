@@ -1,20 +1,28 @@
 /**
- * Routing that pays to fight the grain (T-021-02).
+ * What the grain is allowed to cost a route (T-021-02).
  *
- * T-021-01 found the grain of a piece of ground and priced being off it.
- * This is what makes a leg pay for it: the free-space router quotes every leg
- * `euclideanM * (1 + GRAIN_WEIGHT * offGrain)` (freespace.ts), and
- * `installerScore` charges {@link TWIST_COST} for every degree a run turns
- * that the ground itself did not turn under it.
+ * T-021-01 found the grain of a piece of ground and priced being off it. The
+ * answer this ticket settled on is: **the plan is minimally spanning, and
+ * alignment never buys meters.** So `GRAIN_WEIGHT` ships at 0 — the multiplier
+ * mechanism stays here, exported and exercised at an explicit weight, because
+ * it is a knob and its arithmetic is worth pinning — and what the grain really
+ * does costs nothing:
+ *
+ * - it settles DRAWS between routes that already cost the same (freespace.ts,
+ *   `TIE_BAND`), and
+ * - `installerScore` charges {@link TWIST_COST} for every degree a run turns
+ *   that the ground itself did not turn under it, because a turn is a fitting
+ *   somebody really glues.
  *
  * The control in every comparison here is the SAME router with the grain
- * priced at nothing (`grainWeight: 0`) — the same terminals, the same yard,
- * the same greedy-plus-refine tree, quoted in plain meters.
+ * priced at nothing — the same terminals, the same yard, the same
+ * greedy-plus-refine tree, quoted in plain meters.
  */
 import { describe, expect, it } from 'vitest';
 import {
 	GRAIN_SAMPLE_M,
 	GRAIN_WEIGHT,
+	legOffGrain,
 	excessTurnDeg,
 	grainLegCostM,
 	grainOf,
@@ -34,7 +42,7 @@ import { buildPlan } from './plan';
 import { routeWanderingLine, wanderingInputFor } from './wandering';
 import { buildDripInput, installerScore, TUBING_BOUND, validateNetwork } from './wfc';
 import type { DripInput } from './wfc';
-import { degToRad } from './geometry';
+import { degToRad, rectRing, ringRotated } from './geometry';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { madronaYard, madronaZones } from './fixtures/madrona-yard';
 import { crescentYard, crescentZones } from './fixtures/crescent-yard';
@@ -64,8 +72,21 @@ describe('the price on a leg', () => {
 	const yard = openYard(40, 40);
 	const grain = yardGrainField(yard);
 
-	it('charges 0.35 of a meter at worst, and names it', () => {
-		expect(GRAIN_WEIGHT).toBe(0.35);
+	it('charges nothing for a meter across the grain, and says what it would take', () => {
+		expect(GRAIN_WEIGHT).toBe(0);
+		// The proof the constant's comment carries: the on-grain way round a leg
+		// `theta` off the grain lays sqrt(1 + sin 2theta) times the direct leg,
+		// while the direct leg is quoted only 1 + w * sin^2(2 theta). At 45
+		// degrees that reads 1.4142 < 1 + w, so nothing under sqrt(2) - 1 can
+		// ever buy the dogleg, and anything over it charges a straight run
+		// through open ground 41% of itself.
+		expect(Math.SQRT2 - 1).toBeCloseTo(0.4142, 4);
+		for (const w of [0, 0.1, 0.35, 0.41]) {
+			const direct = grainLegCostM(grain, [5, 5], [15, 15], w);
+			expect(direct, `w=${w} cannot buy the square dogleg`).toBeLessThan(
+				Math.SQRT2 * Math.hypot(10, 10)
+			);
+		}
 	});
 
 	it('bills a leg along either family exactly what it lays', () => {
@@ -74,36 +95,41 @@ describe('the price on a leg', () => {
 		expect(grainLegCostM(grain, [5, 5], [5, 15])).toBeCloseTo(10, 6);
 	});
 
-	it('bills a leg dead between them at 1.35 times what it lays', () => {
+	it('bills a leg dead between them what a weight says, and at the shipped weight that is nothing extra', () => {
 		const a: Vec2 = [5, 5];
 		const b: Vec2 = [15, 15];
 		const legM = Math.hypot(10, 10);
-		expect(grainLegCostM(grain, a, b)).toBeCloseTo(legM * 1.35, 6);
+		// The mechanism, priced by hand at a weight nobody ships.
+		expect(grainLegCostM(grain, a, b, 0.35)).toBeCloseTo(legM * 1.35, 6);
+		// What actually ships: plain meters, the same as along either family.
+		expect(grainLegCostM(grain, a, b)).toBeCloseTo(legM, 6);
 	});
 
 	it('is the ticket formula and nothing else, at every angle', () => {
+		// Read at an explicit weight: at the shipped 0 every angle bills its
+		// meters, which would not tell the formula from a stub.
+		const W = 0.35;
 		for (const deg of [0, 7, 15, 22.5, 30, 45, 60, 75, 90, 128]) {
 			const a: Vec2 = [20, 20];
 			const b: Vec2 = [20 + 6 * Math.cos(degToRad(deg)), 20 + 6 * Math.sin(degToRad(deg))];
 			const mid: Vec2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 			// Six meters is three sampling steps, and the field is flat here, so
 			// the integral and the midpoint answer are the same number.
-			expect(grainLegCostM(grain, a, b)).toBeCloseTo(
-				6 * (1 + GRAIN_WEIGHT * offGrainCost(deg, grainOf(grain, mid))),
+			expect(grainLegCostM(grain, a, b, W)).toBeCloseTo(
+				6 * (1 + W * offGrainCost(deg, grainOf(grain, mid))),
 				6
 			);
 		}
 	});
 
-	it('lets an on-grain way round win while it stays inside a third longer', () => {
-		const direct = grainLegCostM(grain, [5, 5], [15, 15]);
+	it('never lets an on-grain way round buy itself meters', () => {
 		const legM = Math.hypot(10, 10);
-		// Anything on-grain shorter than 1.35 x the direct leg is preferred...
-		expect(1.34 * legM).toBeLessThan(direct);
-		// ...and the SQUARE dogleg, at sqrt(2) x, deliberately is not: two right
-		// angle fittings cost more than the meters they save, and 0.35 is under
-		// the sqrt(2) - 1 = 0.4142 it would take to buy them.
-		expect(Math.SQRT2 * legM).toBeGreaterThan(direct);
+		// The square dogleg round a 45-degree leg lays sqrt(2) times the direct
+		// leg. At the shipped weight the direct leg is quoted its own meters, so
+		// the dogleg loses by the whole 41% — and it would still lose at any
+		// weight under sqrt(2) - 1, which is why the experiment ended at zero.
+		expect(grainLegCostM(grain, [5, 5], [15, 15])).toBeCloseTo(legM, 6);
+		expect(Math.SQRT2 * legM).toBeGreaterThan(grainLegCostM(grain, [5, 5], [15, 15]));
 		expect(GRAIN_WEIGHT).toBeLessThan(Math.SQRT2 - 1);
 	});
 
@@ -139,12 +165,14 @@ describe('a long leg reads the field along its length', () => {
 		const mid: Vec2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 		const legM = Math.hypot(b[0] - a[0], b[1] - a[1]);
 		const bearing = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
-		const midpointOnly = legM * (1 + GRAIN_WEIGHT * offGrainCost(bearing, grainOf(grain, mid)));
-		const integrated = grainLegCostM(grain, a, b);
+		// Read at an explicit weight; at the shipped 0 both sides are just meters.
+		const W = 0.35;
+		const midpointOnly = legM * (1 + W * offGrainCost(bearing, grainOf(grain, mid)));
+		const integrated = grainLegCostM(grain, a, b, W);
 		expect(Math.abs(integrated - midpointOnly)).toBeGreaterThan(0.01);
 		// However it is sampled, it can never leave the band the price allows.
 		expect(integrated).toBeGreaterThanOrEqual(legM - 1e-9);
-		expect(integrated).toBeLessThanOrEqual(legM * (1 + GRAIN_WEIGHT) + 1e-9);
+		expect(integrated).toBeLessThanOrEqual(legM * (1 + W) + 1e-9);
 	});
 });
 
@@ -155,11 +183,22 @@ describe('a long leg reads the field along its length', () => {
 describe('the free space quotes the grain and lays the meters', () => {
 	const yard = openYard(40, 40);
 
-	it('quotes a run above its meters off the grain, and at its meters along it', () => {
+	it('quotes what it lays, on the grain and off it', () => {
+		// The shipped weight is 0, so a run across the grain and a run along it
+		// are both quoted their own meters. Nothing is spent on a bearing.
 		const fs = freeSpaceFor(yard, { cellM: TRENCH_CELL_M });
-		const across = freeCost(fs, [5, 5], [15, 15]);
-		expect(across).toBeCloseTo(freeLength(fs, [5, 5], [15, 15]) * 1.35, 6);
+		expect(freeCost(fs, [5, 5], [15, 15])).toBeCloseTo(freeLength(fs, [5, 5], [15, 15]), 6);
 		expect(freeCost(fs, [5, 5], [25, 5])).toBeCloseTo(freeLength(fs, [5, 5], [25, 5]), 6);
+	});
+
+	it('quotes a run above its meters off the grain where a weight is asked for', () => {
+		// The mechanism still works, at a weight the router does not ship.
+		const priced = freeSpaceFor(yard, { cellM: TRENCH_CELL_M, grainWeight: 0.35 });
+		expect(freeCost(priced, [5, 5], [15, 15])).toBeCloseTo(
+			freeLength(priced, [5, 5], [15, 15]) * 1.35,
+			6
+		);
+		expect(freeCost(priced, [5, 5], [25, 5])).toBeCloseTo(freeLength(priced, [5, 5], [25, 5]), 6);
 	});
 
 	it('still runs straight where nothing is in the way', () => {
@@ -182,9 +221,86 @@ describe('the free space quotes the grain and lays the meters', () => {
 
 	it('cuts a second free space for a second weight rather than handing back the first', () => {
 		const shipped = freeSpaceFor(yard, { cellM: TRENCH_CELL_M });
-		const control = freeSpaceFor(yard, { cellM: TRENCH_CELL_M, grainWeight: 0 });
-		expect(control).not.toBe(shipped);
+		const priced = freeSpaceFor(yard, { cellM: TRENCH_CELL_M, grainWeight: 0.35 });
+		expect(priced).not.toBe(shipped);
 		expect(freeSpaceFor(yard, { cellM: TRENCH_CELL_M })).toBe(shipped);
+		// The shipped weight IS the control weight, so asking for zero explicitly
+		// is asking for the same free space back.
+		expect(freeSpaceFor(yard, { cellM: TRENCH_CELL_M, grainWeight: 0 })).toBe(shipped);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// What the grain settles for free: a draw
+// ---------------------------------------------------------------------------
+
+describe('a draw goes to the grain', () => {
+	/**
+	 * A yard built so two routes are EXACTLY the same length and one lies better.
+	 *
+	 * Everything a route can touch is mirror-symmetric about `y = 20`: the yard
+	 * rectangle, the keep-out square in the middle of it, and the two terminals
+	 * on the axis. So any way round the square has a mirror image round the
+	 * other side of it, laying the same meters to the last bit.
+	 *
+	 * The GRAIN is not symmetric: one tilted bed up at the top of the yard,
+	 * nowhere near either route, leans the field. That is the whole fixture —
+	 * two routes that cost the same, one of them more with the grain.
+	 */
+	const yard: Yard = {
+		id: 'draw',
+		name: 'A yard with two equal ways round',
+		size: [40, 40],
+		plots: [
+			{
+				id: 'tilted',
+				name: 'Tilted bed',
+				kind: 'bed',
+				ring: ringRotated(rectRing(8, 2, 24, 4), [20, 4], 25)
+			}
+		],
+		keepOuts: [rectRing(14, 14, 12, 12)],
+		poc: [1, 1],
+		supplyLpm: 30,
+		soil: 'loam'
+	};
+	const A: Vec2 = [5, 20];
+	const B: Vec2 = [35, 20];
+	/** The same polyline, reflected in the axis of the fixture. */
+	const mirrored = (points: Vec2[]): Vec2[] => points.map(([x, y]) => [x, 40 - y] as Vec2);
+	const lengthOf = (points: Vec2[]): number => {
+		let total = 0;
+		for (let i = 1; i < points.length; i++)
+			total += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+		return total;
+	};
+	const offGrainM = (grain: ReturnType<typeof yardGrainField>, points: Vec2[]): number => {
+		let total = 0;
+		for (let i = 1; i < points.length; i++)
+			total +=
+				legOffGrain(grain, points[i - 1], points[i]) *
+				Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+		return total;
+	};
+
+	it('takes the one lying with the grain, and lays no more meters for it', () => {
+		const fs = freeSpaceFor(yard, { cellM: TRENCH_CELL_M });
+		const grain = yardGrainField(yard);
+		const chosen = freePath(fs, A, B)!;
+		expect(chosen, 'the fixture has a way round').not.toBeNull();
+		const other = mirrored(chosen.points);
+		// The route it did not take is a real route of exactly the same length:
+		// that is what makes this a draw rather than a preference.
+		expect(lengthOf(other)).toBeCloseTo(chosen.lengthM, 9);
+		expect(freeLength(fs, A, B)).toBeCloseTo(chosen.lengthM, 9);
+		// And of the two, the one carried is the one running fewer meters across
+		// the grain.
+		expect(offGrainM(grain, chosen.points)).toBeLessThan(offGrainM(grain, other) - 1e-9);
+	});
+
+	it('answers the same way every time it is asked', () => {
+		const fs = freeSpaceFor(yard, { cellM: TRENCH_CELL_M });
+		expect(JSON.stringify(freePath(fs, A, B))).toBe(JSON.stringify(freePath(fs, A, B)));
 	});
 });
 
@@ -296,6 +412,8 @@ describe('a rectilinear yard, whose grain IS its axes', () => {
 	for (const [name, yard, zones] of yards) {
 		it(`${name}: no run spends past the tubing bound to lie with it`, { timeout: 600_000 }, () => {
 			let ran = 0;
+			let shippedScore = 0;
+			let controlScore = 0;
 			for (const { label, input } of supplyInputs(yard, zones)) {
 				const shipped = routeSupply(input, { yard });
 				const control = routeSupply({ ...input, grainWeight: 0 }, { yard });
@@ -306,8 +424,15 @@ describe('a rectilinear yard, whose grain IS its axes', () => {
 					TUBING_BOUND
 				);
 				expect(validateNetwork(shipped, input, yard), label).toEqual([]);
+				shippedScore += installerScore(shipped);
+				controlScore += installerScore(control);
 			}
 			expect(ran).toBeGreaterThan(2);
+			// A straight yard's grain IS its axes, and the grain buys no meters
+			// anywhere, so the installer can never be worse off than the control.
+			expect(shippedScore, `${name}: installer score against the control`).toBeLessThanOrEqual(
+				controlScore + 1e-9
+			);
 		});
 	}
 });

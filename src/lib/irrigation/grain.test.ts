@@ -286,11 +286,17 @@ describe('offGrainCost', () => {
 
 describe('wired into the plan', () => {
 	const fixtures: Array<{ name: string; yard: Yard; zones: Hydrozone[]; plan: string }> = [
-		// Every plan's JSON, hashed on T-021-02 — the ticket that made routing PAY
-		// for fighting the grain. All four moved there on purpose, repointed from
-		// a measured run: the free-space router now quotes every leg with the
-		// grain on it (freespace.ts), so which terminal hangs off which junction
-		// can change, and the plan text quotes different meters.
+		// Every plan's JSON, hashed on the parent commit of T-021-01 — BEFORE the
+		// grain was computed anywhere — and repointed on T-021-02.
+		//
+		// T-021-02 settled that the grain buys NO meters (GRAIN_WEIGHT ships at
+		// 0), so routing itself lays what it always laid: crescent is back on its
+		// pre-grain hash to the byte. What did move the other three is the twist
+		// term — installerScore now charges the turning a run does that the
+		// ground did not ask for, which is a real fitting an installer glues, and
+		// it changes which candidate wins the open-versus-looped duel in
+		// strips.ts. Measured: with TWIST_COST forced to 0 all four hash exactly
+		// as they did before the grain existed, so the twist is the only mover.
 		//
 		// They are still a byte-for-byte pin. A change that moves one of these
 		// without meaning to has moved a plan, and that is what this says.
@@ -298,20 +304,20 @@ describe('wired into the plan', () => {
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: '0dbdd7358cef8d324ad95dd6db1e009b'
+			plan: '1b3d4118ba0b4120d808daf8cf2b8de1'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'ff2bdc190b44c070773c758f3eb32e58' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'a8544f3ddab4c8a05bf9fdfee45d8553' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
 			zones: madronaZones,
-			plan: '926c8c63a7401b9efb04891b879678b5'
+			plan: '127f065cd98af18ea94358c6de5789ff'
 		},
 		{
 			name: 'crescent',
 			yard: crescentYard(),
 			zones: crescentZones(),
-			plan: 'ed92eeb885091b4892acae9cee6affc5'
+			plan: 'bbdd2e9f607df53542e0a20b6d21f97b'
 		}
 	];
 

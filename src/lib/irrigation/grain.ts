@@ -22,10 +22,15 @@
  * Nothing in here reads a clock or an rng: the same ring and grid give the same
  * field, every run. Pure and framework-free TS.
  *
- * Since T-021-02 routing PAYS for fighting it. The second half of this file is
- * that price: {@link GRAIN_WEIGHT} on every free-space leg (freespace.ts), and
- * {@link excessTurnDeg} — the turning a run does that the ground did not ask
- * for — charged by `installerScore` (wfc.ts).
+ * Since T-021-02 the second half of this file is what the grain is allowed to
+ * cost a route. The answer is: nothing in meters. {@link GRAIN_WEIGHT} — the
+ * multiplier on a free-space leg — ships at **0**, and its comment carries the
+ * arithmetic for why no usable weight exists: the plan is minimally spanning,
+ * and alignment must never buy meters. What is left are the jobs the grain does
+ * for free — breaking ties between routes that already cost the same
+ * (freespace.ts), and {@link excessTurnDeg}, the turning a run does that the
+ * ground did not ask for, charged by `installerScore` (wfc.ts) because a turn
+ * is a fitting somebody really glues.
  */
 import { turnBetweenDeg } from './bends';
 import { distToSegment, radToDeg } from './geometry';
@@ -331,38 +336,38 @@ export function boundaryTangentDeg(p: Vec2, ring: Ring): number {
 // ---------------------------------------------------------------------------
 
 /**
- * What fighting the grain multiplies a meter by, at its worst: **0.35**.
+ * What fighting the grain multiplies a meter by, at its worst: **0**.
  *
- * A free-space leg is quoted `euclideanM * (1 + GRAIN_WEIGHT * offGrain)`, so
- * a leg dead between the two families (`offGrainCost` = 1) bills 1.35 times
- * what it lays and a leg along either family bills exactly what it lays.
+ * A free-space leg is quoted `euclideanM * (1 + GRAIN_WEIGHT * offGrain)`. At
+ * zero that is plain meters, which is the whole point: **the plan is minimally
+ * spanning, and alignment must never buy meters.** The mechanism stays here,
+ * exported and tested, because the number is a knob a person may want to turn
+ * in an experiment. It ships at zero.
  *
- * **What 0.35 buys.** An on-grain way round wins whenever it lays less than
- * 1.35x the direct leg's meters — a third further for nothing but a better
- * bearing, which is a real preference between two runs that both exist.
- *
- * **What it deliberately does not buy: the square dogleg.** Walk a leg `theta`
- * off the grain out along one family and back along the other and it lays
+ * **Why no weight works.** Walk a leg `theta` off the grain out along one
+ * family and back along the other — the on-grain way round. It lays
  * `cos(theta) + sin(theta) = sqrt(1 + sin 2theta)` times the direct leg, while
- * the direct leg is quoted `1 + 0.35 * sin^2(2 theta)`. Writing `s` for
- * `sin 2theta`, the dogleg wins only where `sqrt(1 + s) < 1 + 0.35 s^2`, and
- * that has no solution in [0, 1]: the worst case is a leg at 45 degrees, where
- * the dogleg lays 1.4142 and the direct leg is quoted 1.35 — the shortcut
- * survives, by 4.7%. Turning every diagonal in a yard into a staircase would
- * take a weight past `sqrt(2) - 1 = 0.4142`, and 0.35 is under that on
- * purpose: the two right-angle fittings a square dogleg buys cost more than
- * the pipe it saves, and the router has no term for them.
+ * the direct leg is only quoted `1 + w * sin^2(2 theta)`. Writing `s` for
+ * `sin 2theta`, the on-grain way round wins where
  *
- * **Why it is weak enough round a keep-out.** A keep-out detour is not a
- * preference — the ground round it is not diggable, and `freeAt` refuses it
- * whatever it costs; the only alternative to a legal detour is no path at all,
- * which is `Infinity`. Where two legal detours compete, the worst this can do
- * is prefer the on-grain one while it stays inside 1.35x the other's meters.
+ *     sqrt(1 + s) < 1 + w * s^2,   s in [0, 1]
  *
- * One number, exported, so routing and the tests that hold routing to it read
- * the same allowance.
+ * and at `s = 1` — a leg at 45 degrees, dead between the families — that reads
+ * `1.4142 < 1 + w`, so nothing below `w = sqrt(2) - 1 = 0.4142` can ever buy
+ * the dogleg. Any weight that CAN buy it charges a straight run through open
+ * ground up to 41% of itself, which is 41% more trench for a bearing. Measured
+ * at `w = 0.35` on the crescent kidney lawn the router laid 41.03 m against the
+ * control's 40.40 m, scored 90.18 against 82.00, and turned 898 degrees against
+ * 479 — worse on every axis the installer feels, with alignment unmoved at 61%.
+ * That is the experiment, and this constant is its answer.
+ *
+ * What the grain does instead costs nothing: it breaks ties between routes that
+ * already cost the same ({@link TIE_BAND}, freespace.ts), it charges the
+ * turning a run does that the ground did not ask for ({@link TWIST_COST}), and
+ * it reports bearings. Those are real installer costs and free choices; a
+ * length multiplier is neither.
  */
-export const GRAIN_WEIGHT = 0.35;
+export const GRAIN_WEIGHT = 0;
 
 /**
  * How finely a leg reads the field along its length, meters: **2**.

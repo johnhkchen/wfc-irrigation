@@ -31,23 +31,18 @@
  *   installer digs — cheaper to cut, cheaper to backfill, and invisible when
  *   the garden grows in. It is a preference and nothing more: the meters a
  *   route really lays are always its true length.
- * - **The grain.** A meter of trench across the grain of the ground costs more
- *   than a meter along it (T-021-02): every leg of a run is QUOTED at
- *   `euclideanM * (1 + GRAIN_WEIGHT * offGrain)`, the grain read from the
- *   yard's own boundaries (grain.ts) and integrated along the leg at
- *   {@link GRAIN_SAMPLE_M} so a leg through a bend pays what the bend really
- *   costs it. That quote is {@link FreePath.costM}, which is what open-tree.ts
- *   chooses topology and junctions by.
+ * - **The grain.** The grain of the ground (grain.ts) buys **no meters**: the
+ *   plan is minimally spanning, and {@link GRAIN_WEIGHT} ships at 0, so every
+ *   leg is priced in plain meters exactly as it was before the grain existed.
+ *   Its comment carries the arithmetic for why no usable weight exists.
  *
- *   The SEARCH inside one run still settles on plain meters (discounted along
- *   a feature line), and deliberately. This graph's nodes are obstacle corners
- *   packed a quarter-meter apart, so a straight corridor can be spelled a
- *   hundred ways; hand the grain to Dijkstra and it buys every one of them a
- *   half-meter dogleg to catch a better bearing, which is a staircase nobody
- *   would dig and the opposite of what the grain is for. Obstacles choose the
- *   line; the grain prices which line to want. `grainWeight: 0` is the control
- *   every comparison against the pre-grain router stands up, and `lengthM` is
- *   the true meters whatever the weight.
+ *   What the grain does here is free: it settles DRAWS. Where two ways to a
+ *   node cost exactly the same ({@link TIE_BAND} is zero — see its comment for
+ *   why a band is not), the search carries the one running fewer meters off the
+ *   grain, and every remaining draw still falls to node index. A route is never
+ *   a millimetre longer for it. {@link FreePath.costM} is the quoted price
+ *   (`lengthM` where the weight is 0, which is always) and `lengthM` is the
+ *   true meters whatever the weight.
  * - **Weiszfeld.** {@link relaxJunction} slides a three-way junction toward
  *   the point that minimises the sum of the distances to its three arms — the
  *   Fermat point, where the three legs meet at 120 degrees on open ground.
@@ -56,7 +51,7 @@
  * index. Pure and framework-free. Units follow types.ts — meters, y down.
  */
 import { dist, distToSegment, pointInRing } from './geometry';
-import { GRAIN_WEIGHT, grainLegCostM, yardGrainField } from './grain';
+import { GRAIN_WEIGHT, grainLegCostM, legOffGrain, yardGrainField } from './grain';
 import type { GrainField } from './grain';
 import { isDiggable, plotIsKeepOut } from './keep-out';
 import type { Ring, Vec2, Yard } from './types';
@@ -93,6 +88,29 @@ export const CORNER_INFLATE_M = TRENCH_WIDTH_M;
  * circle would contribute a hundred nodes that all say the same thing.
  */
 export const CORNER_SIMPLIFY_M = 0.25;
+
+/**
+ * How close two routes have to be in price before the grain gets to choose
+ * between them: **exactly equal**, to within {@link EPS_M}.
+ *
+ * The grain buys no meters ({@link GRAIN_WEIGHT} ships at 0 — its comment has
+ * the arithmetic). What is left for it here is settling DRAWS, and a draw is a
+ * draw: two ways to a node that cost the same to the last millimetre, where
+ * choosing the one lying with the grain costs the plan nothing at all.
+ *
+ * **Why not a band.** The operator decision behind T-021-02 offered the grain
+ * routes "within 1% of equal cost". Built that way it buys meters after all,
+ * which is the one thing the same decision forbids, and it shows: at a 1% band
+ * `freespace.test.ts > runs straight where nothing is in the way` laid an
+ * open-ground run [1,1] -> [8,4] as a four-point dogleg through [1.25, 0.99]
+ * and [1.75, 1.49] — 0.99% more trench and two more fittings for a bearing —
+ * and `one-way-in.test.ts`'s sample-yard station `z-front-s1` went from 97.58
+ * to 106.65, outside the third that ticket allows. A band wide enough to
+ * matter is a band wide enough to wander. So the band is zero: the search
+ * stays the exact shortest path it has always been, and the grain only picks
+ * between routes that already tied.
+ */
+export const TIE_BAND = 0;
 
 /** How many Weiszfeld steps {@link relaxJunction} takes. Fixed, so it is reproducible. */
 export const WEISZFELD_ITERATIONS = 32;
@@ -208,6 +226,8 @@ interface Sightline {
 	costM: number;
 	/** The same, with the grain charged on top — what the run is quoted at. */
 	grainM: number;
+	/** How many of its meters run off the grain — what settles a draw. */
+	offM: number;
 }
 
 /** The open ground of one yard, with the graph a route is planned on. */
@@ -218,9 +238,12 @@ export interface FreeSpace {
 	sampleM: number;
 	clearanceM: number;
 	edgeFollowFactor: number;
-	/** The yard's grain, or null where the caller asked for none. */
-	grain: GrainField | null;
-	/** What fighting it multiplies a meter by at worst — 0 is the pre-grain control. */
+	/**
+	 * The yard's grain. Always read, whatever the weight: at weight 0 it buys no
+	 * meters but still settles draws ({@link TIE_BAND}).
+	 */
+	grain: GrainField;
+	/** What fighting it multiplies a meter by at worst — 0, and see {@link GRAIN_WEIGHT}. */
 	grainWeight: number;
 	/** Visibility-graph node positions, obstacle corners first. */
 	nodes: Vec2[];
@@ -257,8 +280,10 @@ export interface FreeSpaceOptions {
 	edgeFollowFactor?: number;
 	/**
 	 * What a meter across the grain costs on top of itself, overriding
-	 * {@link GRAIN_WEIGHT}. **0** is the pre-T-021-02 control: legs priced in
-	 * plain meters, the grain never read.
+	 * {@link GRAIN_WEIGHT}, which is **0**: the shipped router prices legs in
+	 * plain meters and lets the grain settle draws only ({@link TIE_BAND}).
+	 * Raise it and every leg off the grain is quoted dearer than it lays; see
+	 * {@link GRAIN_WEIGHT} for why nothing usable lives above zero.
 	 *
 	 * Routing preference only — no hard rule reads it, `freeAt` still owns
 	 * which ground is diggable, and `FreePath.lengthM` is the true meters
@@ -399,7 +424,7 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 		sampleM: opts.cellM / 2,
 		clearanceM,
 		edgeFollowFactor: opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR,
-		grain: grainWeight === 0 ? null : yardGrainField(yard),
+		grain: yardGrainField(yard),
 		grainWeight,
 		nodes: [],
 		curveOf: new Int32Array(0),
@@ -475,8 +500,9 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 				Math.abs(fs.stepOf[i] - fs.stepOf[j]) === 1;
 			const costM = along ? lengthM * fs.edgeFollowFactor : lengthM;
 			const grainM = legCostM(fs, nodes[i], nodes[j], along);
-			fs.adj[i].push({ to: j, lengthM, costM, grainM });
-			fs.adj[j].push({ to: i, lengthM, costM, grainM });
+			const offM = legOffGrainM(fs, nodes[i], nodes[j]);
+			fs.adj[i].push({ to: j, lengthM, costM, grainM, offM });
+			fs.adj[j].push({ to: i, lengthM, costM, grainM, offM });
 		}
 	}
 	return fs;
@@ -493,6 +519,19 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 function legCostM(fs: FreeSpace, a: Vec2, b: Vec2, along = false): number {
 	const costM = grainLegCostM(fs.grain, a, b, fs.grainWeight);
 	return along ? costM * fs.edgeFollowFactor : costM;
+}
+
+/**
+ * How many of a leg's meters run off the grain: `offGrainCost` integrated along
+ * it, in meters rather than as a fraction, so a long leg across the grain
+ * outweighs a short one and two routes are compared on the same units.
+ *
+ * This is what settles a draw ({@link TIE_BAND}) and it is priced at nothing —
+ * it never enters `costM` or `grainM`, and it cannot make a route longer than
+ * the band allows.
+ */
+function legOffGrainM(fs: FreeSpace, a: Vec2, b: Vec2): number {
+	return legOffGrain(fs.grain, a, b) * dist(a, b);
 }
 
 /** One free space per yard and raster, cut once and handed out. */
@@ -570,9 +609,14 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 	const n = fs.nodes.length;
 	const START = n;
 	const GOAL = n + 1;
+	// `cost` is the true shortest price to a node and drives the search; a
+	// tie-break never inflates it. The route carried is always one that costs
+	// exactly `cost` — where two of those exist, the grain picks ({@link
+	// TIE_BAND}).
 	const cost = new Float64Array(n + 2).fill(Infinity);
 	const laid = new Float64Array(n + 2).fill(Infinity);
 	const grainM = new Float64Array(n + 2).fill(Infinity);
+	const offM = new Float64Array(n + 2).fill(Infinity);
 	const from = new Int32Array(n + 2).fill(-1);
 	const done = new Uint8Array(n + 2);
 
@@ -580,13 +624,39 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 	const toGoal = visibleNodes(fs, b);
 	const goalSet = new Set(toGoal);
 
+	/**
+	 * Offer one way of reaching `to`. Cheaper wins outright. A way that costs
+	 * the same to within {@link EPS_M} — a real draw — wins only by running
+	 * strictly fewer meters off the grain, so equal-and-equal still falls to
+	 * whichever was offered first, which is node index order.
+	 */
+	const offer = (
+		to: number,
+		viaCost: number,
+		viaLaid: number,
+		viaGrain: number,
+		viaOff: number,
+		parent: number
+	): void => {
+		const cheaper = viaCost < cost[to] - EPS_M;
+		const drawn = !cheaper && viaCost < cost[to] + EPS_M && viaOff < offM[to] - EPS_M;
+		if (!cheaper && !drawn) return;
+		if (cheaper) cost[to] = viaCost;
+		laid[to] = viaLaid;
+		grainM[to] = viaGrain;
+		offM[to] = viaOff;
+		from[to] = parent;
+	};
+
 	cost[START] = 0;
 	laid[START] = 0;
 	grainM[START] = 0;
+	offM[START] = 0;
 	if (Number.isFinite(straight)) {
 		cost[GOAL] = straight;
 		laid[GOAL] = straight;
 		grainM[GOAL] = legCostM(fs, a, b);
+		offM[GOAL] = legOffGrainM(fs, a, b);
 		from[GOAL] = START;
 	}
 	for (const i of fromStart) {
@@ -594,6 +664,7 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 		cost[i] = d;
 		laid[i] = d;
 		grainM[i] = legCostM(fs, a, fs.nodes[i]);
+		offM[i] = legOffGrainM(fs, a, fs.nodes[i]);
 		from[i] = START;
 	}
 
@@ -607,23 +678,26 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 		done[best] = 1;
 		if (best === START) continue;
 		for (const e of fs.adj[best]) {
-			const c = cost[best] + e.costM;
-			if (c < cost[e.to] - EPS_M) {
-				cost[e.to] = c;
-				laid[e.to] = laid[best] + e.lengthM;
-				grainM[e.to] = grainM[best] + e.grainM;
-				from[e.to] = best;
-			}
+			if (done[e.to]) continue;
+			offer(
+				e.to,
+				cost[best] + e.costM,
+				laid[best] + e.lengthM,
+				grainM[best] + e.grainM,
+				offM[best] + e.offM,
+				best
+			);
 		}
 		if (goalSet.has(best)) {
 			const d = dist(fs.nodes[best], b);
-			const c = cost[best] + d;
-			if (c < cost[GOAL] - EPS_M) {
-				cost[GOAL] = c;
-				laid[GOAL] = laid[best] + d;
-				grainM[GOAL] = grainM[best] + legCostM(fs, fs.nodes[best], b);
-				from[GOAL] = best;
-			}
+			offer(
+				GOAL,
+				cost[best] + d,
+				laid[best] + d,
+				grainM[best] + legCostM(fs, fs.nodes[best], b),
+				offM[best] + legOffGrainM(fs, fs.nodes[best], b),
+				best
+			);
 		}
 	}
 
