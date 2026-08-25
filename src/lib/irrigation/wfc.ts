@@ -28,7 +28,7 @@ import { TAPE_SPEC } from './components';
 import { dist, makeRng, pointInRing, ringCentroid } from './geometry';
 import { diggableMask, isDiggable } from './keep-out';
 import { elevationAt } from './terrain';
-import { routeSteiner } from './steiner';
+import { improveSteiner, routeSteiner } from './steiner';
 
 export interface DripInput {
 	zoneId: string;
@@ -673,7 +673,14 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	//    a trunk cell on a bank is still discouraged from running up the bank.
 	//    Nothing here is a rule: the domains, the propagator and the validator
 	//    never see it.
-	const baseline = routeSteiner(input);
+	//
+	//    The tree used here is the REFINED one (T-013-01): the same greedy
+	//    build with its insertion-order regrets ironed back out. It is the
+	//    yardstick as well as the trunk, and a tighter yardstick is a tighter
+	//    tubing bound below — nothing about the shape of what comes back
+	//    changes, only how much pipe it carries.
+	const greedy = routeSteiner(input);
+	const baseline = greedy ? improveSteiner(greedy, input) : null;
 	let pcw = baseline ? trunkBiasedWeights(input, baseline) : input.perCellWeight;
 
 	// -- Trench sharing: ground an earlier network already opened is ground

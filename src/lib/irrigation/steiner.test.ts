@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DripNetwork, GridSpec } from './types';
 import { buildDripInput, validateNetwork } from './wfc';
 import type { DripInput } from './wfc';
-import { ADJACENT_COST, OPEN_COST, compareRouters, routeSteiner } from './steiner';
+import { ADJACENT_COST, OPEN_COST, compareRouters, improveSteiner, routeSteiner } from './steiner';
 import { buildLateralInput, lateralStations } from './laterals';
 import { buildPlan } from './plan';
 import { buildStations } from './stations';
@@ -144,6 +144,201 @@ describe('routeSteiner', () => {
 });
 
 // ---------------------------------------------------------------------------
+// improveSteiner
+// ---------------------------------------------------------------------------
+
+/**
+ * `n` terminals across `nx` by `ny` lattice points, `step` cells apart, source
+ * on the corner lattice point. Obstacle-free, so the only thing under test is
+ * how much tubing the router spends.
+ */
+function latticeInput(nx: number, ny: number, step: number): DripInput {
+	const emitters: { col: number; row: number }[] = [];
+	for (let r = 0; r < ny; r++)
+		for (let c = 0; c < nx; c++) emitters.push({ col: c * step, row: r * step });
+	return openInput((nx - 1) * step + 1, (ny - 1) * step + 1, { emitters, maxBands: 500 });
+}
+
+/**
+ * Source in the middle of an open square, a terminal in each corner — the
+ * arrangement greedy insertion order handles worst. Whichever corner is joined
+ * first gets its own L out of the middle, and the three after it pay for that
+ * choice.
+ */
+function crossInput(over: Partial<DripInput> = {}): DripInput {
+	return openInput(9, 9, {
+		source: { col: 4, row: 4 },
+		maxBands: 60,
+		emitters: [
+			{ col: 0, row: 0 },
+			{ col: 8, row: 0 },
+			{ col: 0, row: 8 },
+			{ col: 8, row: 8 }
+		],
+		...over
+	});
+}
+
+/** Every fixture in this file that routes at all, for the invariant sweeps. */
+function refinableInputs(): { label: string; input: DripInput }[] {
+	return [
+		{ label: 'blocked', input: blockedInput(1) },
+		{ label: 'cross', input: crossInput() },
+		{ label: 'lattice 3x3', input: latticeInput(3, 3, 2) },
+		{ label: 'lattice 5x2', input: latticeInput(5, 2, 2) },
+		{ label: 'lattice 4x4', input: latticeInput(4, 4, 3) },
+		{
+			label: 'corridor',
+			input: openInput(10, 1, { emitters: [{ col: 9, row: 0 }], maxBands: 12 })
+		},
+		{
+			label: 'trunk',
+			input: openInput(12, 5, {
+				maxBands: 40,
+				emitters: [
+					{ col: 11, row: 1 },
+					{ col: 11, row: 2 },
+					{ col: 11, row: 3 }
+				]
+			})
+		}
+	];
+}
+
+describe('improveSteiner', () => {
+	it('spends exactly (N-1)*s on a 3x3 lattice, which is all any tree can do', () => {
+		// Nine lattice points 1.00 m apart: no two terminals are closer than the
+		// spacing, so no tree connects them for less than eight spacings, and the
+		// comb spends exactly that. Anything above 8.00 m is slack.
+		const input = latticeInput(3, 3, 2);
+		const refined = improveSteiner(routeSteiner(input)!, input);
+		expect(validateNetwork(refined, input)).toEqual([]);
+		expect(refined.tubingM).toBeCloseTo((9 - 1) * 1.0, 9);
+	});
+
+	it('spends exactly (N-1)*s on a 5x2 lattice too', () => {
+		const input = latticeInput(5, 2, 2);
+		const refined = improveSteiner(routeSteiner(input)!, input);
+		expect(validateNetwork(refined, input)).toEqual([]);
+		expect(refined.tubingM).toBeCloseTo((10 - 1) * 1.0, 9);
+	});
+
+	it('beats the raw greedy tree on the cross, and says so in the notes', () => {
+		const input = crossInput();
+		const greedy = routeSteiner(input)!;
+		const refined = improveSteiner(greedy, input);
+		expect(refined.tubingM).toBeLessThan(greedy.tubingM - 1e-9);
+		expect(greedy.tubingM).toBeCloseTo(14, 9); // four L's out of the middle
+		expect(refined.tubingM).toBeCloseTo(12, 9); // one spine and two rails
+		expect(validateNetwork(refined, input)).toEqual([]);
+		expect(refined.notes).toContain('refined: 14.00 m → 12.00 m');
+		expect(refined.notes.some((n) => n.startsWith('insertion-order duel:'))).toBe(true);
+	});
+
+	it('never lays more pipe than it was handed, and every tree it hands back validates', () => {
+		for (const { label, input } of refinableInputs()) {
+			const greedy = routeSteiner(input);
+			expect(greedy, `${label} routed`).not.toBeNull();
+			const refined = improveSteiner(greedy!, input);
+			expect(validateNetwork(refined, input), label).toEqual([]);
+			expect(refined.tubingM, `${label}: no worse than greedy`).toBeLessThanOrEqual(
+				greedy!.tubingM + 1e-9
+			);
+			for (const c of refined.cells)
+				expect(c.band, `${label}: cell (${c.col},${c.row}) band`).toBeLessThanOrEqual(
+					input.maxBands
+				);
+			// Every terminal still reached, and only diggable ground used.
+			const byIdx = new Set(refined.cells.map((c) => c.row * input.grid.cols + c.col));
+			for (const e of input.emitters)
+				expect(byIdx.has(e.row * input.grid.cols + e.col), `${label}: (${e.col},${e.row})`).toBe(
+					true
+				);
+			for (const c of refined.cells)
+				expect(input.passable[c.row * input.grid.cols + c.col], label).toBe(1);
+		}
+	});
+
+	it('bands stay tree depth after a reroute', () => {
+		const input = crossInput();
+		const refined = improveSteiner(routeSteiner(input)!, input);
+		const byIdx = new Map(refined.cells.map((c) => [c.row * 9 + c.col, c]));
+		for (const c of refined.cells) {
+			if (c.col === refined.source.col && c.row === refined.source.row) {
+				expect(c.band).toBe(0);
+				continue;
+			}
+			const parents = (
+				[
+					[0, -1, 1],
+					[1, 0, 2],
+					[0, 1, 4],
+					[-1, 0, 8]
+				] as const
+			).filter(([dc, dr, bit]) => {
+				if (!(c.connections & bit)) return false;
+				const nb = byIdx.get((c.row + dr) * 9 + (c.col + dc));
+				return nb !== undefined && nb.band === c.band - 1;
+			});
+			expect(parents, `cell (${c.col},${c.row}) has one parent`).toHaveLength(1);
+		}
+	});
+
+	it('is deterministic and idempotent: the second pass is byte-for-byte the first', () => {
+		for (const { label, input } of refinableInputs()) {
+			const once = improveSteiner(routeSteiner(input)!, input);
+			const again = improveSteiner(routeSteiner(input)!, input);
+			expect(again, `${label}: same input, same output`).toEqual(once);
+			const twice = improveSteiner(once, input);
+			expect(JSON.stringify(twice), `${label}: idempotent`).toBe(JSON.stringify(once));
+			// The seed is still ignored: there is no rng in either pass.
+			const seeded = { ...input, seed: input.seed! + 41 };
+			expect(improveSteiner(routeSteiner(seeded)!, seeded), `${label}: seed ignored`).toEqual(once);
+		}
+	});
+
+	it('rejects a refinement that would outrun the band budget', () => {
+		// This spread is 6.00 m greedy and 5.50 m refined, but the shorter tree
+		// hangs its last terminal at band 10 where the greedy one stops at 8. Give
+		// the zone a budget of 8 or 9 and the saving is simply not available: the
+		// pass hands back the tree it was given, exactly as it does when there is
+		// nothing to save at all.
+		const spread = (maxBands: number): DripInput =>
+			openInput(7, 7, {
+				source: { col: 5, row: 1 },
+				maxBands,
+				emitters: [
+					{ col: 4, row: 2 },
+					{ col: 3, row: 3 },
+					{ col: 5, row: 5 },
+					{ col: 2, row: 6 }
+				]
+			});
+		for (const maxBands of [8, 9]) {
+			const input = spread(maxBands);
+			const greedy = routeSteiner(input)!;
+			const refined = improveSteiner(greedy, input);
+			expect(refined, `maxBands ${maxBands}`).toEqual(greedy);
+			expect(validateNetwork(refined, input)).toEqual([]);
+		}
+		const roomy = spread(10);
+		const greedy = routeSteiner(roomy)!;
+		const refined = improveSteiner(greedy, roomy);
+		expect(greedy.tubingM).toBeCloseTo(6, 9);
+		expect(refined.tubingM).toBeCloseTo(5.5, 9);
+		expect(Math.max(...refined.cells.map((c) => c.band))).toBe(10);
+		expect(validateNetwork(refined, roomy)).toEqual([]);
+	});
+
+	it('leaves a tree it cannot improve exactly as it found it', () => {
+		// One straight corridor is already the only tree there is.
+		const input = openInput(10, 1, { emitters: [{ col: 9, row: 0 }], maxBands: 12 });
+		const greedy = routeSteiner(input)!;
+		expect(improveSteiner(greedy, input)).toBe(greedy);
+	});
+});
+
+// ---------------------------------------------------------------------------
 // The sample yard, both routers, side by side.
 // ---------------------------------------------------------------------------
 
@@ -236,4 +431,39 @@ describe('compareRouters on the sample yard', () => {
 			}
 		}
 	);
+});
+
+describe('the refined tree on the sample yard', () => {
+	it(
+		'never spends more than the greedy tree, and notes the meters it saved',
+		{ timeout: 300_000 },
+		() => {
+			for (const { label, input } of sampleInputs()) {
+				const greedy = routeSteiner(input);
+				expect(greedy, `${label}: greedy tree`).not.toBeNull();
+				const refined = improveSteiner(greedy!, input);
+				expect(validateNetwork(refined, input, sampleYard), label).toEqual([]);
+				expect(refined.tubingM, `${label}: refined <= greedy`).toBeLessThanOrEqual(
+					greedy!.tubingM + 1e-9
+				);
+				const saved = greedy!.tubingM - refined.tubingM;
+				const note = refined.notes.find((n) => n.startsWith('refined: '));
+				if (saved > 1e-9) {
+					expect(note, `${label}: says what it saved`).toBe(
+						`refined: ${greedy!.tubingM.toFixed(2)} m → ${refined.tubingM.toFixed(2)} m`
+					);
+				} else {
+					expect(note, `${label}: nothing saved, nothing claimed`).toBeUndefined();
+				}
+			}
+		}
+	);
+
+	it('is the baseline compareRouters reports', { timeout: 300_000 }, () => {
+		for (const { label, input } of sampleInputs()) {
+			const { steiner } = compareRouters(input);
+			const refined = improveSteiner(routeSteiner(input)!, input);
+			expect(steiner, label).toEqual(refined);
+		}
+	});
 });
