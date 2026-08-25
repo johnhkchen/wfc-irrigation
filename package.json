@@ -13,7 +13,7 @@
 		"lint": "prettier --check . && eslint .",
 		"format": "prettier --write .",
 		"test:unit": "vitest",
-		"profile": "vitest --project=server --run --disableConsoleIntercept src/lib/irrigation/profile-run.test.ts",
+		"profile": "node scripts/profile.mjs",
 		"test": "npm run test:unit -- --run && npm run test:e2e",
 		"test:e2e": "playwright install && playwright test",
 		"gen": "wrangler types",
