@@ -33,6 +33,17 @@ export {
 	DRY_DOWN_PARCHED_FRACTION,
 	DAMP_STRETCH_HOURS
 } from './irrigation/regime';
+export { recommendSchedules } from './irrigation/recommend';
+export type { Recommendation, RecommendOptions } from './irrigation/recommend';
+export {
+	CANDIDATE_MINUTES,
+	CANDIDATE_RUNS_PER_WEEK,
+	TARGET_PCT,
+	RUNOFF_WEIGHT,
+	DEEP_LOSS_WEIGHT,
+	SEARCH_DAYS,
+	SEARCH_STEP_HOURS
+} from './irrigation/recommend';
 export { buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';
