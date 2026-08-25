@@ -5,6 +5,7 @@ import { buildPlan } from './plan';
 import { dirOfDeg, dist, longestEdgeAngleDeg } from './geometry';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import type { IrrigationPlan, SprinklerHead, Vec2 } from './types';
+import { emitterFlowLph } from './types';
 
 /** The sample yard's tap: what T-003-01 says this house can safely give. */
 const CAPACITY_LPM = 30;
@@ -25,8 +26,10 @@ for (const layout of plan.sprinklers) {
 	);
 }
 for (const net of plan.dripNets) {
-	const emitters = net.cells.filter((c) => c.emitter).length;
-	zoneFlows.set(net.zoneId, (emitters * net.emitterLph) / LPH_PER_LPM);
+	// Per cell: a bed cell is a dripline outlet (2.2 Lph), a tree well a point
+	// emitter (4 Lph), so the zone's flow is a sum and not a multiplication.
+	const lph = net.cells.reduce((sum, c) => sum + (c.emitter ? emitterFlowLph(net, c) : 0), 0);
+	zoneFlows.set(net.zoneId, lph / LPH_PER_LPM);
 }
 
 const cellKey = (c: { col: number; row: number }) => `${c.col},${c.row}`;

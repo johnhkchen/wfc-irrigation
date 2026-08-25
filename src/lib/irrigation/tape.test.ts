@@ -2,10 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { TAPE_ROW_SPACING_M, layoutTape, tapeHeaderAnchor } from './tape';
 import { TAPE_SPEC } from './components';
 import { buildDripInput } from './wfc';
-import { buildPlan } from './plan';
-import { analyze } from './analysis';
-import { WETTED_RADIUS_M } from './catalog';
-import { distToRing, pointInRing, rectRing } from './geometry';
+import { pointInRing, rectRing } from './geometry';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import type { Plot, Vec2, Yard } from './types';
 
@@ -116,79 +113,33 @@ describe('the max-run rule', () => {
 	});
 });
 
-describe('buildDripInput on a raised bed', () => {
-	it('asks the solver for supply to one cell and nothing else', () => {
-		const input = buildDripInput(bedZone, sampleYard);
-		expect(input.emitters).toHaveLength(1);
+describe('buildDripInput hands beds back to the solver (T-005-03)', () => {
+	// T-005-02 collapsed a raised bed to one supply cell and let layoutTape own
+	// the inside of it. That layout never reached analyze(), so the bed read as
+	// unwatered. Beds are procedural again — layoutTape stays available, but it
+	// is no longer what buildDripInput asks for.
+	const cellM = 0.4; // loam emitter spacing
 
-		const [e] = input.emitters;
-		const { cellM } = input.grid;
-		const at: Vec2 = [(e.col + 0.5) * cellM, (e.row + 0.5) * cellM];
-		expect(pointInRing(at, bed.ring)).toBe(true);
-		// At the north end, where the header connects — not wandering the bed.
-		expect(at[1]).toBeLessThan(2);
-		const anchor = tapeHeaderAnchor(bed, sampleYard);
-		expect(Math.hypot(at[0] - anchor[0], at[1] - anchor[1])).toBeLessThanOrEqual(cellM);
+	it('gives a raised bed its whole in-bed lattice, at dripline flow', () => {
+		const input = buildDripInput(bedZone, sampleYard);
+		expect(input.grid.cellM).toBeCloseTo(cellM, 9);
+		expect(input.emitters).toHaveLength(135); // the 3 x 45 strip
+		for (const e of input.emitters) {
+			const at: Vec2 = [(e.col + 0.5) * cellM, (e.row + 0.5) * cellM];
+			expect(pointInRing(at, bed.ring)).toBe(true);
+			// Tape hardware semantics survive at the flow, not at the layout.
+			expect(e.lph).toBe(TAPE_SPEC.emitterLph);
+		}
 	});
 
-	it('leaves a bed at grade to the solver, cell by cell', () => {
+	it('treats a raised bed and one at grade exactly alike', () => {
 		const atGrade = { ...bed, raisedCm: 0 };
 		const yard: Yard = {
 			...sampleYard,
 			plots: sampleYard.plots.map((p) => (p.id === bed.id ? atGrade : p))
 		};
-		const input = buildDripInput(bedZone, yard);
-		expect(input.emitters).toHaveLength(135); // the 3x45 strip, as before
-	});
-});
-
-describe('buildPlan wires the fence bed end to end', () => {
-	const plan = buildPlan(sampleYard, sampleZones, { seed: 7 });
-
-	it('produces the tape layout alongside the solved supply run', () => {
-		expect(plan.tapes?.map((t) => t.plotId)).toEqual(['fence-bed']);
-		expect(plan.tapes![0].emitterCount).toBe(180);
-		// The bed's WFC net is now supply only: one delivery cell.
-		const net = plan.dripNets.find((n) => n.zoneId === 'z-bed')!;
-		expect(net.cells.filter((c) => c.emitter)).toHaveLength(1);
-	});
-
-	it('conserves the tape volume over the ground it wets', () => {
-		// 180 outlets * 2.2 Lph * 0.75 h * 3 runs a week.
-		const analytic = 180 * TAPE_SPEC.emitterLph * (45 / 60) * 3;
-		expect(analytic).toBeCloseTo(891, 6);
-
-		// A 0.1 m raster, not the 0.25 m default: the bed is only 1.2 m wide, and
-		// at 0.25 m its ring quantizes to four cell columns — a tenth of the bed
-		// area, and the water over it, falls off the raster before it is counted.
-		const layout = plan.tapes![0];
-		const report = analyze(sampleYard, sampleZones, [], [], { cellM: 0.1, tapes: [layout] });
-		const { cellM, cols, rows, mmPerWeek } = report.grid;
-		const wetR = WETTED_RADIUS_M[sampleYard.soil];
-		expect(wetR).toBe(0.35);
-
-		// Integrate mm/week over the bed ring dilated by the wetted radius.
-		let liters = 0;
-		for (let r = 0; r < rows; r++) {
-			for (let c = 0; c < cols; c++) {
-				const p: Vec2 = [(c + 0.5) * cellM, (r + 0.5) * cellM];
-				const inside = pointInRing(p, bed.ring);
-				if (!inside && distToRing(p, bed.ring) > wetR) continue;
-				const mm = mmPerWeek[r * cols + c];
-				if (!Number.isFinite(mm)) continue;
-				liters += mm * cellM * cellM; // 1 mm over 1 m^2 = 1 liter
-			}
-		}
-		expect(liters).toBeGreaterThan(analytic * 0.9);
-		expect(liters).toBeLessThan(analytic * 1.1);
-	});
-
-	it('counts the tape in the zone the bed belongs to', () => {
-		const bedStats = plan.report.zones.find((z) => z.zoneId === 'z-bed')!;
-		// 180 tape outlets at 2.2 Lph = 396 Lph = 6.6 Lpm, plus the one supply cell.
-		expect(bedStats.flowLpm).toBeGreaterThan(6.6);
-		expect(bedStats.flowLpm).toBeLessThan(7);
-		expect(bedStats.litersPerWeek).toBeGreaterThan(891);
-		expect(bedStats.litersPerWeek).toBeLessThan(910);
+		expect(buildDripInput(bedZone, yard).emitters).toEqual(
+			buildDripInput(bedZone, sampleYard).emitters
+		);
 	});
 });
