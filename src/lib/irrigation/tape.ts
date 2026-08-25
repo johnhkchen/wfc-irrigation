@@ -16,7 +16,12 @@
  *   first and last outlet sit inside the soil rather than over the end board;
  * - one header runs across the rows at the short edge nearest the tap, and
  *   every row closes with a flush end at its far end (NRCS CPS 441 requires a
- *   flush end or flush manifold on every drip lateral).
+ *   flush end or flush manifold on every drip lateral);
+ * - where the bed says where its plants are (T-020-01), an outlet within half
+ *   an emitter spacing of a plant slides onto it — the dripper goes at the
+ *   plant, and the outlets in open mulch between plants stay evenly spread.
+ *   The rows themselves do not move: a row is laid down the bed's axis, and
+ *   the plants only decide where along it the water comes out.
  *
  * Units follow types.ts: meters, y-down, degrees clockwise-on-screen from +x,
  * device flow in liters/hour. Pure and framework-free — no DOM, no Svelte.
@@ -31,8 +36,9 @@ import type {
 	PlacedDevice
 } from './components';
 import { TAPE_SPEC, controlZoneKit } from './components';
-import type { Hydrozone, Plot, Ring, SoilTexture, Vec2, Yard } from './types';
+import type { Hydrozone, Plant, Plot, Ring, SoilTexture, Vec2, Yard } from './types';
 import { add, dist, longestEdgeAngleDeg, mul, sub, dirOfDeg } from './geometry';
+import { plantsOf, snapRowToPlants } from './plants';
 import { KIT_NODE_ID } from './materialize';
 
 /**
@@ -235,6 +241,14 @@ export function layoutTape(plot: Plot, zone: Hydrozone, yard: Yard): TapeLayout 
 			`(${yard.soil} wants about ${nominal} m)`
 	];
 
+	const plants = plantsOf(plot);
+	if (plants.length > 0) {
+		notes.push(
+			`${plants.length} plants in ${plot.name}: an outlet within ` +
+				`${(TAPE_SPEC.emitterSpacingM / 2).toFixed(2)} m of one is laid at the plant`
+		);
+	}
+
 	return {
 		zoneId: zone.id,
 		plotId: plot.id,
@@ -245,7 +259,7 @@ export function layoutTape(plot: Plot, zone: Hydrozone, yard: Yard): TapeLayout 
 		totalRunM: rowLengthM * rowCount,
 		emitterCount,
 		kit,
-		system: tapeSystem(zone.id, kit, rows, header, notes),
+		system: tapeSystem(zone.id, kit, rows, header, notes, plants),
 		notes
 	};
 }
@@ -261,7 +275,8 @@ function tapeSystem(
 	kit: ControlZoneKit,
 	rows: TapeRow[],
 	header: TapeHeader,
-	notes: string[]
+	notes: string[],
+	plants: readonly Plant[] = []
 ): DripSystem {
 	const segments: PipeSegment[] = [];
 	const fittings: Fitting[] = [];
@@ -313,8 +328,14 @@ function tapeSystem(
 		addFitting('flush-end', row.end, rowRef);
 
 		const step = mul(sub(row.end, row.start), 1 / Math.max(1, row.lengthM));
+		const even: Vec2[] = [];
 		for (let k = 0; k < row.emitterCount; k++) {
-			const at = add(row.start, mul(step, k * TAPE_SPEC.emitterSpacingM));
+			even.push(add(row.start, mul(step, k * TAPE_SPEC.emitterSpacingM)));
+		}
+		// Rows meet plants: an outlet nearly at a plant is an outlet FOR that
+		// plant, so it slides onto it. An unplanted bed hands back the same
+		// evenly spaced list it came in with.
+		for (const at of snapRowToPlants(even, plants, TAPE_SPEC.emitterSpacingM)) {
 			const ref: DripPartRef = { kind: 'device', id: `dev-${devices.length + 1}` };
 			devices.push({ id: ref.id, kind: 'inline-tape', at, flowLph: TAPE_SPEC.emitterLph });
 			edges.push({ child: ref, parent: rowRef });

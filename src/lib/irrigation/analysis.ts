@@ -11,6 +11,16 @@
  * - A drip emitter wets a cone over the soil's wetted circle, scaled so the
  *   cone's volume equals the emitter's weekly output (mm * m^2 == liters).
  *
+ * Plants, where a plot names them (T-020-01). A bed that says where its shrubs
+ * stand is point demand, not area demand: an emitter inside it waters the plant
+ * it reaches, so its cone is laid AT that plant rather than at the cell the
+ * router happened to put it in, and the zone's stats then say how many plants
+ * actually got a full drink. Every liter is still the hardware's — nothing is
+ * created or lost by the move — and an emitter with no plant within a wetted
+ * radius stays exactly where it is, because water in open mulch is water in
+ * open mulch and the map should say so. A plot that names no plants is
+ * untouched, which is why every unplanted yard reads bit for bit as before.
+ *
  * One path for every dripper. An in-bed cell discharges as inline dripline
  * (2.2 Lph) and a tree well as a point emitter (4 Lph), but that difference is
  * decided once, in `buildDripInput`, and carried on the cell — so this module
@@ -22,6 +32,8 @@ import type {
 	AnalysisGrid,
 	DripNetwork,
 	Hydrozone,
+	PlantTally,
+	PlantWater,
 	SprinklerHead,
 	SprinklerLayout,
 	Vec2,
@@ -31,6 +43,7 @@ import type {
 	ZoneVerdict
 } from './types';
 import { emitterFlowLph } from './types';
+import { plantWantL, plantsOf } from './plants';
 import { headModel, TARGET_MM_PER_WEEK, TARGET_TOLERANCE, WETTED_RADIUS_M } from './catalog';
 import { angleInArc, angleOfDeg, bbox, len, pointInRing, ringArea, sub } from './geometry';
 
@@ -170,6 +183,46 @@ export function analyze(
 
 	// Drip zones: volume-conserving cone per emitter, already weekly.
 	const wetR = WETTED_RADIUS_M[yard.soil];
+
+	// The plants of every planted plot, flattened once, with an index per plot
+	// so an emitter that lands in a bed only ever looks at that bed's plants.
+	const plantsFrom: number[][] = planted.map(() => []);
+	const plantOf: Array<{ plotIndex: number; index: number }> = [];
+	planted.forEach((pl, pi) => {
+		plantsOf(pl).forEach((_, k) => {
+			plantsFrom[pi].push(plantOf.length);
+			plantOf.push({ plotIndex: pi, index: k });
+		});
+	});
+	/** Liters a week reaching each plant — filled as the emitters are splatted. */
+	const gotL = new Float64Array(plantOf.length);
+
+	/**
+	 * The plant an emitter at `at` is for: the nearest one in the same plot,
+	 * within a wetted radius. `-1` where the emitter stands in open mulch, which
+	 * is the answer for every plot nobody has planted.
+	 */
+	const plantForEmitter = (at: Vec2): number => {
+		const c = clampi(Math.floor(at[0] / cellM), 0, cols - 1);
+		const r = clampi(Math.floor(at[1] / cellM), 0, rows - 1);
+		const pi = cellPlot[r * cols + c];
+		if (pi < 0) return -1;
+		let best = -1;
+		let bestD = wetR;
+		for (const g of plantsFrom[pi]) {
+			const d = Math.hypot(at[0] - plantAt(g)[0], at[1] - plantAt(g)[1]);
+			if (d < bestD) {
+				bestD = d;
+				best = g;
+			}
+		}
+		return best;
+	};
+	function plantAt(g: number): Vec2 {
+		const { plotIndex, index } = plantOf[g];
+		return plantsOf(planted[plotIndex])[index].at;
+	}
+
 	for (const net of dripNets) {
 		const zone = zoneById.get(net.zoneId);
 		if (!zone) continue;
@@ -178,10 +231,16 @@ export function analyze(
 			if (!cell.emitter) continue;
 			const volL = emitterFlowLph(net, cell) * hoursPerWeek;
 			const d0 = (3 * volL) / (Math.PI * wetR * wetR); // peak depth, mm
-			const at: Vec2 = [
+			const cellAt: Vec2 = [
 				net.grid.origin[0] + (cell.col + 0.5) * net.grid.cellM,
 				net.grid.origin[1] + (cell.row + 0.5) * net.grid.cellM
 			];
+			// A dripper in a planted bed waters the plant it reaches, so its cone
+			// is drawn there. Same liters, moved the half meter the router could
+			// not know about.
+			const g = plantOf.length > 0 ? plantForEmitter(cellAt) : -1;
+			if (g >= 0) gotL[g] += volL;
+			const at = g >= 0 ? plantAt(g) : cellAt;
 			splat(at, wetR, (idx, d) => {
 				depth[idx] += d0 * (1 - d / wetR);
 			});
@@ -270,7 +329,44 @@ export function analyze(
 			verdict = avgMm > 1e-9 ? 'over' : 'ok';
 		}
 
+		// The plants of this zone's plots, one by one: what each asked for, what
+		// reached it, and whether that is a full drink.
+		let plantWater: PlantTally | undefined;
+		const zonePlants: PlantWater[] = [];
+		for (const pi of zone.plotIds
+			.map((pid) => plantedIndexById.get(pid))
+			.filter((i): i is number => i !== undefined)) {
+			const pl = planted[pi];
+			plantsFrom[pi].forEach((g, k) => {
+				const plant = plantsOf(pl)[k];
+				const wantedL = plantWantL(plant, zone.regimen);
+				const share = wantedL > 0 ? gotL[g] / wantedL : 0;
+				zonePlants.push({
+					plotId: pl.id,
+					index: k,
+					at: plant.at,
+					kind: plant.kind,
+					wantedL,
+					gotL: gotL[g],
+					share,
+					watered: share >= 1 - TARGET_TOLERANCE
+				});
+			});
+		}
+		if (zonePlants.length > 0) {
+			plantWater = {
+				total: zonePlants.length,
+				watered: zonePlants.filter((p) => p.watered).length,
+				wantedLPerWeek: zonePlants.reduce((sum, p) => sum + p.wantedL, 0),
+				gotLPerWeek: zonePlants.reduce((sum, p) => sum + p.gotL, 0),
+				plants: zonePlants
+			};
+		}
+
 		const notes: string[] = [];
+		if (plantWater) {
+			notes.push(`${plantWater.watered} of ${plantWater.total} plants fully watered`);
+		}
 		if (!hasSources) {
 			notes.push(`"${zone.name}" has no heads or drip network — it waters nothing`);
 		}
@@ -293,6 +389,7 @@ export function analyze(
 			flowLpm,
 			targetMmPerWeek,
 			verdict,
+			...(plantWater ? { plantWater } : {}),
 			notes
 		};
 	});
