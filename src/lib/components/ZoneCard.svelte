@@ -138,6 +138,12 @@
 				<strong>{stats.flowLpm.toFixed(1)}</strong>
 				<span>Lpm needed of {planner.yard.supplyLpm}</span>
 			</div>
+			{#if stats.plantWater}
+				<div class="tile clay-well">
+					<strong>{stats.plantWater.watered} of {stats.plantWater.total}</strong>
+					<span>plants get a full drink</span>
+				</div>
+			{/if}
 		</div>
 		{#each stats.notes as note (note)}
 			<p class="note">{note}.</p>
