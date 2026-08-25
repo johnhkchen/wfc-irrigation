@@ -31,7 +31,7 @@
  * framework-free — no DOM, no `Math.random`. Units follow types.ts: meters,
  * y down.
  */
-import { dist, polylineLength } from './geometry';
+import { dist, distToSegment, polylineLength } from './geometry';
 import { isDiggable } from './keep-out';
 import type { DripCell, DripNetwork, GridSpec, Vec2, Yard } from './types';
 import { E, N, S, W } from './types';
@@ -231,6 +231,134 @@ export function tautNetworkM(net: DripNetwork, yard?: Yard): number {
 	let total = 0;
 	for (const run of networkRuns(net)) total += polylineLength(tautRun(run, net.grid, yard));
 	return total;
+}
+
+// ---------------------------------------------------------------------------
+// Runs measured against each other: one network's own parallel pipe
+// ---------------------------------------------------------------------------
+
+/**
+ * How finely a pair of runs is compared, as a fraction of a cell — a quarter,
+ * so a three-meter stretch is resolved to about a tenth of a meter.
+ */
+export const PARALLEL_SAMPLE_FRACTION = 0.25;
+
+/**
+ * How close to a shared junction a sample is ignored, in cells: **one**.
+ *
+ * Two runs leaving the same tee are touching at the tee — that is what a tee
+ * is — and the pipe takes a cell or so to get clear of it. What the measure is
+ * looking for is the pair that is STILL side by side well past the fitting, so
+ * the fitting's own neighbourhood is not counted against them.
+ */
+export const TEE_CLEARANCE_CELLS = 1;
+
+/** Two runs of one network found lying side by side. */
+export interface ParallelStretch {
+	/** Indices into {@link networkRuns}' answer, lower first. */
+	a: number;
+	b: number;
+	/** The longest unbroken stretch of run `a` that lies close to run `b`, meters. */
+	meters: number;
+	/** Where that stretch begins and ends on run `a`. */
+	from: Vec2;
+	to: Vec2;
+}
+
+/** Distance from `p` to the nearest point of the polyline `line`. */
+function distToPolyline(p: Vec2, line: readonly Vec2[]): number {
+	if (line.length === 1) return dist(p, line[0]);
+	let best = Infinity;
+	for (let i = 1; i < line.length; i++) {
+		const d = distToSegment(p, line[i - 1], line[i]);
+		if (d < best) best = d;
+	}
+	return best;
+}
+
+/**
+ * Where one network runs beside ITSELF: pairs of taut runs lying within
+ * `withinM` of each other, longest stretch first.
+ *
+ * A network is allowed to fork — that is what a tee is for — and it is allowed
+ * to run two pipes into the same corner of the yard when they are going to
+ * different places. What it is not allowed to do is lay two runs a cell apart
+ * down the same corridor for meters on end: that is one trench dug twice, and
+ * it is what a second way into a lawn looks like from the ground (portals.ts).
+ *
+ * Runs are measured taut, because taut is how they are laid. Samples within
+ * {@link TEE_CLEARANCE_CELLS} of a junction the two runs SHARE are skipped —
+ * the two sides of one tee are touching by construction — and `keep` skips
+ * whatever else the caller is not asking about, which is how a bed's own
+ * emitter lattice is left out of a question about its supply.
+ */
+export function selfParallelStretches(
+	net: DripNetwork,
+	opts: { yard?: Yard; withinM?: number; keep?: (p: Vec2) => boolean } = {}
+): ParallelStretch[] {
+	const { cellM } = net.grid;
+	const withinM = opts.withinM ?? cellM;
+	const clearM = cellM * TEE_CLEARANCE_CELLS;
+	const step = cellM * PARALLEL_SAMPLE_FRACTION;
+	const taut = networkRuns(net).map((run) => tautRun(run, net.grid, opts.yard));
+	const ends = taut.map((line) => [line[0], line[line.length - 1]] as const);
+	const walks = taut.map((line) => sampleAlong(line, step));
+
+	const found: ParallelStretch[] = [];
+	for (let a = 0; a < taut.length; a++) {
+		for (let b = a + 1; b < taut.length; b++) {
+			// Junctions the two runs SHARE: the tee one hangs off that the other
+			// hangs off too, or the cell one ends on and the other leaves from.
+			const shared: Vec2[] = [];
+			for (const p of ends[a]) for (const q of ends[b]) if (dist(p, q) <= EPS_M) shared.push(p);
+
+			let best: ParallelStretch | null = null;
+			let openAt = -1; // arc length where the stretch standing open began
+			let openFrom: Vec2 = taut[a][0];
+			for (const { at, p } of walks[a]) {
+				const beside =
+					distToPolyline(p, taut[b]) <= withinM &&
+					!shared.some((j) => dist(p, j) <= clearM) &&
+					(!opts.keep || opts.keep(p));
+				if (!beside) {
+					openAt = -1;
+					continue;
+				}
+				if (openAt < 0) {
+					openAt = at;
+					openFrom = p;
+					continue;
+				}
+				const meters = at - openAt;
+				if (!best || meters > best.meters) best = { a, b, meters, from: openFrom, to: p };
+			}
+			if (best) found.push(best);
+		}
+	}
+	return found.sort((x, y) => y.meters - x.meters || x.a - y.a || x.b - y.b);
+}
+
+/** A polyline walked at `step`, each sample with the arc length it stands at. */
+function sampleAlong(line: readonly Vec2[], step: number): Array<{ at: number; p: Vec2 }> {
+	const out: Array<{ at: number; p: Vec2 }> = [];
+	if (line.length === 0) return out;
+	out.push({ at: 0, p: line[0] });
+	let walked = 0;
+	for (let i = 1; i < line.length; i++) {
+		const from = line[i - 1];
+		const to = line[i];
+		const legM = dist(from, to);
+		const steps = Math.max(1, Math.ceil(legM / step));
+		for (let k = 1; k <= steps; k++) {
+			const t = k / steps;
+			out.push({
+				at: walked + legM * t,
+				p: [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]
+			});
+		}
+		walked += legM;
+	}
+	return out;
 }
 
 /** How the saving reads in a network's notes. */

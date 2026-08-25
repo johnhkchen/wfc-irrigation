@@ -16,6 +16,7 @@
  * that the whole sample yard cuts fewer junctions than the control.
  */
 import { describe, expect, it } from 'vitest';
+import { withoutGate } from './portals';
 import type { DripCell, DripNetwork, GridSpec, Hydrozone, Yard } from './types';
 import { E, N, S, W } from './types';
 import {
@@ -265,12 +266,15 @@ function yardInputs(
 				zone,
 				input: buildDripInput(zone, yard, { seed: 7 })
 			});
-	for (const station of lateralStations(stations, plan.sprinklers))
-		out.push({
-			label: `station ${station.id}`,
-			zone: null,
-			input: buildLateralInput(station, yard, { seed: 7, manifold: plan.manifold })
-		});
+	for (const station of lateralStations(stations, plan.sprinklers)) {
+		// Laid free of the T-016-01 portal rule: this file prices two SCORE lists
+		// against each other, and a rule that re-routes only the arm that happens
+		// to break it would have the two arms answering different questions.
+		const input = withoutGate(
+			buildLateralInput(station, yard, { seed: 7, manifold: plan.manifold })
+		);
+		out.push({ label: `station ${station.id}`, zone: null, input });
+	}
 	return out;
 }
 

@@ -23,6 +23,7 @@
  * digging its own a cell away.
  */
 import type { DripNetwork, Hydrozone, IrrigationPlan, SprinklerLayout, Yard } from './types';
+import type { PortalGate } from './portals';
 import type { DripInput } from './wfc';
 import { layoutSprinklerZone } from './heads';
 import { buildDripInput, pricesFor, scoreFor, scoreTerms, solveDrip } from './wfc';
@@ -34,6 +35,7 @@ import { buildStations } from './stations';
 import { lateralStations, routeLaterals } from './laterals';
 import { planManifold, trenchGrid } from './manifold';
 import { openGround, openGroundMask, recordTrench } from './trenches';
+import { crossesOnce, planPortals, withoutGate, zoneAreas } from './portals';
 import { effectiveSupplyLpm } from './supply';
 
 export interface PlanOptions {
@@ -49,6 +51,14 @@ export interface PlanOptions {
 	 * those are the solver's own job either way.
 	 */
 	router?: SupplyRouter;
+	/**
+	 * Whether every supply run is held to ONE way into each piece of the ground
+	 * its zone waters (portals.ts, default true — the shipping behavior).
+	 *
+	 * Only a test standing up the pre-T-016-01 control, where a run crossed onto
+	 * the grass wherever the search liked, has any business turning this off.
+	 */
+	portals?: boolean;
 }
 
 /** What a drip zone's in-bed dripline is made of — the ½″ lateral. */
@@ -112,6 +122,8 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 		seed: opts.seed,
 		manifold,
 		openGround: ground,
+		zones,
+		...(opts.portals === false ? { portals: false } : {}),
 		...(opts.router ? { router: opts.router } : {})
 	});
 
@@ -152,13 +164,25 @@ function routeDripZone(
 	input: DripInput,
 	opts: PlanOptions
 ): DripNetwork | null {
-	if (!isEmitterField(zone, yard))
-		return routeSupply(input, {
-			tubing: `${DRIP_PIPE_CLASS} drip spine`,
-			...(opts.router ? { router: opts.router } : {})
-		});
-	const best = routeEmitterField(input);
+	// One way in (T-016-01): a drip zone's supply crosses onto the ground it
+	// waters once, at a cell chosen before anything is routed.
+	const areas = zoneAreas(input.grid, input.passable, yard, zone.plotIds);
+	const gate = areas.count > 0 && opts.portals !== false ? planPortals(input, areas) : null;
+	if (gate) input.portals = gate;
+
+	if (!isEmitterField(zone, yard)) {
+		const spine = (i: DripInput): DripNetwork | null =>
+			routeSupply(i, {
+				tubing: `${DRIP_PIPE_CLASS} drip spine`,
+				...(opts.router ? { router: opts.router } : {})
+			});
+		// routeSupply reads the gate off the input and decides for itself whether
+		// this spine has to be held to it.
+		return spine(input);
+	}
+	const best = routeEmitterField(input, gate);
 	if (!best) return null;
+	if (gate && crossesOnce(best.net, gate)) best.net.notes.push(...gate.notes);
 	best.net.notes.push(
 		`router: ${best.name} — ${best.net.tubingM.toFixed(2)} m of ${DRIP_PIPE_CLASS} dripline. ` +
 			`This zone's emitters are the bed itself, so the shape of the field is the question, and ` +
@@ -183,18 +207,41 @@ function routeDripZone(
  * Every candidate's score is written into the shipped network's notes, so a
  * reader can see what it beat and by how much.
  */
-function routeEmitterField(input: DripInput): { name: string; net: DripNetwork } | null {
-	const greedy = routeSteiner(input);
+function routeEmitterField(
+	input: DripInput,
+	gate: PortalGate | null
+): { name: string; net: DripNetwork } | null {
+	// Every candidate is laid FREE — none of the three is asked to route around
+	// a portal it was never going to use — and then held to the rule after the
+	// fact: a layout that walks into the bed twice is not on the shortlist. The
+	// deterministic router is the one that can be TOLD where to cross, so where
+	// the free three all walk in twice it lays a fourth candidate under the
+	// gate. If even that empties the shortlist, the rule gives way rather than
+	// the bed going unwatered.
+	const free = withoutGate(input);
+	const greedy = routeSteiner(free);
 	const candidates: Array<{ name: string; net: DripNetwork | null }> = [
-		{ name: 'header-and-strips', net: routeHeaderStrips(input) },
-		{ name: 'banded WFC', net: solveDrip(input) },
-		{ name: 'refined Steiner', net: greedy ? improveSteiner(greedy, input) : null }
+		{ name: 'header-and-strips', net: routeHeaderStrips(free) },
+		{ name: 'banded WFC', net: solveDrip(free) },
+		{ name: 'refined Steiner', net: greedy ? improveSteiner(greedy, free) : null }
 	];
+
+	const obeys = (net: DripNetwork): boolean => !gate || crossesOnce(net, gate);
+	let eligible = candidates.filter((c) => c.net && obeys(c.net));
+	if (gate && eligible.length === 0) {
+		const gatedGreedy = routeSteiner(input);
+		const gated = gatedGreedy ? improveSteiner(gatedGreedy, input) : null;
+		if (gated) {
+			candidates.push({ name: 'refined Steiner, one way in', net: gated });
+			eligible = [candidates[candidates.length - 1]];
+		}
+	}
+	const shortlist = eligible.length > 0 ? eligible : candidates;
 
 	let best: { name: string; net: DripNetwork } | null = null;
 	let bestScore = Infinity;
 	const priced: string[] = [];
-	for (const c of candidates) {
+	for (const c of shortlist) {
 		if (!c.net) {
 			priced.push(`${c.name} refused the zone`);
 			continue;

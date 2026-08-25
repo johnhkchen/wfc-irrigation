@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GridSpec, Vec2 } from './types';
+import { withoutGate } from './portals';
 import { dist, pointInRing, rectRing, ringCentroid } from './geometry';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { hillyYard, hillyZones } from './fixtures/hilly-yard';
@@ -607,11 +608,17 @@ function sampleInputs(): { label: string; input: DripInput }[] {
 	for (const zone of sampleZones)
 		if (zone.method === 'drip')
 			out.push({ label: `drip ${zone.id}`, input: buildDripInput(zone, sampleYard, { seed: 7 }) });
-	for (const station of lateralStations(stations, plan.sprinklers))
-		out.push({
-			label: `station ${station.id}`,
-			input: buildLateralInput(station, sampleYard, { seed: 7, manifold: plan.manifold })
-		});
+	for (const station of lateralStations(stations, plan.sprinklers)) {
+		// Laid free: these inputs are here to measure the SAMPLER against the
+		// deterministic router, and since T-016-01 a station's input also carries
+		// the one way in its lawn may be crossed at — a shipping rule the greedy
+		// router reads and the sampler does not. Leaving it on would have the two
+		// arms answering different questions.
+		const input = withoutGate(
+			buildLateralInput(station, sampleYard, { seed: 7, manifold: plan.manifold })
+		);
+		out.push({ label: `station ${station.id}`, input });
+	}
 	return out;
 }
 

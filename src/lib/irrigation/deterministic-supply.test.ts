@@ -140,7 +140,11 @@ describe('the deterministic plan against a WFC-primary one', () => {
 			// deterministic tree anyway. Routing WFC-primary on the sharing path
 			// was sampling toward an answer it then threw away.
 			const wfcPrimary = buildPlan(sampleYard, sampleZones, { seed: SEED, router: 'wfc' });
-			expect(supplyTubingM(wfcPrimary)).toBeCloseTo(supplyTubingM(plan), 9);
+			// Both arms laid free of the T-016-01 portal rule: the sampler cannot
+			// read a portal, so holding only the deterministic arm to one would be
+			// comparing two different questions rather than two routers.
+			const free = buildPlan(sampleYard, sampleZones, { seed: SEED, portals: false });
+			expect(supplyTubingM(wfcPrimary)).toBeCloseTo(supplyTubingM(free), 9);
 		}
 	);
 });

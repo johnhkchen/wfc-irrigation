@@ -30,6 +30,7 @@ import { diggableMask, isDiggable } from './keep-out';
 import { elevationAt } from './terrain';
 import { tautNote, withTautMeters } from './taut';
 import { improveSteiner, routeSteiner } from './steiner';
+import type { PortalGate } from './portals';
 
 export interface DripInput {
 	zoneId: string;
@@ -120,6 +121,18 @@ export interface DripInput {
 	 * not read it at all.
 	 */
 	turnCost?: number;
+	/**
+	 * Where this run is allowed to cross into the ground its zone waters
+	 * (portals.ts). One portal cell per area of the zone, decided before the
+	 * run is routed; the deterministic router refuses every crossing step that
+	 * is not that cell, so a lawn is entered once and branched inside rather
+	 * than walked into three times over.
+	 *
+	 * Routing only, and only by the deterministic router: the banded-WFC solver
+	 * does not read it, and no validator does either — a network is still
+	 * judged a tree by the same rules whether it was gated or not.
+	 */
+	portals?: PortalGate;
 }
 
 // ---------------------------------------------------------------------------

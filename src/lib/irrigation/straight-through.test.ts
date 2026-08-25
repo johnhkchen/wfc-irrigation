@@ -18,6 +18,7 @@
  * with, and that two runs are byte-for-byte the same network.
  */
 import { describe, expect, it } from 'vitest';
+import { withoutGate } from './portals';
 import {
 	ADJACENT_COST,
 	improveSteiner,
@@ -67,11 +68,15 @@ function supplyInputs(
 		buildStations(plan.sprinklers, plan.dripNets, effectiveSupplyLpm(yard), SEED),
 		plan.sprinklers
 	);
-	for (const station of stations)
-		out.push({
-			label: `station ${station.id}`,
-			input: buildLateralInput(station, yard, { seed: SEED, manifold: plan.manifold })
-		});
+	for (const station of stations) {
+		// Laid free of the T-016-01 portal rule: this file routes one input at two
+		// turn prices, and a rule that re-routes only the arm that happens to
+		// break it would have the two arms answering different questions.
+		const input = withoutGate(
+			buildLateralInput(station, yard, { seed: SEED, manifold: plan.manifold })
+		);
+		out.push({ label: `station ${station.id}`, input });
+	}
 	return out;
 }
 

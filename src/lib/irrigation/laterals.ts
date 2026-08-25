@@ -43,6 +43,7 @@ import type {
 	DripCell,
 	DripNetwork,
 	GridSpec,
+	Hydrozone,
 	SprinklerHead,
 	SprinklerLayout,
 	Yard
@@ -56,6 +57,7 @@ import { routeSupply } from './steiner';
 import type { OpenGround } from './trenches';
 import { openGroundMask, recordTrench } from './trenches';
 import { diggableMask } from './keep-out';
+import { portalGateFor } from './portals';
 import { materialize } from './materialize';
 import { dist } from './geometry';
 import { TRENCH_CELL_M, cellCenter, nearestDiggableCell, trenchGrid, valveBoxOf } from './manifold';
@@ -161,6 +163,23 @@ export interface LateralOptions {
 	 * same yard the old way and measure the difference.
 	 */
 	router?: SupplyRouter;
+	/**
+	 * The zones the stations belong to, so a run knows which ground is the
+	 * ground it waters and can be brought across its edge ONCE (portals.ts).
+	 * Absent — a caller holding only stations — the run falls back to the plots
+	 * its own heads stand in, which is the same answer wherever a station
+	 * covers its whole zone.
+	 */
+	zones?: readonly Hydrozone[];
+	/**
+	 * Whether a run is held to ONE way into each piece of the ground it waters
+	 * (portals.ts, default true — the shipping behavior).
+	 *
+	 * Only a test standing up the pre-T-016-01 control, where a run walked onto
+	 * the grass as many times as the search felt like, has any business turning
+	 * this off.
+	 */
+	portals?: boolean;
 }
 
 /** Resolve `Station.headIds` against the layouts the heads came from. */
@@ -275,7 +294,24 @@ export function buildLateralInput(
 	// now: the mask is read fresh per station, because the station before this
 	// one has just added its own trench to it.
 	if (opts.openGround) input.openGround = openGroundMask(opts.openGround, grid);
+	// One way in (T-016-01): where this run crosses onto the grass it feeds is
+	// decided here, before a cell of it is routed.
+	const gate =
+		opts.portals === false ? null : portalGateFor(input, yard, zonePlotIds(station, opts));
+	if (gate) input.portals = gate;
 	return input;
+}
+
+/**
+ * The plots this station's run is crossing into: its zone's, where the caller
+ * handed the zones over, and otherwise the plots its own heads stand in.
+ */
+function zonePlotIds(station: LateralStation, opts: LateralOptions): string[] {
+	const zone = opts.zones?.find((z) => z.id === station.zoneId);
+	if (zone) return zone.plotIds;
+	const ids = new Set<string>();
+	for (const head of station.heads) ids.add(head.plotId);
+	return [...ids].sort();
 }
 
 /** What one valve draws, Lpm — the heads on it, added up. */
@@ -353,6 +389,9 @@ function routeOne(
 		return { stationId: station.id, zoneId: station.zoneId, heads, net: null, notes };
 	}
 
+	// The input carries the one way in this station's ground is crossed at
+	// (portals.ts); routeSupply is what decides whether the run needs holding
+	// to it.
 	const input = buildLateralInput(station, yard, opts);
 	const net = routeSupply(input, {
 		tubing: LATERAL_PIPE_CLASS,

@@ -52,6 +52,8 @@
  *
  * Pure and framework-free, meters and y-down like everything in this folder.
  */
+import type { PortalGate } from './portals';
+import { crossesOnce, gateAllows, withoutGate } from './portals';
 import { withTautMeters } from './taut';
 import type { DripCell, DripNetwork } from './types';
 import { E, N, S, W } from './types';
@@ -196,7 +198,13 @@ class RouteState {
 		readonly rows: number,
 		readonly passable: Uint8Array,
 		readonly open: Uint8Array,
-		turnCost: number = TURN_COST
+		turnCost: number = TURN_COST,
+		/**
+		 * Where this run may cross into the ground its zone waters (portals.ts).
+		 * Absent, every step is allowed and the search is exactly what it was
+		 * before T-016-01.
+		 */
+		readonly gate: PortalGate | null = null
 	) {
 		const n = cols * rows;
 		this.n = n;
@@ -392,6 +400,9 @@ class RouteState {
 				// A tree cell is already a source at cost 0; there is never anything
 				// to gain by walking into one from outside.
 				if (!passable[j] || inTree[j]) continue;
+				// One way in: a step across the edge of the zone's own ground is
+				// allowed at that area's portal and nowhere else.
+				if (this.gate && !gateAllows(this.gate, i, j)) continue;
 				const js = j * DIRS + d;
 				if (this.settledFlag[js]) continue;
 				// Ground an earlier run already opened is the cheapest there is. The
@@ -498,7 +509,8 @@ function growTree(input: DripInput, order: InsertOrder, t: Terminals): RouteStat
 		grid.rows,
 		passable,
 		input.openGround ?? EMPTY_OPEN,
-		input.turnCost ?? TURN_COST
+		input.turnCost ?? TURN_COST,
+		input.portals ?? null
 	);
 
 	/** Terminals still to reach, ascending by cell index so ties resolve the same way twice. */
@@ -633,7 +645,8 @@ function stateFromNetwork(input: DripInput, net: DripNetwork, t: Terminals): Rou
 		input.grid.rows,
 		input.passable,
 		input.openGround ?? EMPTY_OPEN,
-		input.turnCost ?? TURN_COST
+		input.turnCost ?? TURN_COST,
+		input.portals ?? null
 	);
 	// Shallowest first, so a cell's parent is always already standing.
 	const cells = [...net.cells].sort((a, b) => a.band - b.band);
@@ -1039,8 +1052,49 @@ export interface SupplyRouteOptions {
  * ground no trench may open, a terminal nothing reaches, a run past `maxBands`.
  */
 export function routeSupply(input: DripInput, opts: SupplyRouteOptions = {}): DripNetwork | null {
-	if ((opts.router ?? 'steiner') === 'wfc') return solveDrip(input);
+	if ((opts.router ?? 'steiner') === 'wfc') {
+		// The sampler cannot be told where to cross a zone's edge — no rule of its
+		// reads a portal — so it is not handed one at all. Half-reading it (its
+		// own deterministic bound obeying, its samples not) would leave the arm
+		// answering neither question.
+		return solveDrip(withoutGate(input));
+	}
 
+	// One way in (T-016-01). The run is laid FREE first and then asked whether
+	// it already came onto the ground it waters once, which is usually the
+	// answer — a run that crossed once because that was the cheapest thing to
+	// do has nothing to gain from being told where to cross, and re-routing it
+	// through a portal it was never going to use could only cost meters. Only
+	// the run that walked in twice is laid again under the gate.
+	const gate = input.portals ?? null;
+	if (!gate) return layRun(input, opts);
+
+	const free = layRun(withoutGate(input), opts);
+	if (free && crossesOnce(free, gate)) {
+		free.notes.push(...gate.notes);
+		return free;
+	}
+	const gated = layRun(input, opts);
+	if (gated) {
+		gated.notes.push(
+			...gate.notes,
+			`laid again under that rule: routed freely this run crossed onto the ground it waters ` +
+				`more than once`
+		);
+		return gated;
+	}
+	// No run obeys the rule at all. A plan that refuses the yard is worse than
+	// one that crosses twice and says so.
+	if (free)
+		free.notes.push(
+			'no run reaches everything this one waters while crossing onto that ground once, so ' +
+				'this one crosses wherever it must'
+		);
+	return free;
+}
+
+/** One run laid by the deterministic router, with its notes written. */
+function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null {
 	const greedy = routeSteiner(input);
 	if (!greedy) return null;
 	const net = improveSteiner(greedy, input);
