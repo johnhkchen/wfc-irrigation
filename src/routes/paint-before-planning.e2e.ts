@@ -17,8 +17,19 @@ const PIPES = '[data-testid="pipes-layer"] > *';
 const WATER = '[data-testid="water-layer"]';
 const BUSY = '[data-testid="busy-chip"]';
 
-/** Wait for the whole plan to be up: every layer down and the chip gone. */
+/**
+ * Wait for the whole plan to be up: every layer down and the chip gone.
+ *
+ * The water layer is waited for FIRST, and that is load-bearing since
+ * T-018-02. "No busy chip" is true before the page has painted one as well as
+ * after it has taken it down, and now that the solving happens in a worker the
+ * main thread is free enough to answer a query in that opening gap — so this
+ * used to pass by accident, on a thread too busy to reply until the plan had
+ * landed. The heatmap only exists once the water stage has, which is a finish
+ * line that cannot be crossed early.
+ */
 async function settled(page: Page): Promise<void> {
+	await expect(page.locator(WATER)).toHaveCount(1, { timeout: 60_000 });
 	await expect(page.locator(BUSY)).toHaveCount(0, { timeout: 60_000 });
 }
 
