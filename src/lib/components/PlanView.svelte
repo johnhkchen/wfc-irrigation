@@ -1080,6 +1080,7 @@
 			<!-- water heatmap -->
 			{#if !preview && planner.layers.water && planner.heatmap.url}
 				<image
+					data-testid="water-layer"
 					href={planner.heatmap.url}
 					x="0"
 					y="0"
@@ -1250,7 +1251,7 @@
 				near any of it; these are materials, and they read as materials.
 			-->
 			{#if !preview && planner.layers.pipes}
-				<g pointer-events={planner.tool === 'select' ? 'stroke' : 'none'}>
+				<g pointer-events={planner.tool === 'select' ? 'stroke' : 'none'} data-testid="pipes-layer">
 					{#each mainline as leg (leg.key)}
 						{#each leg.drawing.runs as run, i (i)}
 							<PipeRun
@@ -1418,7 +1419,7 @@
 
 			<!-- sprinkler heads: wedge per head, overlaps darken where throws meet -->
 			{#if !preview && planner.layers.heads}
-				<g pointer-events="none">
+				<g pointer-events="none" data-testid="heads-layer">
 					{#each planner.sprinklers as layout (layout.zoneId)}
 						{@const color = planner.zoneColor(layout.zoneId).hex}
 						{#each layout.heads as head (head.id)}
@@ -1681,8 +1682,17 @@
 			{/if}
 		</svg>
 
+		<!--
+			The one thing on the plan while there is nothing else on it. It is up
+			from the moment the page paints — the ground is drawn, the chrome is
+			drawn, and the solver has not been asked anything yet — and it stays up
+			through every stage of the plan landing. Icon and word, never color
+			alone, the way every status chip here reads.
+		-->
 		{#if !preview && planner.busy}
-			<div class="busy clay-chip" role="status">Laying pipe…</div>
+			<div class="busy clay-chip" role="status" data-testid="busy-chip">
+				<span class="glyph-chip" aria-hidden="true">⏳</span>Planning the pipes…
+			</div>
 		{/if}
 
 		<!--

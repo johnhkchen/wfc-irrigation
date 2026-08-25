@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SUPPLY_STUB_NOTE, rectRing } from '#lib';
 import { Planner, dripTroubleNote } from './planner.svelte.ts';
+import { STAGE_ORDER } from './hydrate.ts';
 
 /**
  * A strip of never-dig ground straight down the yard just east of the fence
@@ -98,12 +99,105 @@ describe('what a keep-out costs', () => {
 	});
 });
 
-/** Wait for the queued solve — the rebuild runs a frame, then a tick, later. */
-function laid(): Promise<void> {
-	return new Promise((resolve) =>
-		requestAnimationFrame(() => setTimeout(() => setTimeout(resolve, 0), 0))
-	);
+/**
+ * Wait for the staged solve to finish — every layer down and the chip gone.
+ *
+ * Since T-018-01 the solve is not one tick but a run of them: the page paints
+ * ground first and each stage lands on its own turn of the event loop, so a
+ * test that wants the finished plan asks the planner to say when it is done
+ * rather than counting frames.
+ */
+function laid(planner: Planner): Promise<void> {
+	return planner.whenSettled();
 }
+
+describe('paint before planning', () => {
+	it('mounts with nothing solved — no head, no pipe, no plan at all', () => {
+		// The whole of the first render happens off this state, so what is true
+		// here is what the browser paints: the ground and the chrome, and the
+		// busy chip over them. Nothing below has been through a solver.
+		const planner = new Planner();
+		expect(planner.stage).toBe('ground');
+		expect(planner.busy).toBe(true);
+		expect(planner.sprinklers).toEqual([]);
+		expect(planner.dripNets).toEqual([]);
+		expect(planner.laterals).toEqual([]);
+		expect(planner.manifold.runs).toEqual([]);
+		expect(planner.planStations).toEqual([]);
+		// The ground itself IS there — this is a yard waiting to be plumbed,
+		// not an empty page.
+		expect(planner.yard.plots.length).toBeGreaterThan(0);
+		expect(planner.zones.length).toBeGreaterThan(0);
+	});
+
+	it('fills the plan in stages, one layer at a time', async () => {
+		const planner = new Planner();
+		const seen: string[] = [];
+		// Watch the stage march forward. Reading it on a timer rather than in an
+		// effect keeps this about the planner and not about Svelte's scheduler,
+		// and a gentle timer keeps the watcher from starving the thing it watches.
+		const watch = setInterval(() => {
+			if (seen[seen.length - 1] !== planner.stage) seen.push(planner.stage);
+		}, 4);
+		await laid(planner);
+		clearInterval(watch);
+		if (seen[seen.length - 1] !== planner.stage) seen.push(planner.stage);
+
+		expect(seen[0]).toBe('ground');
+		expect(seen[seen.length - 1]).toBe('settled');
+		// Nothing arrives out of order, and nothing goes backwards.
+		const order = seen.map((stage) => STAGE_ORDER.indexOf(stage as never));
+		expect(order).toEqual([...order].sort((a, b) => a - b));
+		expect(seen).toContain('heads');
+		expect(seen).toContain('pipes');
+	});
+
+	it('has the whole plan on it once it settles', async () => {
+		const planner = new Planner();
+		await laid(planner);
+		expect(planner.sprinklers.length).toBeGreaterThan(0);
+		expect(planner.dripNets.length).toBeGreaterThan(0);
+		expect(planner.laterals.length).toBeGreaterThan(0);
+		expect(planner.planStations.length).toBeGreaterThan(0);
+		expect(planner.busy).toBe(false);
+	});
+
+	it('answers a layer chip while the pipe is still going in', async () => {
+		const planner = new Planner();
+		// Mid-hydration: the chip flips, and it flips now — no waiting on a solve.
+		expect(planner.busy).toBe(true);
+		planner.toggleLayer('heads');
+		expect(planner.layers.heads).toBe(false);
+		planner.toggleLayer('heads');
+		expect(planner.layers.heads).toBe(true);
+		planner.selectPlot('back-lawn');
+		expect(planner.selectedPlotId).toBe('back-lawn');
+		await laid(planner);
+	});
+
+	it('re-lays through the same staged path, with the chip back up', async () => {
+		const planner = new Planner();
+		await laid(planner);
+		planner.reshuffle();
+		expect(planner.busy).toBe(true);
+		expect(planner.stage).toBe('settled'); // the old plan is still on screen
+		await laid(planner);
+		expect(planner.stage).toBe('settled');
+		expect(planner.busy).toBe(false);
+	});
+
+	it('a change part-way through overtakes the run under way', async () => {
+		const planner = new Planner();
+		planner.reshuffle();
+		planner.reshuffle();
+		planner.reshuffle();
+		await laid(planner);
+		// One plan settles, and it is the one for the seed in hand.
+		expect(planner.seed).toBe(4);
+		expect(planner.busy).toBe(false);
+		expect(planner.sprinklers.length).toBeGreaterThan(0);
+	});
+});
 
 describe('moving the tap', () => {
 	it('picks the tool up and puts it down again', () => {
@@ -155,9 +249,9 @@ describe('moving the tap', () => {
 
 	it('says what the move cost once the pipe is laid, and puts the card away again', async () => {
 		const planner = new Planner();
-		await laid();
+		await laid(planner);
 		planner.moveTap([0.6, 0.4]);
-		await laid();
+		await laid(planner);
 
 		const delta = planner.tapDelta;
 		expect(delta).not.toBeNull();
@@ -174,11 +268,11 @@ describe('moving the tap', () => {
 
 	it('keeps a move that cannot be routed, and says so on the zone it hurt', async () => {
 		const planner = new Planner();
-		await laid();
+		await laid(planner);
 		// Wall the fence bed off, then move the tap to the far side of the wall.
 		planner.addKeepOut(WALL);
 		planner.moveTap([26, 10]);
-		await laid();
+		await laid(planner);
 
 		expect(planner.yard.poc).toEqual([26, 10]); // the move stands
 		expect(planner.zoneTroubles('z-bed')).toEqual([
@@ -295,11 +389,11 @@ describe('one card at a time', () => {
 
 	it('a tap move takes the slot, and closing it is dismissing the comparison', async () => {
 		const planner = new Planner();
-		await laid();
+		await laid(planner);
 		planner.openCard({ kind: 'part', id: 'timer', at: [1, 2] });
 
 		planner.moveTap([0.6, 0.4]);
-		await laid();
+		await laid(planner);
 		expect(planner.card).toEqual({ kind: 'tap-delta' });
 		expect(planner.tapDelta).not.toBeNull();
 
@@ -311,9 +405,9 @@ describe('one card at a time', () => {
 
 	it('opening another card while the comparison is up puts the comparison away', async () => {
 		const planner = new Planner();
-		await laid();
+		await laid(planner);
 		planner.moveTap([6, 3]);
-		await laid();
+		await laid(planner);
 		expect(planner.tapNote).toBe(SUPPLY_STUB_NOTE);
 
 		planner.openCard({ kind: 'part', id: 'timer', at: [1, 2] });

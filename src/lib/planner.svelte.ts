@@ -3,9 +3,12 @@
  * and the plan + water report that fall out of that.
  *
  * Two speeds of recompute:
- * - buildPlan (laying heads and drip pipes) takes ~0.2–1 s, so it only reruns
- *   on structural change — plot assignment, method change, zone add/remove,
- *   reshuffle — and runs a frame later so the "Laying pipe…" chip paints first.
+ * - laying the heads and the pipe takes ~0.2–1 s, so it only reruns on
+ *   structural change — plot assignment, method change, zone add/remove,
+ *   reshuffle — and it runs in STAGES (hydrate.ts): the page paints ground and
+ *   chrome and the "Planning the pipes…" chip first, and every layer after
+ *   that lands on its own turn of the event loop, so the chips and the zone
+ *   list keep answering while the yard is still being plumbed.
  * - analyze (where the water lands) is fast and runs as a $derived, so the
  *   regimen sliders re-report live.
  * - the planting layer ("what could grow here") sits on its own seed and is
@@ -15,7 +18,6 @@
  */
 import {
 	analyze,
-	buildPlan,
 	buildSuitability,
 	collapseBiomes,
 	crescentYard,
@@ -88,6 +90,9 @@ import {
 	renderPlantingLayer
 } from './planting.ts';
 import type { Patch, PatchMap } from './planting.ts';
+import { hydratePlan, reached } from './hydrate.ts';
+import type { HydrationStage } from './hydrate.ts';
+import type { PlanCommit } from './irrigation/plan.ts';
 
 /**
  * Fixed categorical zone palette (CVD-checked). Position = zone creation
@@ -360,6 +365,30 @@ export class Planner {
 	busy = $state(false);
 
 	/**
+	 * How much of the plan is up (hydrate.ts). The page paints at `ground` —
+	 * plots, keep-out hatching, the house and the drive, the whole chrome, and
+	 * the busy chip — without asking the solver anything, and every stage after
+	 * that arrives on its own turn of the event loop.
+	 *
+	 * What reads it: the layers whose own work is slow enough to be worth
+	 * holding back a beat. Everything else simply paints whatever the last
+	 * commit put in `sprinklers`, `dripNets` and the rest, so a re-lay never
+	 * blanks the plan — the old pipe stays on screen until the new pipe lands.
+	 */
+	stage = $state<HydrationStage>('ground');
+
+	/**
+	 * The last water and planting worked out, held while a re-lay is under way.
+	 * Deliberately plain fields rather than state: they are what the deriveds
+	 * below hand back instead of re-running mid-hydration, and filling one must
+	 * not invalidate anything.
+	 */
+	#lastSeries: MoistureSeries | null = null;
+	#lastHeatmap: Heatmap | null = null;
+	#lastHeatmapKey = '';
+	#lastPlanting: BiomeMosaic | null = null;
+
+	/**
 	 * Which moment of the fortnight the soil-moisture layer is showing. Moving
 	 * this re-solves and re-simulates nothing — it swaps an already-drawn image
 	 * and slides the sparkline cursor.
@@ -396,9 +425,13 @@ export class Planner {
 	 * Slow enough to want its own cadence — it re-runs when the hardware or a
 	 * regimen changes, never while the scrubber moves.
 	 */
-	series: MoistureSeries = $derived(
-		simulate(this.yard, this.zones, this.sprinklers, this.dripNets)
-	);
+	series: MoistureSeries = $derived.by(() => {
+		// While the pipe is still going in, the fortnight in hand is the one the
+		// last finished plan produced — re-running it once per stage would report
+		// a yard half plumbed, and report it three times over.
+		if (!reached(this.stage, 'water') && this.#lastSeries) return this.#lastSeries;
+		return (this.#lastSeries = simulate(this.yard, this.zones, this.sprinklers, this.dripNets));
+	});
 
 	/** Frames in the run — 56 over a fortnight at six hours a frame. */
 	frameCount: number = $derived(this.series.frames.length);
@@ -417,10 +450,21 @@ export class Planner {
 	readonly refillPct = MAD_PCT;
 
 	heatmap: Heatmap = $derived.by(() => {
-		if (this.heatmapMode === 'moisture') return { url: this.frameUrl(this.frame), maxMm: 0 };
+		// Held the same way the soil clock is: a re-lay keeps the picture that is
+		// already on the plan until there is a whole new one to put there. What is
+		// NOT held is a different question being asked of it — flip the mode or
+		// move the scrubber mid-hydration and it redraws at once.
+		const key = `${this.heatmapMode}:${this.frame}`;
+		if (!reached(this.stage, 'water') && this.#lastHeatmap && key === this.#lastHeatmapKey) {
+			return this.#lastHeatmap;
+		}
+		this.#lastHeatmapKey = key;
+		if (this.heatmapMode === 'moisture') {
+			return (this.#lastHeatmap = { url: this.frameUrl(this.frame), maxMm: 0 });
+		}
 		const grid = this.report.grid;
 		this.#targetRaster ??= buildTargetRaster(this.yard, grid);
-		return renderHeatmap(grid, this.heatmapMode, this.#targetRaster);
+		return (this.#lastHeatmap = renderHeatmap(grid, this.heatmapMode, this.#targetRaster));
 	});
 
 	/**
@@ -884,10 +928,17 @@ export class Planner {
 	 */
 	planting: BiomeMosaic | null = $derived.by(() => {
 		if (!this.layers.plants) return null;
+		// Last of the stages to land: what could grow here is read off the water,
+		// so it waits for the water. Until then the arrangement already on screen
+		// stays, rather than the layer blinking out and back on every re-lay.
+		if (!reached(this.stage, 'plants') && this.#lastPlanting) return this.#lastPlanting;
 		try {
-			return collapseBiomes(buildSuitability(this.series, this.yard), this.plantingSeed);
+			return (this.#lastPlanting = collapseBiomes(
+				buildSuitability(this.series, this.yard),
+				this.plantingSeed
+			));
 		} catch {
-			return null;
+			return (this.#lastPlanting = null);
 		}
 	});
 
@@ -1080,35 +1131,144 @@ export class Planner {
 	blockedNotes: string[] = $derived(this.blocked.map(blockedNote));
 
 	/**
-	 * Re-lay the hardware off the current paint: show the busy chip now, do
-	 * the slow solve after the next frame so the chip is actually visible.
-	 * Multiple structural changes before the solve runs coalesce into one.
+	 * Hand the main thread back — ending the task we are in — and take it again
+	 * on the next one. Everything queued in between (a click on a chip, a drag
+	 * of the plan, the browser's own painting) happens in that gap.
+	 *
+	 * It goes round a `MessageChannel` rather than a timer on purpose. A nested
+	 * `setTimeout(0)` is clamped to 4 ms after a few levels and to a whole
+	 * SECOND in a tab nobody is looking at, and a plan of twenty-odd seams
+	 * would then take twenty seconds to lay itself in a background tab — or in
+	 * a test runner's headless one. A channel message is neither clamped nor
+	 * throttled: it is exactly "end this task, start the next".
+	 *
+	 * That gap is also where the browser paints, and every stage here is long
+	 * enough that a frame is due by the end of it, so a layer committed before
+	 * the gap is on screen before the next stage starts.
+	 */
+	#breathe(): Promise<void> {
+		if (typeof MessageChannel === 'undefined') {
+			return new Promise<void>((resolve) => setTimeout(resolve, 0));
+		}
+		return new Promise<void>((resolve) => {
+			const channel = new MessageChannel();
+			channel.port1.onmessage = (): void => {
+				channel.port1.close();
+				resolve();
+			};
+			channel.port2.postMessage(null);
+		});
+	}
+
+	/**
+	 * Re-lay the hardware off the current paint, in stages.
+	 *
+	 * The busy chip goes up now. The solve then runs a stage at a time
+	 * (hydrate.ts), giving the thread back at every seam, and each layer is
+	 * hung on the plan the moment it settles: the heads, then all the pipe,
+	 * then where the water lands, then what could grow there. The chips, the
+	 * pan and the zone list keep answering the whole way through, because
+	 * between any two stages the browser has the thread back.
+	 *
+	 * Multiple structural changes before the solve starts coalesce into one;
+	 * a change that lands mid-solve overtakes it — `#hydration` is the token
+	 * that says which run is still the current one, and a stale run commits
+	 * nothing.
 	 */
 	requestRebuild(): void {
 		this.busy = true;
+		// A rebuild asked for while one is running is the newer question. Bumping
+		// the counter is what tells the running one to stand down: it holds the
+		// number it started with and stops as soon as they differ.
+		this.#hydration++;
 		if (this.#rebuildQueued) return;
 		this.#rebuildQueued = true;
 		requestAnimationFrame(() => {
 			setTimeout(() => {
 				this.#rebuildQueued = false;
-				try {
-					// Timing is a measurement, not an ingredient: the clock arrives from
-					// here, outside the engine, and the plan is the same plan either way.
-					const profiler = this.profiling ? makeProfiler(() => performance.now()) : null;
-					const plan = buildPlan(this.yard, this.zones, {
-						seed: this.seed,
-						profiler: profiler ?? NOOP_PROFILER
-					});
-					if (profiler) this.profile = report(profiler.tree());
-					this.sprinklers = plan.sprinklers;
-					this.dripNets = plan.dripNets;
-					this.laterals = plan.laterals;
-					this.manifold = plan.manifold;
-					this.planStations = plan.stations ?? [];
-				} finally {
-					this.busy = false;
-				}
+				void this.#hydrate();
 			}, 0);
 		});
+	}
+
+	/** Which hydration is the live one. Bumped by every `requestRebuild`. */
+	#hydration = 0;
+
+	/** Everyone waiting for the plan to finish going up — see `whenSettled`. */
+	#settledWaiters: (() => void)[] = [];
+
+	/**
+	 * Resolves once every stage of the plan in hand is up and the busy chip has
+	 * come down. Resolves at once when there is nothing being laid.
+	 *
+	 * A re-lay asked for mid-flight simply moves the finish line: the run that
+	 * was overtaken resolves nobody, and the run that overtook it resolves
+	 * everyone. Nothing on screen waits on this — it is for a caller that wants
+	 * the whole plan before it looks, which in practice means a test.
+	 */
+	whenSettled(): Promise<void> {
+		if (this.stage === 'settled' && !this.busy) return Promise.resolve();
+		return new Promise<void>((resolve) => this.#settledWaiters.push(resolve));
+	}
+
+	/** Run one staged solve, and stand down if a newer one has been asked for. */
+	async #hydrate(): Promise<void> {
+		const mine = this.#hydration;
+		// Timing is a measurement, not an ingredient: the clock arrives from
+		// here, outside the engine, and the plan is the same plan either way.
+		const profiler = this.profiling ? makeProfiler(() => performance.now()) : null;
+		this.stage = 'ground';
+		try {
+			const plan = await hydratePlan(
+				this.yard,
+				this.zones,
+				{ seed: this.seed, profiler: profiler ?? NOOP_PROFILER },
+				{
+					cancelled: () => this.#hydration !== mine,
+					breathe: () => this.#breathe(),
+					stage: (stage) => (this.stage = stage),
+					commit: (commit) => this.#commit(commit)
+				}
+			);
+			if (plan === null) return; // overtaken; the newer run owns the screen
+			if (profiler) this.profile = report(profiler.tree());
+		} finally {
+			if (this.#hydration === mine) {
+				this.busy = false;
+				const waiting = this.#settledWaiters;
+				this.#settledWaiters = [];
+				for (const resolve of waiting) resolve();
+			}
+		}
+	}
+
+	/**
+	 * Hang one settled part of the plan on the screen. Each of these is a whole
+	 * snapshot of the layer it names (see `PlanCommit`), so the plan is never
+	 * showing half a routed zone.
+	 */
+	#commit(commit: PlanCommit): void {
+		switch (commit.kind) {
+			case 'heads':
+				this.sprinklers = commit.sprinklers;
+				break;
+			case 'pipes':
+				this.laterals = commit.laterals;
+				this.manifold = commit.manifold;
+				this.planStations = commit.stations;
+				break;
+			case 'drip':
+				this.dripNets = commit.dripNets;
+				break;
+			case 'report':
+				// The plan entire, in case a stage above shipped something the
+				// finished plan disagrees with — the cold drip networks, say.
+				this.sprinklers = commit.plan.sprinklers;
+				this.dripNets = commit.plan.dripNets;
+				this.laterals = commit.plan.laterals;
+				this.manifold = commit.plan.manifold;
+				this.planStations = commit.plan.stations ?? [];
+				break;
+		}
 	}
 }

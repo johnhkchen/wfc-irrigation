@@ -46,6 +46,12 @@ export default defineConfig({
 				extends: './vite.config.ts',
 				test: {
 					name: 'client',
+					// Every `new Planner()` in a test lays a whole sample yard, and since
+					// T-018-01 it lays it in stages across many turns of the event loop.
+					// A file full of planners is a file full of solves sharing one
+					// thread, and the browser projects run alongside each other, which
+					// puts a few of these past the default.
+					testTimeout: 60_000,
 					browser: {
 						enabled: true,
 						provider: playwright(),

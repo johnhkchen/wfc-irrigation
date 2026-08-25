@@ -190,17 +190,18 @@ describe('moving the tap on the plan', () => {
 	});
 });
 
-/** Wait for the queued solve — the gear only exists once there are valves. */
-function laid(): Promise<void> {
-	return new Promise((resolve) =>
-		requestAnimationFrame(() => setTimeout(() => setTimeout(resolve, 0), 0))
-	);
+/**
+ * Wait for the queued solve — the gear only exists once there are valves, and
+ * since T-018-01 the plan goes up a stage at a time rather than all at once.
+ */
+function laid(planner: Planner): Promise<void> {
+	return planner.whenSettled();
 }
 
 describe('the gear left standing on the plan', () => {
 	it('keeps the timer and the valve boxes, and nothing else of the assembly', async () => {
 		const planner = bareBoard();
-		await laid();
+		await laid(planner);
 		render(PlanView, { planner });
 
 		await expect
@@ -213,7 +214,7 @@ describe('the gear left standing on the plan', () => {
 
 	it('follows the timer down to the dock, ringing the timer there', async () => {
 		const planner = bareBoard();
-		await laid();
+		await laid(planner);
 		render(PlanView, { planner });
 
 		await page.getByRole('button', { name: /^Timer — on the wall by the tap/ }).click();
@@ -224,7 +225,7 @@ describe('the gear left standing on the plan', () => {
 
 	it('follows a valve box down to the valves that live in it', async () => {
 		const planner = bareBoard();
-		await laid();
+		await laid(planner);
 		render(PlanView, { planner });
 
 		const box = page.getByRole('button', { name: /valve box|^Valves? /i }).first();
@@ -236,7 +237,7 @@ describe('the gear left standing on the plan', () => {
 
 	it('opens the gear from the keyboard too', async () => {
 		const planner = bareBoard();
-		await laid();
+		await laid(planner);
 		render(PlanView, { planner });
 
 		const timer = page.getByRole('button', { name: /^Timer — on the wall by the tap/ });
@@ -250,7 +251,7 @@ describe('the gear left standing on the plan', () => {
 describe('two view levels', () => {
 	it('keeps the hardware off the calm plan, and Detail brings it back', async () => {
 		const planner = new Planner();
-		await laid();
+		await laid(planner);
 		render(PlanView, { planner });
 
 		// Plan: the runs alone say where the water goes.
@@ -269,7 +270,7 @@ describe('two view levels', () => {
 
 	it('says which lines are on the plan, and leaves the 6 mm stubs to Detail', async () => {
 		const planner = new Planner();
-		await laid();
+		await laid(planner);
 
 		expect(planner.pipeClassesOnPlan).toContain('mainline');
 		expect(planner.pipeClassesOnPlan).toContain('lateral-13mm');
@@ -292,7 +293,7 @@ describe('two view levels', () => {
 describe('the names on the plots', () => {
 	it('names the plots with room for it, and leaves the small ones bare', async () => {
 		const planner = new Planner();
-		await laid();
+		await laid(planner);
 		render(PlanView, { planner });
 
 		const named = () =>
@@ -305,7 +306,7 @@ describe('the names on the plots', () => {
 
 	it('never stands a name on the tap or on a valve box', async () => {
 		const planner = new Planner();
-		await laid();
+		await laid(planner);
 		render(PlanView, { planner });
 
 		const boxOf = (node: Element): DOMRect => node.getBoundingClientRect();
@@ -330,7 +331,7 @@ describe('the names on the plots', () => {
 
 	it('takes every name off while a card is up', async () => {
 		const planner = new Planner();
-		await laid();
+		await laid(planner);
 		render(PlanView, { planner });
 
 		await expect.poll(() => document.querySelectorAll('.plot-name text').length).toBeGreaterThan(0);
