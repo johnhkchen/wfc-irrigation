@@ -9,6 +9,9 @@
  * - **Pipe is bought, not measured.** Every class carries a +10% waste
  *   allowance and then rounds up to a 5 m increment, because that is how the
  *   rolls come off the shelf.
+ * - **Swept bends are counted, not bought.** A turn 13 mm poly sweeps without
+ *   a fitting has no elbow line; it shows up once as an informational count so
+ *   the list still says how many corners the run makes.
  * - **The order never moves.** Category in the fixed union order, then `item`
  *   ascending — so two calls on the same plan are deeply equal and a diff of
  *   two lists reads as real changes, not reshuffling.
@@ -39,6 +42,13 @@ const CATEGORY_ORDER: readonly BomLine['category'][] = [
 	'device',
 	'control-zone'
 ] as const;
+
+/**
+ * The `item` of the informational line that counts swept bends — turns the
+ * 13 mm poly takes on its own (see bends.ts). It sits in the fitting category
+ * so it reads next to the elbows it replaced, and costs nothing.
+ */
+export const SWEPT_BEND_ITEM = 'swept bends in poly';
 
 /** Waste allowance on every pipe run: cut ends, bends, and the piece you ruin. */
 export const PIPE_WASTE_FACTOR = 1.1;
@@ -141,6 +151,18 @@ export function billOfMaterials(plan: IrrigationPlan, systems: DripSystem[]): Bo
 			item: kind,
 			spec: `${ports} pipe ${ports === 1 ? 'port' : 'ports'}`,
 			quantity: count,
+			unit: 'each'
+		});
+	}
+
+	// --- Swept bends: informational, nothing to buy --------------------------
+	const bends = systems.reduce((n, system) => n + system.bends, 0);
+	if (bends > 0) {
+		lines.push({
+			category: 'fitting',
+			item: SWEPT_BEND_ITEM,
+			spec: 'no fitting needed — the poly sweeps these turns; nothing to buy',
+			quantity: bends,
 			unit: 'each'
 		});
 	}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arcBand, billOfMaterials, pipeQuantityM } from './bom';
+import { SWEPT_BEND_ITEM, arcBand, billOfMaterials, pipeQuantityM } from './bom';
 import type { BomLine } from './bom';
 import { materialize } from './materialize';
 import type { DripSystem, PipeClass, PipeSegment } from './components';
@@ -9,6 +9,13 @@ import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import type { IrrigationPlan, SprinklerHead, Vec2 } from './types';
 
 const roll = (totalM: number) => Math.ceil((totalM * 1.1) / 5) * 5;
+
+/**
+ * Elbows the sample yard's list carried before T-001-05's bend rules landed —
+ * every turn cell bought a fitting. Recorded here so the reclassification has
+ * something to be measured against.
+ */
+const ELBOWS_BEFORE_BEND_RULES = 36;
 
 // ---------------------------------------------------------------------------
 // The real thing: the sample yard, planned and materialized end to end.
@@ -64,6 +71,34 @@ describe('billOfMaterials over the sample yard', () => {
 
 		// Deterministic: same inputs, same list, right down to the order.
 		expect(billOfMaterials(plan, systems)).toEqual(bom);
+	});
+
+	it('sweeps poly corners instead of buying elbows for them', { timeout: 60_000 }, () => {
+		const plan = buildPlan(sampleYard, sampleZones, { seed: 1 });
+		const systems = plan.dripNets.map((net) =>
+			materialize(
+				net,
+				sampleZones.find((z) => z.id === net.zoneId)!,
+				sampleYard
+			)
+		);
+		const bom = billOfMaterials(plan, systems);
+
+		// Both fitting lines are exactly what the systems carry.
+		const elbows = systems.reduce(
+			(n, s) => n + s.fittings.filter((f) => f.kind === 'elbow').length,
+			0
+		);
+		const bends = systems.reduce((n, s) => n + s.bends, 0);
+		expect(bom.find((l) => l.item === 'elbow')?.quantity ?? 0).toBe(elbows);
+		expect(bends).toBeGreaterThan(0);
+
+		const swept = bom.find((l) => l.item === SWEPT_BEND_ITEM);
+		expect(swept?.category).toBe('fitting');
+		expect(swept?.quantity).toBe(bends);
+
+		// The whole point of T-001-05: fewer elbows than the pass used to buy.
+		expect(elbows).toBeLessThan(ELBOWS_BEFORE_BEND_RULES);
 	});
 
 	it('orders by category then item', { timeout: 60_000 }, () => {
@@ -141,6 +176,7 @@ const handSystem: DripSystem = {
 	kit: controlZoneKit('point-emitter'),
 	segments: [segment('s-lat', 'lateral-13mm', 4.5), segment('s-main', 'mainline', 46)],
 	fittings: [],
+	bends: 0,
 	devices: [],
 	edges: [],
 	notes: []
