@@ -53,6 +53,9 @@ import type { DripInput } from './wfc';
 /** How many delete-and-reroute sweeps the refinement takes. Fixed, so it repeats. */
 export const OPEN_REFINE_SWEEPS = 2;
 
+/** How many refine-then-settle rounds a tree gets. Fixed, so it repeats. */
+export const OPEN_SETTLE_ROUNDS = 2;
+
 /** How far off its leg a cell may sit when a run is traced back onto the grid, in cells. */
 const TRACE_CORRIDOR_CELLS = [1, 2, 4, 8] as const;
 
@@ -269,8 +272,14 @@ export function buildOpenTree(
 		pending.splice(pick, 1);
 	}
 
-	refineOpenTree(fs, tree);
-	relaxJunctions(fs, tree);
+	// Sweep and settle, twice: relaxing a junction changes what the runs off it
+	// cost, which can make a re-route worth taking that was not worth taking
+	// before, and re-routing moves the arms a junction is balancing between.
+	// Two rounds, fixed, so the answer is the same answer every time.
+	for (let round = 0; round < OPEN_SETTLE_ROUNDS; round++) {
+		refineOpenTree(fs, tree);
+		relaxJunctions(fs, tree);
+	}
 	return tree;
 }
 
@@ -689,6 +698,7 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 	if (cells.length < 2) return null;
 
 	const tautM = routes.reduce((sum, route) => sum + polylineLength(route.points), 0);
+
 	const tubingM = (bits / 2) * cellM;
 	return {
 		zoneId: input.zoneId,

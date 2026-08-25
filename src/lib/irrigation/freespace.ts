@@ -307,6 +307,16 @@ function outwardAt(ring: Ring, i: number): Vec2 {
 	return pointInRing(probe, ring) ? [-n[0], -n[1]] : n;
 }
 
+/**
+ * A plot boundary's candidate corridor: the ring pushed `offsetM` outward, the
+ * curve a trench beside that feature line would follow. Exported because it is
+ * what {@link EDGE_FOLLOW_FACTOR} discounts, and a reader wanting to check that
+ * a run really followed a path edge measures against this.
+ */
+export function offsetCurve(ring: Ring, offsetM: number = EDGE_OFFSET_M): Vec2[] {
+	return offsetRing(ring, offsetM);
+}
+
 /** A ring pushed `offsetM` outward, vertex by vertex along its outward normal. */
 function offsetRing(ring: Ring, offsetM: number): Vec2[] {
 	const out: Vec2[] = [];
