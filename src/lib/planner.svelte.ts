@@ -18,10 +18,13 @@ import {
 	buildPlan,
 	buildSuitability,
 	collapseBiomes,
+	LATERAL_PIPE_CLASS,
 	MAD_PCT,
 	madronaYard,
 	madronaZones,
+	MAINLINE_PIPE_CLASS,
 	materializeLaterals,
+	PIPE_CLASS_ORDER,
 	sampleYard,
 	sampleZones,
 	simulate,
@@ -36,6 +39,7 @@ import type {
 	LateralNetwork,
 	Manifold,
 	MoistureSeries,
+	PipeClass,
 	PlantingClass,
 	Plot,
 	Regimen,
@@ -314,14 +318,22 @@ export class Planner {
 	 */
 	tapNote = $state<string | null>(null);
 	/**
-	 * What the plan is showing. `pipes` is the supply side — the buried mainline
-	 * out to the valve boxes and the 19 mm laterals from each valve to its
-	 * sprinklers; `drip` is the tubing inside a drip zone. They come apart
-	 * because they answer different questions: one is "where do I dig", the
-	 * other is "where does the water land".
+	 * What the plan is showing. `pipes` is every trench and run at once — the
+	 * buried mainline out to the valve boxes, the 19 mm laterals from each
+	 * valve to its sprinklers, and the tubing inside a drip zone. They used to
+	 * come apart, and a yard with both on read as noise; one chip that says
+	 * "the pipes" is the question people actually ask.
 	 */
-	layers = $state({ heads: true, pipes: true, drip: true, water: true, plants: false });
+	layers = $state({ heads: true, pipes: true, water: true, plants: false });
 	heatmapMode = $state<HeatmapMode>('depth');
+
+	/**
+	 * How close the plan is standing. Plan is the calm default — ground, pipes
+	 * at their material widths, heads, the gear you would kneel at. Detail adds
+	 * the hardware minutiae: every fitting, every emitter, the wire back to the
+	 * timer, and the band shading the drip solver worked in.
+	 */
+	detail = $state(false);
 	busy = $state(false);
 
 	/**
@@ -744,10 +756,38 @@ export class Planner {
 		this.setFrame(this.frame + delta);
 	}
 
-	toggleLayer(key: 'heads' | 'pipes' | 'drip' | 'water' | 'plants'): void {
+	toggleLayer(key: 'heads' | 'pipes' | 'water' | 'plants'): void {
 		this.layers[key] = !this.layers[key];
 		if (key === 'plants' && !this.layers.plants) this.closeCardOf('patch');
 	}
+
+	/** Step in for the hardware, or back out to the calm plan. */
+	toggleDetail(): void {
+		this.detail = !this.detail;
+	}
+
+	/**
+	 * Which pipe classes are on the plan right now — the list the legend
+	 * describes. It reads off the same solved parts PlanView draws from, so a
+	 * legend row can never promise a line the yard has not got: no drip zone,
+	 * no 13 mm; no point emitters, no 6 mm; and the 6 mm stubs are Detail's.
+	 */
+	pipeClassesOnPlan: PipeClass[] = $derived.by(() => {
+		if (!this.layers.pipes) return [];
+		const on: PipeClass[] = [];
+		const hasMain = this.manifold.runs.some((run) => run.net !== null) || this.dripNets.length > 0;
+		if (hasMain) on.push(MAINLINE_PIPE_CLASS);
+		if (this.laterals.some((lateral) => lateral.net !== null)) on.push(LATERAL_PIPE_CLASS);
+		if (this.dripNets.length > 0) on.push('lateral-13mm');
+		if (
+			this.detail &&
+			this.dripSystems.some((system) =>
+				system.segments.some((segment) => segment.class === 'feeder-6mm')
+			)
+		)
+			on.push('feeder-6mm');
+		return PIPE_CLASS_ORDER.filter((cls) => on.includes(cls));
+	});
 
 	// -----------------------------------------------------------------------
 	// What could grow here

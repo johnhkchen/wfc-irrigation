@@ -19,16 +19,17 @@
 	];
 
 	/**
-	 * What the plan can show. "Pipes" is the supply side — the buried mainline
-	 * out to the valves and the laterals from each valve to its sprinklers —
-	 * and it comes on and off as one thing, because they are one trench.
+	 * What the plan can show, in four chips — five with Detail beside them, and
+	 * five is as many as anyone reads at a glance. "Pipes" is every run at once,
+	 * mainline to tubing, because they are one trench and one question: where
+	 * does the pipe go. Soil moisture is not a chip of its own either; it is one
+	 * of the three things Water can be showing, up in the mode row.
 	 */
 	const LAYERS = [
 		{ key: 'heads', label: 'Heads' },
 		{ key: 'pipes', label: 'Pipes' },
-		{ key: 'drip', label: 'Drip' },
 		{ key: 'water', label: 'Water' },
-		{ key: 'plants', label: 'What could grow here' }
+		{ key: 'plants', label: 'Grow' }
 	] as const;
 
 	/**
@@ -37,47 +38,67 @@
 	 * box is 3 m wide and 0.5 m tall in plan meters.
 	 */
 	const SAMPLE_M = { w: 3, h: 0.5 };
+
+	/**
+	 * Only the lines the plan is actually drawing right now. The planner works
+	 * that list out off the solved parts (`pipeClassesOnPlan`), so the legend
+	 * can never offer a sample of pipe this yard has not got — or of the 6 mm
+	 * stubs that only come out in the close-up.
+	 */
+	const lines = $derived(
+		PIPE_LEGEND_ROWS.filter((row) => planner.pipeClassesOnPlan.includes(row.cls))
+	);
+
+	/** What the close-up adds, said in the order it sits on the plan. */
+	const DETAIL_MARKS = [
+		{ key: 'fitting', words: 'fittings — every elbow and tee the pipe needs' },
+		{ key: 'emitter', words: 'emitters — where the water leaves the pipe' },
+		{ key: 'wire', words: 'wire — from the timer down the trench to each valve' },
+		{ key: 'band', words: 'bands — how far the tubing walks from its kit' }
+	] as const;
 </script>
 
 <div class="legend">
-	<div class="row" role="group" aria-label="What the colors mean">
-		{#each MODES as mode (mode.key)}
-			<button
-				class="clay-chip mode"
-				aria-pressed={planner.heatmapMode === mode.key}
-				onclick={() => (planner.heatmapMode = mode.key)}
-			>
-				{mode.label}
-			</button>
-		{/each}
+	{#if planner.layers.water}
+		<div class="row" role="group" aria-label="What the colors mean">
+			{#each MODES as mode (mode.key)}
+				<button
+					class="clay-chip mode"
+					aria-pressed={planner.heatmapMode === mode.key}
+					onclick={() => (planner.heatmapMode = mode.key)}
+				>
+					{mode.label}
+				</button>
+			{/each}
 
-		{#if planner.heatmapMode === 'depth'}
-			<div class="scale">
-				<span class="end">0</span>
-				<div class="ramp" style="background: {depthGradient}"></div>
-				<span class="end">{Math.round(planner.heatmap.maxMm)} mm/wk</span>
-			</div>
-		{:else if planner.heatmapMode === 'moisture'}
-			<div class="scale">
-				<span class="end">dry</span>
-				<div class="ramp" style="background: {depthGradient}"></div>
-				<span class="end">full</span>
-			</div>
-		{:else}
-			<div class="scale stacked">
-				<div class="ramp" style="background: {divergingGradient}"></div>
-				<div class="ends">
-					<span class="end">drier</span>
-					<span class="end">on target</span>
-					<span class="end">wetter</span>
+			{#if planner.heatmapMode === 'depth'}
+				<div class="scale">
+					<span class="end">0</span>
+					<div class="ramp" style="background: {depthGradient}"></div>
+					<span class="end">{Math.round(planner.heatmap.maxMm)} mm/wk</span>
 				</div>
-			</div>
-		{/if}
-	</div>
+			{:else if planner.heatmapMode === 'moisture'}
+				<div class="scale">
+					<span class="end">dry</span>
+					<div class="ramp" style="background: {depthGradient}"></div>
+					<span class="end">full</span>
+				</div>
+			{:else}
+				<div class="scale stacked">
+					<div class="ramp" style="background: {divergingGradient}"></div>
+					<div class="ends">
+						<span class="end">drier</span>
+						<span class="end">on target</span>
+						<span class="end">wetter</span>
+					</div>
+				</div>
+			{/if}
+		</div>
+	{/if}
 
-	{#if planner.layers.drip || planner.layers.pipes}
+	{#if lines.length > 0}
 		<div class="row" role="group" aria-label="What the lines are">
-			{#each PIPE_LEGEND_ROWS as line (line.cls)}
+			{#each lines as line (line.cls)}
 				<span class="clay-chip line-chip">
 					<svg
 						class="sample"
@@ -108,7 +129,25 @@
 				{layer.label}
 			</button>
 		{/each}
+		<button
+			class="clay-chip mode detail"
+			aria-pressed={planner.detail}
+			onclick={() => planner.toggleDetail()}
+		>
+			Detail
+		</button>
 	</div>
+
+	{#if planner.detail}
+		<div class="row" role="group" aria-label="What the close-up adds">
+			{#each DETAIL_MARKS as mark (mark.key)}
+				<span class="clay-chip class-chip">
+					<span class="mark {mark.key}" aria-hidden="true"></span>
+					{mark.words}
+				</span>
+			{/each}
+		</div>
+	{/if}
 
 	{#if planner.layers.plants}
 		<div class="row" role="group" aria-label="What could grow here">
@@ -160,6 +199,43 @@
 	.mode[aria-pressed='true'] {
 		box-shadow: var(--clay-shadow-pressed);
 		background: color-mix(in srgb, var(--clay-primary) 14%, var(--clay-surface-raised));
+	}
+
+	/* Detail sits beside the layer chips, but it is a step in, not a layer. */
+	.detail {
+		margin-left: 0.25rem;
+	}
+
+	/*
+	 * The four close-up marks, drawn as the plan draws them: a hollow ring for a
+	 * fitting, a filled dot for an emitter, a dashed line for wire, a fading
+	 * square for a band.
+	 */
+	.mark {
+		display: inline-block;
+		width: 0.9em;
+		height: 0.9em;
+		border-radius: var(--clay-radius-pill);
+	}
+	.mark.fitting {
+		border: 1px solid var(--clay-ink);
+		background: var(--clay-surface-raised);
+	}
+	.mark.emitter {
+		background: var(--clay-ink);
+	}
+	.mark.wire {
+		height: 0;
+		border-top: 1px dashed var(--clay-ink);
+		border-radius: 0;
+	}
+	.mark.band {
+		border-radius: 0.15em;
+		background: linear-gradient(
+			to right,
+			color-mix(in srgb, var(--clay-ink) 26%, transparent),
+			color-mix(in srgb, var(--clay-ink) 6%, transparent)
+		);
 	}
 
 	.line-chip {

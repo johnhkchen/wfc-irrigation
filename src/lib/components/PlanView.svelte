@@ -248,11 +248,17 @@
 	 * Put a run tag beside a point, nudged back inside the yard so a chip on a
 	 * boundary run is still readable rather than half off the paper.
 	 */
-	function tagTransform(at: Vec2, name: string): string {
+	function tagPoint(at: Vec2, name: string): Vec2 {
 		const half = tagWidth(name) / 2;
 		const [w, h] = yard.size;
-		const x = Math.min(Math.max(at[0], half), Math.max(half, w - half));
-		const y = Math.min(Math.max(at[1] - 0.85, TAG_HALF_H), Math.max(TAG_HALF_H, h - TAG_HALF_H));
+		return [
+			Math.min(Math.max(at[0], half), Math.max(half, w - half)),
+			Math.min(Math.max(at[1] - 0.85, TAG_HALF_H), Math.max(TAG_HALF_H, h - TAG_HALF_H))
+		];
+	}
+
+	function tagTransform(at: Vec2, name: string): string {
+		const [x, y] = tagPoint(at, name);
 		return `translate(${f(x)} ${f(y)})`;
 	}
 
@@ -624,13 +630,312 @@
 	}
 
 	/** Put a chip on hatched ground, nudged back inside the yard to stay readable. */
-	function chipTransform(at: Vec2): string {
+	function chipPoint(at: Vec2): Vec2 {
 		const half = NO_DIG_W / 2;
 		const [w, h] = yard.size;
-		const x = Math.min(Math.max(at[0], half), Math.max(half, w - half));
-		const y = Math.min(Math.max(at[1], NO_DIG_HALF_H), Math.max(NO_DIG_HALF_H, h - NO_DIG_HALF_H));
+		return [
+			Math.min(Math.max(at[0], half), Math.max(half, w - half)),
+			Math.min(Math.max(at[1], NO_DIG_HALF_H), Math.max(NO_DIG_HALF_H, h - NO_DIG_HALF_H))
+		];
+	}
+
+	function chipTransform(at: Vec2): string {
+		const [x, y] = chipPoint(at);
 		return `translate(${f(x)} ${f(y)})`;
 	}
+
+	// -----------------------------------------------------------------------
+	// Two view levels: the calm plan, and the hardware behind a Detail chip
+	// -----------------------------------------------------------------------
+
+	/**
+	 * Detail is the close-up: every fitting, every emitter, the wire back to
+	 * the timer, and the bands the drip solver worked in. A preview has none of
+	 * it — there is no hardware behind a yard nobody has zoned yet.
+	 */
+	const detail = $derived(!preview && planner.detail);
+
+	/**
+	 * The low-voltage wire, drawn where it really runs: down the same trench as
+	 * the mainline, from the timer on the wall out to the valve boxes.
+	 * `electrical.ts` measures it that way too, so the picture and the meters on
+	 * the parts list are the same wire.
+	 */
+	const wire: Array<{ key: string; d: string }> = $derived.by(() => {
+		if (!detail || planner.electrical.wireRuns.length === 0) return [];
+		const legs = mainline.flatMap((leg) =>
+			leg.drawing.runs.map((run, i) => ({ key: `${leg.key}#${i}`, d: run.d }))
+		);
+		const stub = timerAt
+			? [
+					{
+						key: 'timer',
+						d: `M ${f(timerAt[0])} ${f(timerAt[1])} L ${f(yard.poc[0])} ${f(yard.poc[1])}`
+					}
+				]
+			: [];
+		return [...stub, ...legs];
+	});
+
+	/** What the wire is, for the hover readout — one run per valve, one gauge. */
+	const wireLabel = $derived.by(() => {
+		const runs = planner.electrical.wireRuns;
+		if (runs.length === 0) return '';
+		const total = runs.reduce((sum, run) => sum + run.lengthM, 0);
+		return `${runs[0].gauge} wire — ${runs.length} run${runs.length === 1 ? '' : 's'} down the trench, ${total.toFixed(1)} m in all`;
+	});
+
+	/**
+	 * The bands the drip solver counted out from each source: band 0 at the kit,
+	 * one more for every cell of tubing walked. Shaded darkest at the source and
+	 * fading outward, so the close-up shows the shape the collapse worked in.
+	 */
+	const bands: Array<{
+		key: string;
+		x: number;
+		y: number;
+		size: number;
+		fill: string;
+		opacity: number;
+	}> = $derived.by(() => {
+		if (!detail) return [];
+		return drip.flatMap(({ net }) => {
+			const color = planner.zoneColor(net.zoneId).hex;
+			const g = net.grid;
+			const deepest = net.cells.reduce((max, cell) => Math.max(max, cell.band), 0);
+			return net.cells.map((cell) => ({
+				key: `${net.zoneId}:${cell.col}:${cell.row}`,
+				x: f(g.origin[0] + cell.col * g.cellM),
+				y: f(g.origin[1] + cell.row * g.cellM),
+				size: f(g.cellM),
+				fill: color,
+				opacity: f(0.26 - 0.2 * (deepest > 0 ? cell.band / deepest : 0))
+			}));
+		});
+	});
+
+	// -----------------------------------------------------------------------
+	// Plot names, and the elbow room they need
+	// -----------------------------------------------------------------------
+
+	/** How wide the board is on screen, px — what decides which names fit. */
+	let boardW = $state(0);
+
+	/** Screen pixels per plan meter, at the size the board is drawn right now. */
+	const pxPerM = $derived(boardW > 0 && yard.size[0] > 0 ? boardW / yard.size[0] : 0);
+
+	/**
+	 * A plot narrower than this on screen has no room for its name. Under about
+	 * forty pixels the chip is wider than the ground it names, which is how a
+	 * plan ends up reading as a pile of words.
+	 */
+	const MIN_PLOT_PX = 40;
+
+	/** Half a plot-name chip's height, meters. */
+	const NAME_HALF_H = 0.4;
+
+	const nameWidth = (name: string): number => name.length * 0.3 + 0.7;
+
+	interface Box {
+		x: number;
+		y: number;
+		w: number;
+		h: number;
+	}
+
+	const boxesOverlap = (a: Box, b: Box): boolean =>
+		a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+	function ringBox(ring: Ring): Box {
+		const xs = ring.map(([x]) => x);
+		const ys = ring.map(([, y]) => y);
+		const x = Math.min(...xs);
+		const y = Math.min(...ys);
+		return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+	}
+
+	/** A chip of this width, centered on a point and nudged onto the paper. */
+	function chipBox(at: Vec2, w: number): Box {
+		const [yw, yh] = yard.size;
+		const x = Math.min(Math.max(at[0] - w / 2, 0), Math.max(0, yw - w));
+		const y = Math.min(Math.max(at[1] - NAME_HALF_H, 0), Math.max(0, yh - NAME_HALF_H * 2));
+		return { x, y, w, h: NAME_HALF_H * 2 };
+	}
+
+	// -----------------------------------------------------------------------
+	// The words on the gear, and the elbow room they need
+	// -----------------------------------------------------------------------
+
+	/** One line of gear lettering, meters — what a word drops by when it must. */
+	const GEAR_LINE_H = 0.62;
+
+	/** Half a line of gear lettering, meters. */
+	const GEAR_HALF_H = 0.26;
+
+	/** Roughly how wide a word is at the gear's own lettering size, meters. */
+	const gearWordWidth = (word: string): number => word.length * 0.27 + 0.2;
+
+	/**
+	 * Where each piece of gear says its name. The words go down in the order
+	 * you would look for them — the tap, the timer on the wall, then the boxes
+	 * in the ground — and a word that would land on one already down drops a
+	 * line until it is clear. Two valve boxes a metre apart is the ordinary
+	 * case, and "Valves 1, 2, 4, 5" is the longest thing on the plan.
+	 */
+	const gearWords: { y: Record<string, number>; boxes: Box[] } = $derived.by(() => {
+		const y: Record<string, number> = {};
+		const boxes: Box[] = [];
+		if (preview) return { y, boxes };
+
+		/** The glyphs themselves. Nothing may be written over one of these. */
+		const taken: Box[] = [{ x: yard.poc[0] - 0.5, y: yard.poc[1] - 0.5, w: 1, h: 1 }];
+		const gear = planner.headworks.parts.length > 0;
+		if (gear && timerAt)
+			taken.push({
+				x: timerAt[0] - TIMER_BOX_M / 2,
+				y: timerAt[1] - TIMER_BOX_M / 2,
+				w: TIMER_BOX_M,
+				h: TIMER_BOX_M
+			});
+		if (gear)
+			for (const box of valveBoxes)
+				taken.push({
+					x: box.at[0] - VALVE_BOX_M / 2,
+					y: box.at[1] - (VALVE_BOX_M * 0.7) / 2,
+					w: VALVE_BOX_M,
+					h: VALVE_BOX_M * 0.7
+				});
+
+		const wanted: Array<{ key: string; at: Vec2; baseY: number; w: number }> = [
+			{ key: 'tap', at: yard.poc, baseY: yard.poc[1] + 1.15, w: 'Tap'.length * 0.42 + 0.2 }
+		];
+		if (gear && timerAt)
+			wanted.push({
+				key: 'timer',
+				at: timerAt,
+				baseY: timerAt[1] + TIMER_BOX_M / 2 + 0.42,
+				w: gearWordWidth('Timer')
+			});
+		if (gear)
+			for (const box of valveBoxes)
+				wanted.push({
+					key: box.id,
+					at: box.at,
+					baseY: box.at[1] + (VALVE_BOX_M * 0.7) / 2 + 0.42,
+					w: gearWordWidth(box.word)
+				});
+
+		for (const item of wanted) {
+			let at = item.baseY;
+			// Six lines is as far as a word may chase clear ground; past that it
+			// is farther from its glyph than it is worth, and it stays put.
+			const LAST = 6;
+			for (let step = 0; step <= LAST; step++) {
+				const box = {
+					x: item.at[0] - item.w / 2,
+					y: at - GEAR_HALF_H,
+					w: item.w,
+					h: GEAR_HALF_H * 2
+				};
+				if (!taken.some((other) => boxesOverlap(box, other)) || step === LAST) {
+					y[item.key] = at;
+					taken.push(box);
+					boxes.push(box);
+					break;
+				}
+				at += GEAR_LINE_H;
+			}
+		}
+		return { y, boxes };
+	});
+
+	/** Where one gear word sits, relative to the glyph it belongs to. */
+	const gearWordDy = (key: string, at: Vec2, fallback: number): number =>
+		(gearWords.y[key] ?? at[1] + fallback) - at[1];
+
+	/**
+	 * Ground the plot names must not stand on. The gear at the tap goes down
+	 * first and never moves: a name that covered the tap, a valve box, or the
+	 * word under one would hide the very glyph someone is looking for. The run
+	 * tags and the no-digging chips are words already on the plan, so they hold
+	 * their ground too.
+	 */
+	const reserved: Box[] = $derived.by(() => {
+		if (preview) return [];
+		const out: Box[] = [
+			{ x: yard.poc[0] - 0.5, y: yard.poc[1] - 0.5, w: 1, h: 1 },
+			...gearWords.boxes
+		];
+		if (planner.headworks.parts.length > 0) {
+			if (timerAt)
+				out.push({
+					x: timerAt[0] - TIMER_BOX_M / 2,
+					y: timerAt[1] - TIMER_BOX_M / 2,
+					w: TIMER_BOX_M,
+					h: TIMER_BOX_M
+				});
+			for (const box of valveBoxes)
+				out.push({
+					x: box.at[0] - VALVE_BOX_M / 2,
+					y: box.at[1] - (VALVE_BOX_M * 0.7) / 2,
+					w: VALVE_BOX_M,
+					h: VALVE_BOX_M * 0.7
+				});
+		}
+		if (planner.layers.pipes) {
+			for (const { drawing, kitAt, name } of drip) {
+				const [tx, ty] = tagPoint(tagAt(drawing, kitAt), name);
+				const w = tagWidth(name);
+				out.push({ x: tx - w / 2, y: ty - TAG_HALF_H, w, h: TAG_HALF_H * 2 });
+			}
+		}
+		for (const area of keepOuts) {
+			const [cx, cy] = chipPoint(area.at);
+			out.push({
+				x: cx - NO_DIG_W / 2,
+				y: cy - NO_DIG_HALF_H,
+				w: NO_DIG_W,
+				h: NO_DIG_HALF_H * 2
+			});
+		}
+		return out;
+	});
+
+	/**
+	 * Which plots get to wear their name, at the size the board is drawn right
+	 * now. Only plots big enough on screen are even asked; the gear at the tap
+	 * is placed first, then the plot you picked, then the rest biggest-first —
+	 * and a chip that would land on something already down simply stays off.
+	 * Nothing is drawn at all while a card is up: the card is what you asked
+	 * for, and the yard behind it should be quiet.
+	 */
+	const plotNames: Array<{ id: string; name: string; x: number; y: number; w: number }> =
+		$derived.by(() => {
+			if (preview || pxPerM <= 0 || planner.cardOpen) return [];
+			const candidates = yard.plots
+				.map((plot) => ({ plot, box: ringBox(plot.ring) }))
+				.filter(({ box }) => Math.min(box.w, box.h) * pxPerM > MIN_PLOT_PX)
+				.sort((a, b) => {
+					const picked = (c: typeof a) => (c.plot.id === planner.selectedPlotId ? 1 : 0);
+					return picked(b) - picked(a) || b.box.w * b.box.h - a.box.w * a.box.h;
+				});
+			const taken = [...reserved];
+			const out: Array<{ id: string; name: string; x: number; y: number; w: number }> = [];
+			for (const { plot } of candidates) {
+				const w = nameWidth(plot.name);
+				const box = chipBox(ringCentroid(plot.ring), w);
+				if (taken.some((other) => boxesOverlap(box, other))) continue;
+				taken.push(box);
+				out.push({
+					id: plot.id,
+					name: plot.name,
+					x: f(box.x + w / 2),
+					y: f(box.y + NAME_HALF_H),
+					w: f(w)
+				});
+			}
+			return out;
+		});
 </script>
 
 <svelte:window onkeydown={onWindowKeydown} />
@@ -671,6 +976,7 @@
 
 	<div class="inner">
 		<svg
+			bind:clientWidth={boardW}
 			viewBox="0 0 {yard.size[0]} {yard.size[1]}"
 			role="group"
 			aria-label="Plan of the yard"
@@ -917,6 +1223,26 @@
 			</g>
 
 			<!--
+				The bands the drip solver counted out from each source: darkest at the
+				kit, fading with every cell of tubing walked. The close-up only — it
+				is the shape of the collapse, not something you would dig.
+			-->
+			{#if bands.length > 0}
+				<g class="bands" pointer-events="none">
+					{#each bands as band (band.key)}
+						<rect
+							x={band.x}
+							y={band.y}
+							width={band.size}
+							height={band.size}
+							fill={band.fill}
+							fill-opacity={band.opacity}
+						/>
+					{/each}
+				</g>
+			{/if}
+
+			<!--
 				The supply side: the buried mainline out to the valve boxes, and the
 				19 mm poly laterals from each valve out to its sprinklers. Drawn under
 				the heads on purpose — pipe goes in the ground first, and a head glyph
@@ -954,36 +1280,50 @@
 					{/each}
 				</g>
 				<!-- an elbow the mainline really needs: a ring, the way drip draws one -->
-				<g pointer-events="none">
-					{#each mainline as leg (leg.key)}
-						{#each leg.drawing.fittings as at, i (i)}
-							<circle
-								cx={at[0]}
-								cy={at[1]}
-								r="0.11"
-								fill="var(--clay-surface-raised)"
-								stroke="var(--clay-ink)"
-								stroke-width="0.035"
-							/>
+				{#if detail}
+					<g pointer-events="none">
+						{#each mainline as leg (leg.key)}
+							{#each leg.drawing.fittings as at, i (i)}
+								<circle
+									cx={at[0]}
+									cy={at[1]}
+									r="0.11"
+									fill="var(--clay-surface-raised)"
+									stroke="var(--clay-ink)"
+									stroke-width="0.035"
+								/>
+							{/each}
 						{/each}
-					{/each}
-					{#each laterals as lateral (lateral.stationId)}
-						{#each lateral.drawing.fittings as at, i (i)}
-							<circle
-								cx={at[0]}
-								cy={at[1]}
-								r="0.11"
-								fill="var(--clay-surface-raised)"
-								stroke="var(--clay-ink)"
-								stroke-width="0.035"
-							/>
+						{#each laterals as lateral (lateral.stationId)}
+							{#each lateral.drawing.fittings as at, i (i)}
+								<circle
+									cx={at[0]}
+									cy={at[1]}
+									r="0.11"
+									fill="var(--clay-surface-raised)"
+									stroke="var(--clay-ink)"
+									stroke-width="0.035"
+								/>
+							{/each}
 						{/each}
-					{/each}
-				</g>
+					</g>
+				{/if}
+				<!--
+					The wire, in the close-up only: low-voltage cable from the timer on
+					the wall down the same trench the mainline is in, out to every
+					valve box. Dashed and stepped back, because it is not pipe.
+				-->
+				{#if wire.length > 0}
+					<g class="wire" pointer-events={planner.tool === 'select' ? 'stroke' : 'none'}>
+						{#each wire as leg (leg.key)}
+							<path d={leg.d}><title>{wireLabel}</title></path>
+						{/each}
+					</g>
+				{/if}
 			{/if}
 
 			<!-- pipe: material first, zone identity on the emitters and the run tags -->
-			{#if !preview && planner.layers.drip}
+			{#if !preview && planner.layers.pipes}
 				<!--
 					The pipe answers the pointer for its own labels — but not while a
 					tool is in hand. A lateral runs down the middle of a narrow bed, and
@@ -1012,47 +1352,58 @@
 							/>
 						{/each}
 						<!-- the ¼″ stub a point emitter jumps off the lateral on -->
-						{#each system?.segments.filter((seg) => seg.class === 'feeder-6mm') ?? [] as seg (seg.id)}
-							<PipeRun
-								cls="feeder-6mm"
-								from={seg.from}
-								to={seg.to}
-								label={pipeRunLabel('feeder-6mm', seg.lengthM)}
-							/>
-						{/each}
+						{#if detail}
+							{#each system?.segments.filter((seg) => seg.class === 'feeder-6mm') ?? [] as seg (seg.id)}
+								<PipeRun
+									cls="feeder-6mm"
+									from={seg.from}
+									to={seg.to}
+									label={pipeRunLabel('feeder-6mm', seg.lengthM)}
+								/>
+							{/each}
+						{/if}
 					{/each}
 				</g>
 				<g pointer-events="none">
 					{#each drip as { net, drawing, system, kitAt, name } (net.zoneId)}
 						{@const color = planner.zoneColor(net.zoneId).hex}
 						{@const g = net.grid}
-						<!-- a fitting the pipe really needs: a ring, so it never reads as an emitter -->
-						{#each drawing.fittings as at, i (i)}
-							<circle
-								cx={at[0]}
-								cy={at[1]}
-								r="0.11"
-								fill="var(--clay-surface-raised)"
-								stroke="var(--clay-ink)"
-								stroke-width="0.035"
-							/>
-						{/each}
-						<!-- emitters: where the water actually leaves the pipe, in the zone color -->
-						{#if system}
-							{#each system.devices as device (device.id)}
-								<circle cx={device.at[0]} cy={device.at[1]} r="0.11" fill={color} />
-							{/each}
-						{:else}
-							{#each net.cells as cell (`${cell.col}:${cell.row}`)}
-								{#if cell.emitter}
+						<!--
+							The hardware, in the close-up only. On the calm plan the run
+							itself says where the water goes: a dot every half metre down
+							every line of tubing is the noise this view exists to drop.
+						-->
+						{#if detail}
+							<g class="hardware">
+								<!-- a fitting the pipe really needs: a ring, so it never reads as an emitter -->
+								{#each drawing.fittings as at, i (i)}
 									<circle
-										cx={g.origin[0] + (cell.col + 0.5) * g.cellM}
-										cy={g.origin[1] + (cell.row + 0.5) * g.cellM}
+										cx={at[0]}
+										cy={at[1]}
 										r="0.11"
-										fill={color}
+										fill="var(--clay-surface-raised)"
+										stroke="var(--clay-ink)"
+										stroke-width="0.035"
 									/>
+								{/each}
+								<!-- emitters: where the water actually leaves the pipe, in the zone color -->
+								{#if system}
+									{#each system.devices as device (device.id)}
+										<circle cx={device.at[0]} cy={device.at[1]} r="0.11" fill={color} />
+									{/each}
+								{:else}
+									{#each net.cells as cell (`${cell.col}:${cell.row}`)}
+										{#if cell.emitter}
+											<circle
+												cx={g.origin[0] + (cell.col + 0.5) * g.cellM}
+												cy={g.origin[1] + (cell.row + 0.5) * g.cellM}
+												r="0.11"
+												fill={color}
+											/>
+										{/if}
+									{/each}
 								{/if}
-							{/each}
+							</g>
 						{/if}
 						<!-- the run tag: which zone this pipe belongs to, said on the pipe -->
 						{@const tag = tagAt(drawing, kitAt)}
@@ -1124,6 +1475,33 @@
 			{/if}
 
 			<!--
+				Plot names, for the plots with room to wear one. Which ones those are
+				is decided in `plotNames`, at the size the board is actually drawn —
+				and nothing lands on the gear at the tap or on words already down.
+			-->
+			{#if plotNames.length > 0}
+				<g class="plot-name" pointer-events="none">
+					{#each plotNames as chip (chip.id)}
+						<g transform="translate({chip.x} {chip.y})">
+							<rect
+								x={f(-chip.w / 2)}
+								y={-NAME_HALF_H}
+								width={chip.w}
+								height={NAME_HALF_H * 2}
+								rx={NAME_HALF_H}
+								fill="var(--clay-surface-raised)"
+								fill-opacity="0.88"
+								stroke="var(--clay-ink)"
+								stroke-opacity="0.3"
+								stroke-width="0.04"
+							/>
+							<text x="0" y="0" text-anchor="middle">{chip.name}</text>
+						</g>
+					{/each}
+				</g>
+			{/if}
+
+			<!--
 				Where a tap may go, while it is in hand: every wall, marked. A bib is
 				bolted through a wall, so these are the spots that need nothing else
 				— everything else on the plan is still allowed and says what it costs.
@@ -1152,7 +1530,9 @@
 					d="M 0 -0.22 C 0.17 -0.03 0.19 0.09 0 0.2 C -0.19 0.09 -0.17 -0.03 0 -0.22 Z"
 					fill="var(--clay-primary)"
 				/>
-				<text class="tap-label" y="1.15" text-anchor="middle">Tap</text>
+				<text class="tap-label" y={f(gearWordDy('tap', yard.poc, 1.15))} text-anchor="middle"
+					>Tap</text
+				>
 			{/snippet}
 			{#if preview}
 				<g pointer-events="none" transform="translate({yard.poc[0]} {yard.poc[1]})">
@@ -1183,7 +1563,19 @@
 				Following a glyph here opens that dock and rings what it stands for.
 			-->
 			{#if !preview && planner.headworks.parts.length > 0}
-				{#snippet gearBox(w: number, h: number, glyph: string, word: string)}
+				{#snippet gearBox(w: number, h: number, glyph: string, word: string, wordY: number)}
+					<!--
+						The whole glyph answers the pointer, word and all: a word can be
+						pushed a line or two clear of another one, and a target with a
+						hole in the middle of it is a target that gets missed.
+					-->
+					<rect
+						x={f(-w / 2)}
+						y={f(-h / 2)}
+						width={f(w)}
+						height={f(Math.max(h, wordY + 0.3 + h / 2))}
+						fill="transparent"
+					/>
 					<rect
 						class="gear-box"
 						x={f(-w / 2)}
@@ -1196,7 +1588,7 @@
 						stroke-width="0.055"
 					/>
 					<text class="gear-mark" text-anchor="middle" font-size={f(h * 0.55)}>{glyph}</text>
-					<text class="gear-word" y={f(h / 2 + 0.42)} text-anchor="middle">{word}</text>
+					<text class="gear-word" y={f(wordY)} text-anchor="middle">{word}</text>
 				{/snippet}
 
 				{#if timerAt}
@@ -1211,7 +1603,13 @@
 						onkeydown={(event) => onGearKeydown(event, ['timer'], note)}
 					>
 						{#if !planner.cardOpen}<title>The gear at the tap — open the headworks</title>{/if}
-						{@render gearBox(TIMER_BOX_M, TIMER_BOX_M, HEADWORKS_GLYPHS.timer, 'Timer')}
+						{@render gearBox(
+							TIMER_BOX_M,
+							TIMER_BOX_M,
+							HEADWORKS_GLYPHS.timer,
+							'Timer',
+							gearWordDy('timer', timerAt, TIMER_BOX_M / 2 + 0.42)
+						)}
 					</g>
 				{/if}
 
@@ -1227,7 +1625,13 @@
 						onkeydown={(event) => onGearKeydown(event, box.parts, note)}
 					>
 						{#if !planner.cardOpen}<title>The gear at the tap — open the headworks</title>{/if}
-						{@render gearBox(VALVE_BOX_M, VALVE_BOX_M * 0.7, HEADWORKS_GLYPHS.valve, box.word)}
+						{@render gearBox(
+							VALVE_BOX_M,
+							VALVE_BOX_M * 0.7,
+							HEADWORKS_GLYPHS.valve,
+							box.word,
+							gearWordDy(box.id, box.at, (VALVE_BOX_M * 0.7) / 2 + 0.42)
+						)}
 					</g>
 				{/each}
 			{/if}
@@ -1355,6 +1759,9 @@
 		font-size: 0.72px;
 		font-weight: 700;
 		fill: var(--clay-ink);
+		stroke: var(--clay-surface-raised);
+		stroke-width: 0.14px;
+		paint-order: stroke fill;
 	}
 
 	.busy {
@@ -1504,6 +1911,25 @@
 		dominant-baseline: central;
 	}
 
+	/* The wire in the close-up: cable, not pipe — thin, dashed, stepped back. */
+	.wire path {
+		fill: none;
+		stroke: var(--clay-ink);
+		stroke-opacity: 0.55;
+		stroke-width: 0.045px;
+		stroke-dasharray: 0.24px 0.18px;
+		stroke-linecap: round;
+	}
+
+	/* A plot wearing its name: the same chip a run tag is, in ink on clay. */
+	.plot-name text {
+		font-family: var(--clay-font-body);
+		font-size: 0.5px;
+		font-weight: 700;
+		fill: var(--clay-ink);
+		dominant-baseline: central;
+	}
+
 	/* Where a tap may go: the walls, marked while the tool is in hand. */
 	.walls line {
 		stroke: var(--clay-primary);
@@ -1529,11 +1955,18 @@
 		fill: var(--clay-ink);
 		dominant-baseline: central;
 	}
+	/*
+	 * A gear word can end up standing over the trench it names, so it wears a
+	 * halo of the clay behind it: the letters stay readable without a chip.
+	 */
 	.gear-word {
 		font-family: var(--clay-font-body);
 		font-size: 0.44px;
 		font-weight: 700;
 		fill: var(--clay-ink);
+		stroke: var(--clay-surface-raised);
+		stroke-width: 0.11px;
+		paint-order: stroke fill;
 	}
 
 	.tap {

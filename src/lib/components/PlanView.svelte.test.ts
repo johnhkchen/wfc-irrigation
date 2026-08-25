@@ -1,6 +1,7 @@
 import { page, userEvent } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
 import { render } from 'vitest-browser-svelte';
+import { tick } from 'svelte';
 import { Planner } from '../planner.svelte.ts';
 import PlanView from './PlanView.svelte';
 
@@ -12,7 +13,7 @@ import PlanView from './PlanView.svelte';
 function bareBoard(): Planner {
 	const planner = new Planner();
 	planner.layers.heads = false;
-	planner.layers.drip = false;
+	planner.layers.pipes = false;
 	return planner;
 }
 
@@ -243,5 +244,99 @@ describe('the gear left standing on the plan', () => {
 		await userEvent.keyboard('{Enter}');
 		expect(planner.headworksOpen).toBe(true);
 		expect(planner.headworksRinged).toEqual(['timer']);
+	});
+});
+
+describe('two view levels', () => {
+	it('keeps the hardware off the calm plan, and Detail brings it back', async () => {
+		const planner = new Planner();
+		await laid();
+		render(PlanView, { planner });
+
+		// Plan: the runs alone say where the water goes.
+		expect(document.querySelector('.hardware')).toBeNull();
+		expect(document.querySelector('.wire')).toBeNull();
+		expect(document.querySelector('.bands')).toBeNull();
+
+		planner.toggleDetail();
+		await tick();
+
+		expect(planner.detail).toBe(true);
+		expect(document.querySelector('.hardware')).not.toBeNull();
+		expect(document.querySelector('.wire')).not.toBeNull();
+		expect(document.querySelector('.bands')).not.toBeNull();
+	});
+
+	it('says which lines are on the plan, and leaves the 6 mm stubs to Detail', async () => {
+		const planner = new Planner();
+		await laid();
+
+		expect(planner.pipeClassesOnPlan).toContain('mainline');
+		expect(planner.pipeClassesOnPlan).toContain('lateral-13mm');
+		expect(planner.pipeClassesOnPlan).not.toContain('feeder-6mm');
+		expect(planner.pipeClassesOnPlan).not.toContain('drip-tape');
+
+		// The 6 mm stubs only exist where a zone has point emitters — the list is
+		// off the solved parts, so it says so either way.
+		const stubs = planner.dripSystems.some((system) =>
+			system.segments.some((segment) => segment.class === 'feeder-6mm')
+		);
+		planner.toggleDetail();
+		expect(planner.pipeClassesOnPlan.includes('feeder-6mm')).toBe(stubs);
+
+		planner.toggleLayer('pipes');
+		expect(planner.pipeClassesOnPlan).toEqual([]);
+	});
+});
+
+describe('the names on the plots', () => {
+	it('names the plots with room for it, and leaves the small ones bare', async () => {
+		const planner = new Planner();
+		await laid();
+		render(PlanView, { planner });
+
+		const named = () =>
+			[...document.querySelectorAll('.plot-name text')].map((node) => node.textContent);
+		await expect.poll(named).toContain('House');
+		// A tree well is under a metre across: no room for a chip at any size the
+		// board is drawn on this page.
+		expect(named()).not.toContain('Maple (front)');
+	});
+
+	it('never stands a name on the tap or on a valve box', async () => {
+		const planner = new Planner();
+		await laid();
+		render(PlanView, { planner });
+
+		const boxOf = (node: Element): DOMRect => node.getBoundingClientRect();
+		const chips = [...document.querySelectorAll('.plot-name g')].map(boxOf);
+		const gear = [
+			...document.querySelectorAll('.tap, .gear'),
+			...document.querySelectorAll('.tap-label, .gear-word')
+		].map(boxOf);
+		expect(chips.length).toBeGreaterThan(0);
+		expect(gear.length).toBeGreaterThan(0);
+		for (const chip of chips) {
+			for (const glyph of gear) {
+				const clear =
+					chip.right <= glyph.left ||
+					glyph.right <= chip.left ||
+					chip.bottom <= glyph.top ||
+					glyph.bottom <= chip.top;
+				expect(clear, `${chip.x},${chip.y} vs ${glyph.x},${glyph.y}`).toBe(true);
+			}
+		}
+	});
+
+	it('takes every name off while a card is up', async () => {
+		const planner = new Planner();
+		await laid();
+		render(PlanView, { planner });
+
+		await expect.poll(() => document.querySelectorAll('.plot-name text').length).toBeGreaterThan(0);
+		planner.moveTap([0.6, 0.4]);
+		await tick();
+		expect(planner.cardOpen).toBe(true);
+		expect(document.querySelectorAll('.plot-name text')).toHaveLength(0);
 	});
 });
