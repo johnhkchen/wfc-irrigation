@@ -3,8 +3,9 @@
  * handful of continuous polylines with the corners already resolved, so the
  * plan can draw poly the way poly behaves.
  *
- * What is drawn is what is LAID, not what the grid stepped out: each
- * junction-to-junction run is pulled taut inside its own corridor (taut.ts)
+ * What is drawn is what is LAID, not what the grid stepped out: a run planned
+ * in the open is drawn as the continuous route it was planned as (open-tree.ts)
+ * and a run the grid laid is pulled taut inside its own corridor (taut.ts)
  * first, so a solver staircase draws as the diagonal it always was and a run
  * following a garden path draws as sweeps that follow the curve.
  *
@@ -21,7 +22,7 @@
  */
 import { classifyTautCorners } from './bends';
 import type { PipeClass } from './components';
-import { corridorOf, networkRuns, pullTaut } from './taut';
+import { networkRuns, runPolyline } from './taut';
 import type { DripNetwork, Vec2, Yard } from './types';
 
 /**
@@ -99,14 +100,16 @@ export function dripDrawing(
 	// One run per junction-to-junction stretch, turns interior to it — which is
 	// exactly the shape the taut pass pulls against, and the same cut
 	// materialize.ts makes, so the dots below land on the elbows the parts list
-	// really buys. Handing over the `yard` re-asks every sampled point of
-	// `isDiggable`, so a keep-out drawn finer than the raster still turns a
-	// shortcut back.
+	// really buys. `runPolyline` is the one place that decides whether a run is
+	// its planned route or its taut corridor pull, so the picture and the
+	// invoice can never read a different pipe. Handing over the `yard` re-asks
+	// every sampled point of `isDiggable`, so a keep-out drawn finer than the
+	// raster still turns a shortcut back.
 	const runs: DripRun[] = [];
 	const fittings: Vec2[] = [];
 	for (const run of networkRuns(net)) {
 		const points = run.cells.map((c) => center(c.col, c.row));
-		const taut = pullTaut(run.corners, corridorOf(net.grid, run.cells, yard));
+		const taut = runPolyline(net, run, yard);
 		const kinds = classifyTautCorners(cls, taut, cellM);
 		for (let i = 1; i < taut.length - 1; i++) if (kinds[i] === 'fitting') fittings.push(taut[i]);
 		runs.push({ points, taut, d: runPath(taut, kinds, radiusM) });
