@@ -60,6 +60,38 @@ describe('packWindow', () => {
 		expect(program.remedies.some((r) => r.includes('10 more minutes'))).toBe(true);
 	});
 
+	it('keeps a zone together and lets another zone borrow the soak', () => {
+		// Two zones. The front has two stations that cover each other's soaks; the
+		// bed is one station that cannot, so its single straight run may slot in.
+		const runs: StationRun[] = [
+			{ stationId: 'f1', zoneId: 'front', minutes: 20, precipMmPerHr: 16, intakeMmPerHr: 8 },
+			{ stationId: 'f2', zoneId: 'front', minutes: 20, precipMmPerHr: 16, intakeMmPerHr: 8 },
+			{ stationId: 'bed', zoneId: 'bed', minutes: 30, precipMmPerHr: 0, intakeMmPerHr: 8 }
+		];
+		const program = packWindow(runs, window(400));
+		expect(shape(program)).toEqual([
+			['f1', 240, 10, 0],
+			['f2', 250, 10, 0],
+			['f1', 260, 10, 1],
+			['f2', 270, 10, 1],
+			['bed', 280, 30, 0]
+		]);
+	});
+
+	it('never lets a borrowed cycle outlast the soak it fills', () => {
+		// The lone lawn station soaks 10 minutes at a time; the bed's 30-minute
+		// straight run does not fit in that, so the lawn finishes first.
+		const runs: StationRun[] = [
+			{ stationId: 'lawn', zoneId: 'lawn', minutes: 20, precipMmPerHr: 16, intakeMmPerHr: 8 },
+			{ stationId: 'bed', zoneId: 'bed', minutes: 30, precipMmPerHr: 0, intakeMmPerHr: 8 }
+		];
+		expect(shape(packWindow(runs, window(400)))).toEqual([
+			['lawn', 240, 10, 0],
+			['lawn', 260, 10, 1],
+			['bed', 270, 30, 0]
+		]);
+	});
+
 	it('finishes earlier when two valves may run at once', () => {
 		const endOf = (p: ReturnType<typeof packWindow>) =>
 			Math.max(...p.entries.map((e) => e.startMin + e.minutes));
@@ -111,6 +143,32 @@ describe('programForPlan', () => {
 		sampleYard.soil,
 		DEFAULT_WINDOW
 	);
+
+	/** Index of each of a zone's entries in the packed timeline. */
+	const rowsOf = (zoneId: string): number[] => {
+		const ids = new Set(stations.filter((s) => s.zoneId === zoneId).map((s) => s.id));
+		return program.entries.flatMap((e, i) => (ids.has(e.stationId) ? [i] : []));
+	};
+
+	it('runs each zone as one event, start to finish', () => {
+		for (const zoneId of new Set(stations.map((s) => s.zoneId))) {
+			const rows = rowsOf(zoneId);
+			expect(rows.length, zoneId).toBeGreaterThan(0);
+			// One unbroken run of the timeline: no other zone in the middle of it.
+			expect(rows[rows.length - 1] - rows[0] + 1, zoneId).toBe(rows.length);
+		}
+	});
+
+	it("finishes the front lawn's three stations before the back lawn starts", () => {
+		const front = rowsOf('z-front');
+		expect(new Set(front.map((i) => program.entries[i].stationId)).size).toBe(3);
+		expect(Math.max(...front)).toBeLessThan(Math.min(...rowsOf('z-back')));
+	});
+
+	it('still fits the morning window', () => {
+		expect(program.fits).toBe(true);
+		expect(program.remedies).toEqual([]);
+	});
 
 	it('gives every station a turn', () => {
 		for (const s of stations) {

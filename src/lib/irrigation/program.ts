@@ -8,7 +8,13 @@
  * minutes straight through: past the soil's basic intake rate the extra water
  * runs off down the driveway. The fix the trade uses is cycle-and-soak — water
  * a while, wait a while, repeat — and the waiting is free time a controller
- * fills with OTHER stations' cycles (§"Scheduling & audit").
+ * fills with the zone's OTHER stations' cycles (§"Scheduling & audit").
+ *
+ * A zone is watered as one event. A lawn split across three valves should look
+ * like one lawn being watered for twenty minutes, not like three patches
+ * flickering on and off all morning, so a zone's stations are scheduled
+ * back-to-back and only a zone that has run out of its own stations to cycle
+ * lends its soak to somebody else.
  *
  * This module packs one morning. Spreading a zone's runs across the weekdays is
  * somebody else's job: `WateringWindow.days` is carried through as display
@@ -62,6 +68,12 @@ export const SOIL_INTAKE_MM_PER_HR: Record<SoilTexture, number> = {
 /** One station's ask: how long it wants to run, how hard it rains, what the ground can take. */
 export interface StationRun {
 	stationId: string;
+	/**
+	 * The zone this station belongs to. A zone's stations are scheduled as one
+	 * event — see {@link packWindow}. Left off, every run is treated as being on
+	 * the same zone, which is the old zone-blind round robin.
+	 */
+	zoneId?: string;
 	/** Total valve-open minutes this station wants, before any cycling. */
 	minutes: number;
 	/** What its heads put down while running, mm/hr. Drip is 0 — nothing to run off. */
@@ -82,6 +94,8 @@ export interface Program {
 /** A station's cycles, worked out but not yet placed on the clock. */
 interface Plan {
 	stationId: string;
+	/** Which zone's event this station belongs to. */
+	zoneId: string;
 	/** Position in the caller's `runs`, which is how every tie is broken. */
 	index: number;
 	/** Minutes of each cycle, in order. */
@@ -106,7 +120,7 @@ interface Plan {
 function planCycles(run: StationRun, index: number): Plan {
 	const minutes = Math.max(0, Math.round(run.minutes));
 	const { precipMmPerHr: precip, intakeMmPerHr: intake } = run;
-	const base = { stationId: run.stationId, index };
+	const base = { stationId: run.stationId, zoneId: run.zoneId ?? '', index };
 
 	if (minutes === 0) return { ...base, cycleMinutes: [], soakMinutes: [] };
 	if (!(precip > 0) || !(intake > 0) || precip <= intake) {
@@ -126,11 +140,21 @@ function planCycles(run: StationRun, index: number): Plan {
  * Lay the cycles out on the clock, deterministically — no rng anywhere.
  *
  * Time starts at `window.startMin`. At most `concurrency` stations run at once
- * and a station never overlaps itself. Whenever a slot frees, the ready station
- * with the fewest completed cycles takes it, ties going to whichever came first
- * in `runs`. When cycles are still owed but nobody is ready, the clock jumps to
- * the earliest station that will be — idle soak, and the only way soaking ever
- * costs the window anything.
+ * and a station never overlaps itself.
+ *
+ * A ZONE RUNS AS ONE EVENT. Zones are taken in the order they first appear in
+ * `runs`, and only the zone in hand may start a cycle, so the lawn finishes
+ * before the beds begin instead of the yard flickering on and off zone by zone
+ * all morning. Within that zone the old rule stands: whenever a slot frees, the
+ * ready station with the fewest completed cycles takes it, ties going to
+ * whichever came first in `runs` — which is how one station's soak gets filled
+ * by its own zone's other stations.
+ *
+ * The one way another zone gets in early: when the zone in hand is down to a
+ * single station still owing cycles, that station's soak is time it cannot fill
+ * itself, so any other zone's ready station may take the slot rather than let
+ * the morning idle. That is exactly the shape of a yard of one-station zones,
+ * where the packing is the plain round robin it always was.
  *
  * `entries` come back sorted by start time, ties by input order. `fits` is true
  * when the last entry ends by `window.endMin`; when it does not, the whole
@@ -154,18 +178,45 @@ export function packWindow(runs: StationRun[], window: WateringWindow, concurren
 		index: number;
 	}> = [];
 
-	const pending = (i: number) => done[i] < plans[i].cycleMinutes.length && !busy.has(i);
-	const anyLeft = () => plans.some((p, i) => done[i] < p.cycleMinutes.length);
+	const owes = (i: number) => done[i] < plans[i].cycleMinutes.length;
+	const pending = (i: number) => owes(i) && !busy.has(i);
+	const anyLeft = () => plans.some((_, i) => owes(i));
+
+	// Zones in the order they first appear in `runs`; unlabelled runs share one.
+	const zoneOrder: string[] = [];
+	for (const p of plans) if (!zoneOrder.includes(p.zoneId)) zoneOrder.push(p.zoneId);
+	/** The zone being watered right now: the first one that still owes cycles. */
+	const zoneInHand = () =>
+		zoneOrder.find((z) => plans.some((p, i) => p.zoneId === z && owes(i))) ?? '';
 
 	let now = window.startMin;
 	while (anyLeft()) {
 		for (const [i, endsAt] of [...busy]) if (endsAt <= now) busy.delete(i);
 
 		while (busy.size < slots) {
-			let pick = -1;
-			for (let i = 0; i < plans.length; i++) {
-				if (!pending(i) || readyAt[i] > now) continue;
-				if (pick < 0 || done[i] < done[pick]) pick = i;
+			const zone = zoneInHand();
+			const stillOwed = plans.filter((p, i) => p.zoneId === zone && owes(i)).length;
+			const ready = (i: number) => pending(i) && readyAt[i] <= now;
+			// Fewest completed cycles first, ties to the earlier run.
+			const bestOf = (allow: (i: number) => boolean): number => {
+				let best = -1;
+				for (let i = 0; i < plans.length; i++) {
+					if (!ready(i) || !allow(i)) continue;
+					if (best < 0 || done[i] < done[best]) best = i;
+				}
+				return best;
+			};
+			let pick = bestOf((i) => plans[i].zoneId === zone);
+			// A lone station cannot fill its own soak — let another zone borrow it,
+			// but only for a cycle that is back off the clock before the zone in
+			// hand wants its slot again. A borrowed cycle that outlasts the soak
+			// would push the zone's own tail out of its event.
+			if (pick < 0 && stillOwed <= 1) {
+				let gapEnd = Infinity;
+				for (let i = 0; i < plans.length; i++) {
+					if (plans[i].zoneId === zone && owes(i)) gapEnd = Math.min(gapEnd, readyAt[i]);
+				}
+				pick = bestOf((i) => now + plans[i].cycleMinutes[done[i]] <= gapEnd);
 			}
 			if (pick < 0) break;
 
@@ -227,6 +278,9 @@ export function packWindow(runs: StationRun[], window: WateringWindow, concurren
  * Precipitation comes from the head model the layout actually used; drip
  * stations report 0, because a dripline meters water into the soil rather than
  * raining it onto the surface and has nothing to run off.
+ *
+ * Each run carries its zone, so the packer keeps a zone's stations together —
+ * zones are watered in the order `stations` lists them.
  */
 export function programForPlan(
 	stations: Station[],
@@ -259,7 +313,13 @@ export function programForPlan(
 		const layout = layoutByZone.get(station.zoneId);
 		const precip =
 			layout && !dripZones.has(station.zoneId) ? headModel(layout.modelId).precipMmPerHr : 0;
-		return { stationId: station.id, minutes, precipMmPerHr: precip, intakeMmPerHr: intake };
+		return {
+			stationId: station.id,
+			zoneId: station.zoneId,
+			minutes,
+			precipMmPerHr: precip,
+			intakeMmPerHr: intake
+		};
 	});
 
 	return packWindow(runs, window, concurrency);
