@@ -27,9 +27,7 @@ import {
 	madronaYard,
 	madronaZones,
 	MAINLINE_PIPE_CLASS,
-	makeProfiler,
 	materializeLaterals,
-	NOOP_PROFILER,
 	PIPE_CLASS_ORDER,
 	report,
 	sampleYard,
@@ -90,8 +88,10 @@ import {
 	renderPlantingLayer
 } from './planting.ts';
 import type { Patch, PatchMap } from './planting.ts';
-import { hydratePlan, reached } from './hydrate.ts';
+import { reached } from './hydrate.ts';
 import type { HydrationStage } from './hydrate.ts';
+import { faultyPort, solvePlan } from './solve.ts';
+import type { PortFactory, SolvedIn } from './solve.ts';
 import type { PlanCommit } from './irrigation/plan.ts';
 
 /**
@@ -235,8 +235,8 @@ type Opener = Element & { focus?: () => void };
  *
  * A dev flag, and deliberately a URL one: nothing to build, nothing to ship,
  * and a profiled page is a link you can send someone. Absent the flag the
- * planner hands `NOOP_PROFILER` to every recompute, which measures nothing and
- * allocates nothing, and no strip is rendered at all.
+ * planner asks for no timing at all, which measures nothing and allocates
+ * nothing, and no strip is rendered at all.
  */
 export function profileRequested(): boolean {
 	if (typeof location === 'undefined') return false;
@@ -260,6 +260,30 @@ export function profileRequested(): boolean {
 export function oneShotRequested(): boolean {
 	if (typeof location === 'undefined') return false;
 	return /[?&]plan=one-shot(?:&|$)/.test(location.search);
+}
+
+/**
+ * Where this page was told to solve — `?solve=` in the URL.
+ *
+ * Left off (which is every ordinary visit) the page solves in a worker where
+ * there is one and on its own thread where there is not; that decision belongs
+ * to `solve.ts` and nothing here second-guesses it. The two flags are for
+ * standing the other cases up in a browser, which is the only place they can
+ * honestly be checked:
+ *
+ * - `?solve=inline` — never use a worker. The T-018-01 staged path, on the
+ *   main thread, which is what the fallback lands on.
+ * - `?solve=broken` — use a worker that refuses the job. The page should end
+ *   up with the same plan anyway, laid inline, and say so on the strip.
+ *
+ * URL flags for the same reasons `?profile` is one: nothing to build, nothing
+ * to ship, and a link you can send someone.
+ */
+export function solverRequested(): PortFactory | null | undefined {
+	if (typeof location === 'undefined') return undefined;
+	if (/[?&]solve=inline(?:&|$)/.test(location.search)) return null;
+	if (/[?&]solve=broken(?:&|$)/.test(location.search)) return faultyPort;
+	return undefined;
 }
 
 export class Planner {
@@ -628,6 +652,21 @@ export class Planner {
 	 */
 	profileOpen = $state(false);
 
+	/**
+	 * Which side laid the last plan — a worker, or this thread — or null before
+	 * the first one lands. The `?profile` strip says it out loud; nothing else
+	 * reads it, and nothing about the plan depends on it.
+	 */
+	solvedIn = $state.raw<SolvedIn | null>(null);
+
+	/**
+	 * Why the worker was not used, when it was meant to be — a worker that
+	 * would not start, or died mid-solve. Null on an ordinary run, worker or
+	 * not. The strip prints it under the label so a fallback is visible rather
+	 * than merely survived.
+	 */
+	fellBack = $state.raw<string | null>(null);
+
 	/** Open the strip, or put it away again — what its own header does. */
 	toggleProfile(): void {
 		this.profileOpen = !this.profileOpen;
@@ -715,12 +754,25 @@ export class Planner {
 	readonly staged: boolean;
 
 	/**
-	 * `profiling` and `staged` are only ever passed by a test; the app reads the
-	 * URL. See {@link profileRequested} and {@link oneShotRequested}.
+	 * Where this page solves: a factory for the far side, `null` to solve on
+	 * this thread, or `undefined` to let `solve.ts` decide (a worker on a page,
+	 * inline anywhere without one). Fixed for the life of the page.
 	 */
-	constructor({ profiling, staged }: { profiling?: boolean; staged?: boolean } = {}) {
+	readonly #port: PortFactory | null | undefined;
+
+	/**
+	 * `profiling`, `staged` and `port` are only ever passed by a test; the app
+	 * reads the URL. See {@link profileRequested}, {@link oneShotRequested} and
+	 * {@link solverRequested}.
+	 */
+	constructor({
+		profiling,
+		staged,
+		port
+	}: { profiling?: boolean; staged?: boolean; port?: PortFactory | null } = {}) {
 		this.profiling = profiling ?? profileRequested();
 		this.staged = staged ?? !oneShotRequested();
+		this.#port = port === undefined ? solverRequested() : port;
 		for (const zone of this.zones) this.colorIndex[zone.id] = this.#nextColor++;
 		this.requestRebuild();
 	}
@@ -1248,15 +1300,19 @@ export class Planner {
 	/** Run one staged solve, and stand down if a newer one has been asked for. */
 	async #hydrate(): Promise<void> {
 		const mine = this.#hydration;
-		// Timing is a measurement, not an ingredient: the clock arrives from
-		// here, outside the engine, and the plan is the same plan either way.
-		const profiler = this.profiling ? makeProfiler(() => performance.now()) : null;
 		this.stage = 'ground';
 		try {
-			const plan = await hydratePlan(
+			// Where the solving happens is `solve.ts`'s call — a worker on a page,
+			// this thread anywhere without one, and this thread anyway if the
+			// worker lets us down. What comes back is the same plan in the same
+			// stages either way, so everything below here is unchanged.
+			//
+			// The zones go across as a snapshot: `postMessage` cannot carry a rune
+			// proxy, and the plan wants plain data at both ends regardless.
+			const solved = await solvePlan(
 				this.yard,
-				this.zones,
-				{ seed: this.seed, profiler: profiler ?? NOOP_PROFILER },
+				$state.snapshot(this.zones) as Hydrozone[],
+				{ seed: this.seed, profile: this.profiling, port: this.#port },
 				{
 					cancelled: () => this.#hydration !== mine,
 					breathe: () => this.#breathe(),
@@ -1264,8 +1320,10 @@ export class Planner {
 					commit: (commit) => this.#commit(commit)
 				}
 			);
-			if (plan === null) return; // overtaken; the newer run owns the screen
-			if (profiler) this.profile = report(profiler.tree());
+			if (solved.plan === null) return; // overtaken; the newer run owns the screen
+			this.solvedIn = solved.solvedIn;
+			this.fellBack = solved.fellBack;
+			if (solved.tree) this.profile = report(solved.tree);
 		} finally {
 			if (this.#hydration === mine) {
 				this.busy = false;

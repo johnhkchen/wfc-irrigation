@@ -1,6 +1,6 @@
 <script lang="ts">
 	/**
-	 * Where the time went, docked — the dev-only twin of `pnpm profile`.
+	 * Where the time went, docked — the dev-only twin of `pnpm run profile`.
 	 *
 	 * Only ever rendered when the page was asked to time itself (`?profile`).
 	 * Without the flag the planner hands `NOOP_PROFILER` to every recompute and
@@ -15,6 +15,11 @@
 	 * open or shut, because it is the only line that decides what to look at
 	 * next. The tree underneath is the evidence for it, and the rows on the path
 	 * carry an arrow AND the word "longest" — never the mark alone.
+	 *
+	 * Beside the total is WHERE the work happened (T-018-02): in a worker, or
+	 * inline on the page's own thread. Icon and word both, and when a worker was
+	 * meant to do it and could not, the reason follows underneath — a fallback
+	 * anybody can see is a fallback somebody can fix.
 	 */
 	import { formatLongestPath, ms, reportRows } from '#lib';
 	import { Planner } from '../planner.svelte.ts';
@@ -35,6 +40,11 @@
 			<h2 class="section-label" id="profile-heading">Where the time went</h2>
 			{#if report}
 				<span class="clay-chip status" role="status">⏱ {ms(report.totalMs)} in all</span>
+				{#if planner.solvedIn}
+					<span class="clay-chip status" role="status" data-testid="solved-in">
+						{planner.solvedIn === 'worker' ? '⚙ solved in a worker' : '🧵 solved inline'}
+					</span>
+				{/if}
 				<button
 					class="clay-button clay-button--soft toggle"
 					aria-expanded={planner.profileOpen}
@@ -46,6 +56,12 @@
 				<span class="clay-chip status" role="status">⏳ nothing timed yet</span>
 			{/if}
 		</div>
+
+		{#if planner.fellBack}
+			<p class="hint" data-testid="fell-back">
+				The worker was meant to lay this one: {planner.fellBack}. It was laid inline instead.
+			</p>
+		{/if}
 
 		{#if longest}
 			<p class="longest">{longest}</p>
