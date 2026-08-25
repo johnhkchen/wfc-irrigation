@@ -2,6 +2,7 @@
 	import ImportPanel from '../lib/components/ImportPanel.svelte';
 	import Legend from '../lib/components/Legend.svelte';
 	import PlanView from '../lib/components/PlanView.svelte';
+	import Timeline from '../lib/components/Timeline.svelte';
 	import ZoneCard from '../lib/components/ZoneCard.svelte';
 	import BomTable from '../lib/components/BomTable.svelte';
 	import StationsView from '../lib/components/StationsView.svelte';
@@ -31,6 +32,11 @@
 				<PlanView {planner} />
 				<h2 class="section-label">What lands where</h2>
 				<Legend {planner} />
+				<h2 class="section-label">Across the fortnight</h2>
+				<p class="hint">
+					Play it through: the yard wets on watering mornings and dries down in between.
+				</p>
+				<Timeline {planner} />
 			</section>
 
 			<aside aria-label="Zones" class="flex flex-col gap-4">

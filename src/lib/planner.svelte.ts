@@ -11,10 +11,20 @@
  *
  * Determinism: no Math.random anywhere — reshuffling just bumps the seed.
  */
-import { analyze, buildPlan, sampleYard, sampleZones, TARGET_MM_PER_WEEK } from '#lib';
+import {
+	analyze,
+	buildPlan,
+	MAD_PCT,
+	sampleYard,
+	sampleZones,
+	simulate,
+	TARGET_MM_PER_WEEK,
+	zoneMoisturePct
+} from '#lib';
 import type {
 	DripNetwork,
 	Hydrozone,
+	MoistureSeries,
 	Plot,
 	Regimen,
 	SprinklerLayout,
@@ -31,7 +41,7 @@ import { DEFAULT_WINDOW, programForPlan } from './irrigation/program.ts';
 import type { Program } from './irrigation/program.ts';
 import { buildStations } from './irrigation/stations.ts';
 import type { Station } from './irrigation/stations.ts';
-import { buildTargetRaster, renderHeatmap } from './heatmap.ts';
+import { buildTargetRaster, momentLabel, renderHeatmap, renderMoistureFrame } from './heatmap.ts';
 import type { Heatmap, HeatmapMode } from './heatmap.ts';
 
 /**
@@ -91,6 +101,13 @@ export class Planner {
 	heatmapMode = $state<HeatmapMode>('depth');
 	busy = $state(false);
 
+	/**
+	 * Which moment of the fortnight the soil-moisture layer is showing. Moving
+	 * this re-solves and re-simulates nothing — it swaps an already-drawn image
+	 * and slides the sparkline cursor.
+	 */
+	frame = $state(0);
+
 	/** Laid-out hardware; swapped wholesale after each rebuild. */
 	sprinklers = $state.raw<SprinklerLayout[]>([]);
 	dripNets = $state.raw<DripNetwork[]>([]);
@@ -101,11 +118,44 @@ export class Planner {
 	#nextZoneNum = 1;
 	#rebuildQueued = false;
 	#targetRaster: Float32Array | null = null;
+	/**
+	 * Frame images, drawn once each and kept until the series underneath
+	 * changes. Deliberately a plain object, not reactive state — filling a slot
+	 * while a $derived reads it must not invalidate anything.
+	 */
+	#frameUrls: Record<number, string> = {};
+	#frameUrlsFor: MoistureSeries | null = null;
 
 	/** Fast pass: where the water lands, live with every slider move. */
 	report: WaterReport = $derived(analyze(this.yard, this.zones, this.sprinklers, this.dripNets));
 
+	/**
+	 * The soil clock: a fortnight of stored water, one raster every six hours.
+	 * Slow enough to want its own cadence — it re-runs when the hardware or a
+	 * regimen changes, never while the scrubber moves.
+	 */
+	series: MoistureSeries = $derived(
+		simulate(this.yard, this.zones, this.sprinklers, this.dripNets)
+	);
+
+	/** Frames in the run — 56 over a fortnight at six hours a frame. */
+	frameCount: number = $derived(this.series.frames.length);
+
+	/** Where the scrubber is now, in words: "Thursday, before dawn". */
+	moment: string = $derived(momentLabel(this.frame, this.series.stepHours));
+
+	/** Each zone's mean stored water, % of a full bucket, frame by frame. */
+	zoneCurves: Record<string, number[]> = $derived.by(() => {
+		const curves: Record<string, number[]> = {};
+		for (const zone of this.zones) curves[zone.id] = zoneMoisturePct(this.series, this.yard, zone);
+		return curves;
+	});
+
+	/** The line a steady zone shouldn't sink under — "time to water". */
+	readonly refillPct = MAD_PCT;
+
 	heatmap: Heatmap = $derived.by(() => {
+		if (this.heatmapMode === 'moisture') return { url: this.frameUrl(this.frame), maxMm: 0 };
 		const grid = this.report.grid;
 		this.#targetRaster ??= buildTargetRaster(this.yard, grid);
 		return renderHeatmap(grid, this.heatmapMode, this.#targetRaster);
@@ -266,6 +316,35 @@ export class Planner {
 		this.sprinklers = [];
 		this.dripNets = [];
 		this.requestRebuild();
+	}
+
+	/**
+	 * The picture of one moment, drawn on first ask and kept. A whole series is
+	 * 56 tiny PNGs, so scrubbing through it a second time costs nothing.
+	 */
+	frameUrl(frame: number): string {
+		const series = this.series;
+		if (this.#frameUrlsFor !== series) {
+			this.#frameUrlsFor = series;
+			this.#frameUrls = {};
+		}
+		this.#frameUrls[frame] ??= renderMoistureFrame(series, frame);
+		return this.#frameUrls[frame];
+	}
+
+	/** Move the scrubber, wrapping round the end of the fortnight. */
+	setFrame(frame: number): void {
+		const n = this.frameCount;
+		if (n <= 0) {
+			this.frame = 0;
+			return;
+		}
+		this.frame = ((frame % n) + n) % n;
+	}
+
+	/** One step forward or back along the series. */
+	stepFrame(delta: number): void {
+		this.setFrame(this.frame + delta);
 	}
 
 	toggleLayer(key: 'heads' | 'drip' | 'water'): void {
