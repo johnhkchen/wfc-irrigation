@@ -162,6 +162,53 @@ export function snapTap(yard: Yard, at: Vec2): TapSpot {
 	return { at: want, onWall: false, note: SUPPLY_STUB_NOTE };
 }
 
+/**
+ * How far along the wall from the tap the timer box hangs, meters. Far enough
+ * that the timer's own word clears the word under the tap: both are drawn on
+ * about the same line, and two labels on top of each other is the thing this
+ * whole ticket is about.
+ */
+export const TIMER_BESIDE_M = 2;
+
+/**
+ * Furthest a wall can be from the tap and still be the wall the timer goes on,
+ * meters. Past that the tap is out on a post in the garden, and a controller
+ * bolted to the nearest house is a claim about somebody else's wall.
+ */
+export const TIMER_WALL_M = 3;
+
+/**
+ * Where the timer hangs: on the wall beside the tap, a step along it in
+ * whichever direction has more wall left, and never off the end of it. A tap
+ * with no wall near enough stands its timer on the open side of the tap
+ * instead, which is where a post-mounted controller really goes.
+ *
+ * This is the plan's own glyph position, not the schematic's — the assembly is
+ * laid out in strip units by `headworks.ts` and drawn in the dock.
+ */
+export function placeTimer(yard: Yard): Vec2 {
+	const [w, h] = yard.size;
+	const [px, py] = yard.poc;
+	const near = nearestWall(yard, yard.poc);
+	const wall = near && near.distM <= TIMER_WALL_M ? near.wall : null;
+	if (wall && near) {
+		const [ax, ay] = wall.from;
+		const len = dist(wall.from, wall.to);
+		if (len > 0) {
+			const ux = (wall.to[0] - ax) / len;
+			const uy = (wall.to[1] - ay) / len;
+			/** How far along the wall the tap itself sits. */
+			const t = (near.at[0] - ax) * ux + (near.at[1] - ay) * uy;
+			// A tie goes forward, so placement never rides on floating-point luck.
+			const step = len - t >= t ? TIMER_BESIDE_M : -TIMER_BESIDE_M;
+			const s = clamp(t + step, 0, len);
+			return [clamp(ax + ux * s, 0, w), clamp(ay + uy * s, 0, h)];
+		}
+	}
+	const step = w - px >= px ? TIMER_BESIDE_M : -TIMER_BESIDE_M;
+	return [clamp(px + step, 0, w), clamp(py, 0, h)];
+}
+
 // ---------------------------------------------------------------------------
 // What a plan costs
 // ---------------------------------------------------------------------------

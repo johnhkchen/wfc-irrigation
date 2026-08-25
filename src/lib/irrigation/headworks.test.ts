@@ -3,15 +3,15 @@ import { billOfMaterials } from './bom';
 import { electricalBom, planElectrical } from './electrical';
 import {
 	CONTROL_ZONE_ITEM,
-	HEADWORKS_UNIT_MAX_M,
-	HEADWORKS_UNIT_MIN_M,
 	SOLENOID_ITEM,
+	headworksSummary,
 	headworksWordLines,
 	inSentence,
-	placeHeadworks,
 	planHeadworks,
 	timerItem
 } from './headworks';
+import { TIMER_BESIDE_M, nearestWall, placeTimer } from './tap';
+import { dist } from './geometry';
 import type { Headworks } from './headworks';
 import { materialize } from './materialize';
 import { buildPlan } from './plan';
@@ -164,34 +164,63 @@ describe('headworksWordLines', () => {
 	});
 });
 
-describe('placeHeadworks', () => {
-	it('takes the side of the tap with more open ground', () => {
-		// The sample tap sits at the house's front-east corner: west has the room.
-		expect(placeHeadworks(sampleYard, works).side).toBe('west');
-		const westTap: Yard = { ...sampleYard, poc: [2, 6.8] };
-		expect(placeHeadworks(westTap, works).side).toBe('east');
+describe('headworksSummary', () => {
+	it('says what is in the assembly, counted off the assembly itself', () => {
+		const valves = kinds(works, 'valve').length;
+		const kits = kinds(works, 'control-zone').length;
+		expect(headworksSummary(works)).toBe(
+			`Timer, backflow, ${valves} valves, ${kits} filter + reducer kits`
+		);
 	});
 
-	it('keeps the whole strip on the plan', () => {
+	it('counts one of a thing in the singular', () => {
+		const one: Headworks = {
+			parts: works.parts.filter(
+				(p) => p.kind === 'timer' || p.id === 'backflow' || p.id === 'valve-1'
+			),
+			size: works.size
+		};
+		expect(headworksSummary(one)).toBe('Timer, backflow, 1 valve');
+	});
+
+	it('has nothing to say about an assembly with no parts', () => {
+		expect(headworksSummary({ parts: [], size: [0, 0] })).toBe('');
+	});
+});
+
+describe('placeTimer', () => {
+	it('hangs the timer on the wall by the tap, a step along it', () => {
+		const at = placeTimer(sampleYard);
+		const near = nearestWall(sampleYard, at);
+		expect(near).not.toBeNull();
+		// On the wall — within a millimeter of it — and not on top of the tap.
+		expect(near!.distM).toBeLessThan(1e-3);
+		expect(dist(at, sampleYard.poc)).toBeGreaterThan(0.5);
+	});
+
+	it('never runs off the end of the wall it is on', () => {
 		for (const poc of [
-			[0, 0],
-			[30, 20],
-			[15, 10],
-			[22.4, 6.8]
+			[9.2, 6.8],
+			[22.4, 6.8],
+			[10, 13.6],
+			[16, 6.5]
 		] as const) {
 			const yard: Yard = { ...sampleYard, poc: [poc[0], poc[1]] };
-			const { origin, unitM } = placeHeadworks(yard, works);
-			expect(unitM).toBeGreaterThanOrEqual(HEADWORKS_UNIT_MIN_M);
-			expect(unitM).toBeLessThanOrEqual(HEADWORKS_UNIT_MAX_M);
-			expect(origin[0], `${poc}`).toBeGreaterThanOrEqual(0);
-			expect(origin[1], `${poc}`).toBeGreaterThanOrEqual(0);
-			expect(origin[0] + works.size[0] * unitM, `${poc}`).toBeLessThanOrEqual(yard.size[0] + 1e-9);
-			expect(origin[1] + works.size[1] * unitM, `${poc}`).toBeLessThanOrEqual(yard.size[1] + 1e-9);
+			const at = placeTimer(yard);
+			expect(nearestWall(yard, at)!.distM, `${poc}`).toBeLessThan(1e-3);
+			expect(at[0], `${poc}`).toBeGreaterThanOrEqual(0);
+			expect(at[1], `${poc}`).toBeGreaterThanOrEqual(0);
+			expect(at[0], `${poc}`).toBeLessThanOrEqual(yard.size[0]);
+			expect(at[1], `${poc}`).toBeLessThanOrEqual(yard.size[1]);
 		}
 	});
 
-	it('hangs the strip below the tap, never over it', () => {
-		const { origin } = placeHeadworks(sampleYard, works);
-		expect(origin[1]).toBeGreaterThan(sampleYard.poc[1]);
+	it('stands it beside a tap with no wall near enough', () => {
+		const bare: Yard = { ...sampleYard, plots: [], poc: [2, 6.8] };
+		expect(placeTimer(bare)).toEqual([2 + TIMER_BESIDE_M, 6.8]);
+	});
+
+	it('is the same spot every time', () => {
+		expect(placeTimer(sampleYard)).toEqual(placeTimer(sampleYard));
 	});
 });

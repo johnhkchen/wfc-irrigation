@@ -13,9 +13,9 @@
  * rather than inventing one.
  *
  * The layout is a strip in its own units — one unit is one glyph box — so the
- * same assembly draws at the tap on the big plan and across the top of a
- * printed station card without being laid out twice. `placeHeadworks` is the
- * one place that turns those units into plan meters.
+ * same assembly draws once and lands wherever it is asked for: in the dock
+ * below the plan, and across the top of a printed station card. The caller
+ * decides how big a unit is there; nothing here knows about plan meters.
  *
  * Flow order is the safety order of `CONTROL_ZONE_STAGE_ORDER` and never
  * moves: backflow first, then the valve, then filter, then regulator.
@@ -26,7 +26,7 @@
 import type { BomLine } from './bom';
 import type { ElectricalPlan } from './electrical';
 import type { Station } from './stations';
-import type { Hydrozone, Vec2, Yard } from './types';
+import type { Hydrozone, Vec2 } from './types';
 
 /** What a glyph on the assembly stands for. */
 export type HeadworksPartKind = 'timer' | 'backflow' | 'valve' | 'control-zone';
@@ -232,67 +232,20 @@ export function planHeadworks(input: HeadworksInput): Headworks {
 	};
 }
 
-/** Clear ground kept between the tap and the assembly, meters. */
-export const HEADWORKS_MARGIN_M = 0.6;
-
 /**
- * How far below the tap the assembly hangs, meters. Further than the side
- * margin on purpose: the tap wears its own word underneath it, and the
- * assembly must not sit on top of it.
+ * The assembly in one line, for the dock's collapsed state: "Timer, backflow,
+ * 8 valves, 2 filter + reducer kits". Counted off the parts themselves, so it
+ * can never claim more gear than the strip draws.
  */
-export const HEADWORKS_DROP_M = 2;
-
-/**
- * Biggest a glyph box is allowed to be on the plan, meters. Sized off the word
- * under it, not the mark inside it: the plan draws type at ~0.7 m for the tap
- * label, and a box this size carries its word at about two thirds of that.
- */
-export const HEADWORKS_UNIT_MAX_M = 1.6;
-
-/** Smallest a glyph box may shrink to before its word stops being readable, meters. */
-export const HEADWORKS_UNIT_MIN_M = 0.6;
-
-/** Where the strip lands on the plan, and how big one strip unit is there. */
-export interface HeadworksPlacement {
-	/** Top-left of the strip, plan meters. */
-	origin: Vec2;
-	/** Meters per strip unit. */
-	unitM: number;
-	/** Which side of the tap the strip took. */
-	side: 'east' | 'west';
-}
-
-const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
-
-/**
- * Put the assembly beside the tap: on whichever side of the point of
- * connection has more open ground, hanging just below it, shrunk to fit that
- * side but never past `HEADWORKS_UNIT_MIN_M`. A tie goes east, so placement
- * never depends on floating-point luck.
- */
-export function placeHeadworks(yard: Yard, works: Headworks): HeadworksPlacement {
-	const [yardW, yardH] = yard.size;
-	const [pocX, pocY] = yard.poc;
-	const roomEast = yardW - pocX - 2 * HEADWORKS_MARGIN_M;
-	const roomWest = pocX - 2 * HEADWORKS_MARGIN_M;
-	const side: 'east' | 'west' = roomEast >= roomWest ? 'east' : 'west';
-	const room = Math.max(0, side === 'east' ? roomEast : roomWest);
-
-	const width = works.size[0];
-	const unitM =
-		width > 0
-			? clamp(room / width, HEADWORKS_UNIT_MIN_M, HEADWORKS_UNIT_MAX_M)
-			: HEADWORKS_UNIT_MAX_M;
-	const widthM = width * unitM;
-	const heightM = works.size[1] * unitM;
-
-	const wantX = side === 'east' ? pocX + HEADWORKS_MARGIN_M : pocX - HEADWORKS_MARGIN_M - widthM;
-	return {
-		origin: [
-			clamp(wantX, 0, Math.max(0, yardW - widthM)),
-			clamp(pocY + HEADWORKS_DROP_M, 0, Math.max(0, yardH - heightM))
-		],
-		unitM,
-		side
-	};
+export function headworksSummary(works: Headworks): string {
+	const count = (kind: HeadworksPartKind): number =>
+		works.parts.filter((part) => part.kind === kind).length;
+	const bits: string[] = [];
+	if (count('timer') > 0) bits.push('Timer');
+	if (count('backflow') > 0) bits.push('backflow');
+	const valves = count('valve');
+	if (valves > 0) bits.push(`${valves} ${valves === 1 ? 'valve' : 'valves'}`);
+	const kits = count('control-zone');
+	if (kits > 0) bits.push(`${kits} filter + reducer ${kits === 1 ? 'kit' : 'kits'}`);
+	return bits.join(', ');
 }

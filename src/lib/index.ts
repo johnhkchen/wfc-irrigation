@@ -20,9 +20,12 @@ export {
 	ASSUMED_STATIC_KPA,
 	SUPPLY_STUB_NOTE,
 	TAP_SNAP_M,
+	TIMER_BESIDE_M,
+	TIMER_WALL_M,
 	describeTapMove,
 	nearestOnRing,
 	nearestWall,
+	placeTimer,
 	snapTap,
 	structureWalls,
 	tallyPlan,
@@ -158,7 +161,7 @@ export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';
 export { madronaYard, madronaZones } from './irrigation/fixtures/madrona-yard';
 export {
 	planHeadworks,
-	placeHeadworks,
+	headworksSummary,
 	headworksWordLines,
 	inSentence,
 	HEADWORKS_GLYPHS,
@@ -167,10 +170,6 @@ export {
 	HEADWORKS_ROW_STEP,
 	HEADWORKS_WORD_ROOM,
 	HEADWORKS_WORD_CHARS,
-	HEADWORKS_MARGIN_M,
-	HEADWORKS_DROP_M,
-	HEADWORKS_UNIT_MAX_M,
-	HEADWORKS_UNIT_MIN_M,
 	CONTROL_ZONE_ITEM,
 	SOLENOID_ITEM,
 	timerItem
@@ -179,6 +178,5 @@ export type {
 	Headworks,
 	HeadworksInput,
 	HeadworksPart,
-	HeadworksPartKind,
-	HeadworksPlacement
+	HeadworksPartKind
 } from './irrigation/headworks';
