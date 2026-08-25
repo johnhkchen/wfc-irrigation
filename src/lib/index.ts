@@ -44,6 +44,19 @@ export {
 	SEARCH_DAYS,
 	SEARCH_STEP_HOURS
 } from './irrigation/recommend';
+export { buildSuitability, suitabilityAt } from './irrigation/biomes';
+export type {
+	PlantingClass,
+	ClassMoisture,
+	ClassWeight,
+	SuitabilityField
+} from './irrigation/biomes';
+export {
+	PLANTING_CLASSES,
+	CLASS_MOISTURE,
+	CLASS_SOIL,
+	BAND_FADE_POINTS
+} from './irrigation/biomes';
 export { buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';
