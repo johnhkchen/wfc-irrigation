@@ -2,6 +2,7 @@
 	import { E as CONN_E, S as CONN_S, TARGET_MM_PER_WEEK, pointInRing, ringCentroid } from '#lib';
 	import type { Plot, PlotKind, Ring, Vec2, Yard } from '#lib';
 	import { Planner, plantable } from '../planner.svelte.ts';
+	import { PLANTING_GLYPHS, PLANTING_LABELS } from '../planting.ts';
 
 	let { planner, yard: given }: { planner: Planner; yard?: Yard } = $props();
 
@@ -50,6 +51,9 @@
 
 	let readout: Readout | null = $state.raw(null);
 
+	/** Where the pointer last was, in plan meters — what Enter picks. */
+	let hover: Vec2 | null = $state.raw(null);
+
 	function onPointerMove(event: PointerEvent): void {
 		const svg = event.currentTarget as SVGSVGElement;
 		const rect = svg.getBoundingClientRect();
@@ -81,6 +85,7 @@
 				: `doesn't need watering`;
 		}
 
+		hover = [x, y];
 		readout = {
 			px: event.clientX - rect.left,
 			py: event.clientY - rect.top,
@@ -100,6 +105,42 @@
 			planner.selectPlot(plotId);
 		}
 	}
+
+	/**
+	 * The smallest patch that gets its glyph drawn on the plan. Sixteen cells is
+	 * a square meter of ground — under that the mark would sit on top of its own
+	 * patch's edges and read as noise.
+	 */
+	const LABEL_MIN_CELLS = 16;
+
+	/** Patches big enough to wear their glyph — and to be tabbed to. */
+	const labelled = $derived(
+		(planner.patchMap?.patches ?? []).filter((patch) => patch.cells >= LABEL_MIN_CELLS)
+	);
+
+	function onPlantingClick(event: MouseEvent): void {
+		const rect = (event.currentTarget as SVGImageElement).getBoundingClientRect();
+		const [w, h] = yard.size;
+		planner.pickPatchAt([
+			((event.clientX - rect.left) / rect.width) * w,
+			((event.clientY - rect.top) / rect.height) * h
+		]);
+	}
+
+	/** Enter on the layer picks whatever the pointer is over. */
+	function onPlantingKeydown(event: KeyboardEvent): void {
+		if ((event.key === 'Enter' || event.key === ' ') && hover) {
+			event.preventDefault();
+			planner.pickPatchAt(hover);
+		}
+	}
+
+	function onPatchKeydown(event: KeyboardEvent, index: number): void {
+		if (event.key === 'Enter' || event.key === ' ') {
+			event.preventDefault();
+			planner.pickPatch(labelled[index]);
+		}
+	}
 </script>
 
 <div class="board clay-well">
@@ -109,7 +150,10 @@
 			role="group"
 			aria-label="Plan of the yard"
 			onpointermove={onPointerMove}
-			onpointerleave={() => (readout = null)}
+			onpointerleave={() => {
+				readout = null;
+				hover = null;
+			}}
 		>
 			<defs>
 				{#each yard.plots as plot (plot.id)}
@@ -157,6 +201,54 @@
 					opacity="0.78"
 					pointer-events="none"
 				/>
+			{/if}
+
+			<!-- what could grow here: the planting, and a glyph on every patch big enough to read -->
+			{#if !preview && planner.layers.plants && planner.plantingUrl}
+				<image
+					class="planting"
+					href={planner.plantingUrl}
+					x="0"
+					y="0"
+					width={yard.size[0]}
+					height={yard.size[1]}
+					preserveAspectRatio="none"
+					opacity="0.72"
+					role="button"
+					tabindex="0"
+					aria-label="What could grow here — click a patch to read it"
+					onclick={onPlantingClick}
+					onkeydown={onPlantingKeydown}
+				/>
+				<g pointer-events="none">
+					{#each labelled as patch, i (patch.id)}
+						<g
+							class="patch-mark"
+							role="button"
+							tabindex="0"
+							aria-label="{PLANTING_LABELS[patch.class]} — read this patch"
+							aria-pressed={planner.pickedPatchId === patch.id}
+							pointer-events="auto"
+							onclick={() => planner.pickPatch(patch)}
+							onkeydown={(event) => onPatchKeydown(event, i)}
+						>
+							<circle cx={patch.center[0]} cy={patch.center[1]} r="0.55" fill="transparent" />
+							{#if planner.pickedPatchId === patch.id}
+								<circle
+									cx={patch.center[0]}
+									cy={patch.center[1]}
+									r="0.55"
+									fill="none"
+									stroke="var(--clay-ink)"
+									stroke-width="0.08"
+								/>
+							{/if}
+							<text class="glyph" x={patch.center[0]} y={patch.center[1]} text-anchor="middle"
+								>{PLANTING_GLYPHS[patch.class]}</text
+							>
+						</g>
+					{/each}
+				</g>
 			{/if}
 
 			<!-- zone membership, selection, tree trunks — kept legible above the heatmap -->
@@ -281,6 +373,20 @@
 			<div class="busy clay-chip" role="status">Laying pipe…</div>
 		{/if}
 
+		{#if !preview && planner.pickedPatch}
+			<aside class="patch-card clay-surface">
+				<p class="note">
+					<span class="glyph-chip" aria-hidden="true"
+						>{PLANTING_GLYPHS[planner.pickedPatch.class]}</span
+					>{planner.pickedPatchNote}
+				</p>
+				<button
+					class="clay-button clay-button--soft close"
+					onclick={() => (planner.pickedPatchId = null)}>Close</button
+				>
+			</aside>
+		{/if}
+
 		{#if readout}
 			<div class="readout clay-chip" style="left: {readout.px + 14}px; top: {readout.py + 14}px">
 				<strong>{readout.name}</strong>
@@ -333,6 +439,60 @@
 		padding: 0.6em 1.2em;
 		font-weight: 700;
 		color: var(--clay-ink);
+	}
+
+	.planting {
+		cursor: pointer;
+	}
+	.planting:focus-visible {
+		outline: 3px solid var(--clay-primary);
+	}
+
+	.patch-mark {
+		cursor: pointer;
+	}
+	.patch-mark:focus-visible {
+		outline: none;
+	}
+	.patch-mark:focus-visible .glyph {
+		stroke: var(--clay-primary);
+		stroke-width: 0.14px;
+		paint-order: stroke fill;
+	}
+	.glyph {
+		font-family: var(--clay-font-body);
+		font-size: 0.7px;
+		fill: var(--clay-surface-raised);
+		stroke: rgba(28, 25, 23, 0.55);
+		stroke-width: 0.06px;
+		paint-order: stroke fill;
+		dominant-baseline: central;
+	}
+
+	.patch-card {
+		position: absolute;
+		left: 0.6rem;
+		bottom: 0.6rem;
+		display: flex;
+		align-items: flex-start;
+		gap: 0.75rem;
+		max-width: min(26rem, calc(100% - 1.2rem));
+		padding: 0.75rem 0.9rem;
+	}
+	.patch-card .note {
+		margin: 0;
+		font-size: 0.92rem;
+		line-height: 1.45;
+		color: var(--clay-ink);
+	}
+	.glyph-chip {
+		margin-right: 0.4em;
+		font-size: 1.05em;
+	}
+	.patch-card .close {
+		flex: none;
+		padding: 0.3em 0.8em;
+		font-size: 0.8rem;
 	}
 
 	.readout {

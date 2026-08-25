@@ -8,12 +8,16 @@
  *   reshuffle — and runs a frame later so the "Laying pipe…" chip paints first.
  * - analyze (where the water lands) is fast and runs as a $derived, so the
  *   regimen sliders re-report live.
+ * - the planting layer ("what could grow here") sits on its own seed and is
+ *   only laid while the layer is showing — reshuffling it moves no pipe.
  *
  * Determinism: no Math.random anywhere — reshuffling just bumps the seed.
  */
 import {
 	analyze,
 	buildPlan,
+	buildSuitability,
+	collapseBiomes,
 	MAD_PCT,
 	sampleYard,
 	sampleZones,
@@ -22,12 +26,15 @@ import {
 	zoneMoisturePct
 } from '#lib';
 import type {
+	BiomeMosaic,
 	DripNetwork,
 	Hydrozone,
 	MoistureSeries,
+	PlantingClass,
 	Plot,
 	Regimen,
 	SprinklerLayout,
+	Vec2,
 	WateringMethod,
 	WaterReport,
 	Yard
@@ -43,6 +50,15 @@ import { buildStations } from './irrigation/stations.ts';
 import type { Station } from './irrigation/stations.ts';
 import { buildTargetRaster, momentLabel, renderHeatmap, renderMoistureFrame } from './heatmap.ts';
 import type { Heatmap, HeatmapMode } from './heatmap.ts';
+import {
+	classCounts,
+	mapPatches,
+	patchAtPoint,
+	patchMoisturePct,
+	patchSentence,
+	renderPlantingLayer
+} from './planting.ts';
+import type { Patch, PatchMap } from './planting.ts';
 
 /**
  * Fixed categorical zone palette (CVD-checked). Position = zone creation
@@ -97,7 +113,7 @@ export class Planner {
 	zones = $state<Hydrozone[]>(structuredClone(sampleZones));
 	seed = $state(1);
 	selectedPlotId = $state<string | null>(null);
-	layers = $state({ heads: true, drip: true, water: true });
+	layers = $state({ heads: true, drip: true, water: true, plants: false });
 	heatmapMode = $state<HeatmapMode>('depth');
 	busy = $state(false);
 
@@ -312,6 +328,7 @@ export class Planner {
 		this.#nextColor = 0;
 		this.#nextZoneNum = 1;
 		this.selectedPlotId = null;
+		this.pickedPatchId = null;
 		this.#targetRaster = null;
 		this.sprinklers = [];
 		this.dripNets = [];
@@ -347,8 +364,87 @@ export class Planner {
 		this.setFrame(this.frame + delta);
 	}
 
-	toggleLayer(key: 'heads' | 'drip' | 'water'): void {
+	toggleLayer(key: 'heads' | 'drip' | 'water' | 'plants'): void {
 		this.layers[key] = !this.layers[key];
+		if (key === 'plants' && !this.layers.plants) this.pickedPatchId = null;
+	}
+
+	// -----------------------------------------------------------------------
+	// What could grow here
+	// -----------------------------------------------------------------------
+
+	/**
+	 * The planting layer's own seed. Separate from `seed` on purpose: shuffling
+	 * the planting must not move a single pipe, and re-laying the pipes should
+	 * not throw away a planting you were reading.
+	 */
+	plantingSeed = $state(1);
+
+	/** Which patch the card is talking about, by its stable cell id. */
+	pickedPatchId = $state<number | null>(null);
+
+	/**
+	 * The planting itself, laid off the current soil clock and planting seed.
+	 * Only built while the layer is on, and cached until the water underneath
+	 * or the seed changes — panning, hovering and scrubbing never touch it.
+	 *
+	 * Null when the layer is off, or when no arrangement came out: a yard can
+	 * be crossed enough that nothing settles, and the plan says so rather than
+	 * throwing the page away.
+	 */
+	planting: BiomeMosaic | null = $derived.by(() => {
+		if (!this.layers.plants) return null;
+		try {
+			return collapseBiomes(buildSuitability(this.series, this.yard), this.plantingSeed);
+		} catch {
+			return null;
+		}
+	});
+
+	/** The patches of that planting, and which one owns each cell. */
+	patchMap: PatchMap | null = $derived(this.planting ? mapPatches(this.planting) : null);
+
+	/** The planting as one image the plan stretches over the yard. */
+	plantingUrl: string = $derived(this.planting ? renderPlantingLayer(this.planting) : '');
+
+	/** How many cells each class covers — 0 for the ones this planting left out. */
+	plantingCounts: Record<PlantingClass, number> | null = $derived(
+		this.planting ? classCounts(this.planting) : null
+	);
+
+	/** The patch the card is showing, if it is still in the current planting. */
+	pickedPatch: Patch | null = $derived(
+		this.patchMap?.patches.find((p) => p.id === this.pickedPatchId) ?? null
+	);
+
+	/** What that patch says, in one sentence. */
+	pickedPatchNote: string = $derived.by(() => {
+		const patch = this.pickedPatch;
+		if (!patch || !this.patchMap) return '';
+		return patchSentence(
+			patch,
+			patchMoisturePct(this.series, this.patchMap, patch),
+			this.yard.soil
+		);
+	});
+
+	/** Click the plan while the planting is showing: pick the patch under it. */
+	pickPatchAt(point: Vec2): void {
+		const map = this.patchMap;
+		if (!map) return;
+		const patch = patchAtPoint(map, point);
+		this.pickedPatchId = patch && patch.id !== this.pickedPatchId ? patch.id : null;
+	}
+
+	/** Pick a patch outright — the plan's own glyph buttons use this. */
+	pickPatch(patch: Patch): void {
+		this.pickedPatchId = this.pickedPatchId === patch.id ? null : patch.id;
+	}
+
+	/** New planting seed, new arrangement. No pipe moves. */
+	reshufflePlanting(): void {
+		this.plantingSeed += 1;
+		this.pickedPatchId = null;
 	}
 
 	/**

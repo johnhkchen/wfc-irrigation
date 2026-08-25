@@ -1,7 +1,9 @@
 <script lang="ts">
+	import { PLANTING_CLASSES } from '#lib';
 	import { DEPTH_STOPS, DIVERGING_STOPS } from '../heatmap.ts';
 	import type { HeatmapMode } from '../heatmap.ts';
 	import { Planner } from '../planner.svelte.ts';
+	import { PLANTING_COLORS, PLANTING_GLYPHS, PLANTING_LABELS } from '../planting.ts';
 
 	let { planner }: { planner: Planner } = $props();
 
@@ -18,7 +20,8 @@
 	const LAYERS = [
 		{ key: 'heads', label: 'Heads' },
 		{ key: 'drip', label: 'Drip' },
-		{ key: 'water', label: 'Water' }
+		{ key: 'water', label: 'Water' },
+		{ key: 'plants', label: 'What could grow here' }
 	] as const;
 </script>
 
@@ -70,6 +73,27 @@
 			</button>
 		{/each}
 	</div>
+
+	{#if planner.layers.plants}
+		<div class="row" role="group" aria-label="What could grow here">
+			{#each PLANTING_CLASSES as cls (cls)}
+				{@const count = planner.plantingCounts?.[cls] ?? 0}
+				<span class="clay-chip class-chip" class:absent={count === 0}>
+					<span class="swatch" style="background: {PLANTING_COLORS[cls]}" aria-hidden="true"
+						>{PLANTING_GLYPHS[cls]}</span
+					>
+					{PLANTING_LABELS[cls]}{count === 0 ? ' — none here' : ''}
+				</span>
+			{/each}
+			<button
+				class="clay-button clay-button--soft shuffle"
+				onclick={() => planner.reshufflePlanting()}>Reshuffle planting</button
+			>
+		</div>
+		<p class="label note">
+			One arrangement out of many — click a patch to read it, or reshuffle for another.
+		</p>
+	{/if}
 </div>
 
 <style>
@@ -100,6 +124,38 @@
 	.mode[aria-pressed='true'] {
 		box-shadow: var(--clay-shadow-pressed);
 		background: color-mix(in srgb, var(--clay-primary) 14%, var(--clay-surface-raised));
+	}
+
+	.class-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4em;
+		padding: 0.3em 0.8em 0.3em 0.35em;
+		font-size: 0.82rem;
+		font-weight: 500;
+	}
+	.class-chip.absent {
+		opacity: 0.5;
+	}
+	.swatch {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 1.5em;
+		height: 1.5em;
+		border-radius: var(--clay-radius-pill);
+		font-size: 0.85em;
+		line-height: 1;
+		color: #fff;
+	}
+
+	.shuffle {
+		padding: 0.35em 0.9em;
+		font-size: 0.85rem;
+	}
+
+	.note {
+		margin: 0;
 	}
 
 	.scale {
