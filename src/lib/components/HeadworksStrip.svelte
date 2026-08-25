@@ -5,9 +5,10 @@
 	 *
 	 * Everything here is laid out in strip units by `headworks.ts` — one unit is
 	 * one glyph box — and this draws a bare `<g>` in those units. The caller
-	 * decides where that lands: the plan wraps it in a translate-and-scale at
-	 * the tap, a station card gives it a small svg of its own. One assembly,
-	 * drawn once, so the plan and the printed card can never disagree.
+	 * decides where that lands: the dock below the plan gives it an svg the
+	 * width of the page, a station card gives it a small one of its own. One
+	 * assembly, drawn once, so the screen and the printed card can never
+	 * disagree.
 	 *
 	 * Every mark carries its word (`headworksWordLines`), never the icon alone.
 	 */
@@ -19,6 +20,7 @@
 		works,
 		picked = null,
 		highlightStation,
+		ringed: ringedIds = [],
 		tooltips = true,
 		zoneColor,
 		onpick
@@ -28,6 +30,12 @@
 		picked?: string | null;
 		/** Ring the valve of this timer slot — what a station card points at. */
 		highlightStation?: number;
+		/**
+		 * Ring these parts by id — what a glyph on the plan points at when it
+		 * sends you down here. Same ring the station cards use: it reads on a
+		 * black-and-white printer and never leans on color.
+		 */
+		ringed?: readonly string[];
 		/**
 		 * Whether a glyph may show its own hover tooltip. Off while a card is
 		 * open: the card already says more than the tooltip would, and two
@@ -170,7 +178,8 @@
 
 	{#each works.parts as part (part.id)}
 		{@const on = picked === part.id}
-		{@const ringed = part.kind === 'valve' && part.station === highlightStation}
+		{@const ringed =
+			(part.kind === 'valve' && part.station === highlightStation) || ringedIds.includes(part.id)}
 		{#if onpick}
 			<!--
 				A glyph opens its card on a real ask — a click, or Enter. Hover and

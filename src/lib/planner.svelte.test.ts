@@ -321,3 +321,56 @@ describe('one card at a time', () => {
 		expect(planner.tapNote).toBeNull();
 	});
 });
+
+describe('the headworks dock', () => {
+	it('starts shut, opens on the ask, and shuts again', () => {
+		const planner = new Planner();
+		expect(planner.headworksOpen).toBe(false);
+		planner.toggleHeadworks();
+		expect(planner.headworksOpen).toBe(true);
+		planner.toggleHeadworks();
+		expect(planner.headworksOpen).toBe(false);
+	});
+
+	it('opens on a glyph from the plan, and rings what that glyph stands for', () => {
+		const planner = new Planner();
+		planner.showHeadworks(['valve-1', 'valve-2'], 'Valves 1–2, ringed below.');
+		expect(planner.headworksOpen).toBe(true);
+		expect(planner.headworksRinged).toEqual(['valve-1', 'valve-2']);
+		expect(planner.headworksNote).toBe('Valves 1–2, ringed below.');
+	});
+
+	it('takes the open card with it — the dock is the thing talking now', () => {
+		const planner = new Planner();
+		planner.openCard({ kind: 'patch', id: 7, at: [3, 4] });
+		planner.showHeadworks(['timer'], 'The timer, ringed below.');
+		expect(planner.card).toBeNull();
+	});
+
+	it('puts the part card and the ring away when it shuts', () => {
+		const planner = new Planner();
+		planner.showHeadworks(['timer'], 'The timer, ringed below.');
+		planner.openCard({ kind: 'part', id: 'timer', at: [1, 2] });
+		planner.toggleHeadworks();
+		expect(planner.headworksOpen).toBe(false);
+		expect(planner.card).toBeNull();
+		expect(planner.headworksRinged).toEqual([]);
+		expect(planner.headworksNote).toBeNull();
+	});
+
+	it('leaves a card of another kind alone when it shuts', () => {
+		const planner = new Planner();
+		planner.toggleHeadworks();
+		planner.openCard({ kind: 'patch', id: 7, at: [3, 4] });
+		planner.toggleHeadworks();
+		expect(planner.card).toEqual({ kind: 'patch', id: 7, at: [3, 4] });
+	});
+
+	it('shuts when a different yard comes in', () => {
+		const planner = new Planner();
+		planner.showHeadworks(['valve-1'], 'Valve 1, ringed below.');
+		planner.useDemoYard('madrona-yard');
+		expect(planner.headworksOpen).toBe(false);
+		expect(planner.headworksRinged).toEqual([]);
+	});
+});

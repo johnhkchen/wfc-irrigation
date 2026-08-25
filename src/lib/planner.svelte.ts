@@ -57,8 +57,8 @@ import { dist } from './irrigation/geometry.ts';
 import { electricalBom, planElectrical } from './irrigation/electrical.ts';
 import type { ElectricalPlan } from './irrigation/electrical.ts';
 import { emptyManifold } from './irrigation/manifold.ts';
-import { placeHeadworks, planHeadworks } from './irrigation/headworks.ts';
-import type { Headworks, HeadworksPlacement } from './irrigation/headworks.ts';
+import { planHeadworks } from './irrigation/headworks.ts';
+import type { Headworks } from './irrigation/headworks.ts';
 import { materialize } from './irrigation/materialize.ts';
 import type { DripSystem } from './irrigation/components.ts';
 import { DEFAULT_WINDOW, programForPlan } from './irrigation/program.ts';
@@ -478,8 +478,55 @@ export class Planner {
 		})
 	);
 
-	/** Where that assembly lands on the plan, and how big one glyph box is there. */
-	headworksPlacement: HeadworksPlacement = $derived(placeHeadworks(this.yard, this.headworks));
+	/**
+	 * Whether the dock below the plan is showing the whole assembly. Closed by
+	 * default: the schematic is hardware detail, and the plan is about ground.
+	 */
+	headworksOpen = $state(false);
+
+	/**
+	 * Parts of the assembly ringed in the dock, by id — what a glyph on the plan
+	 * pointed at. Empty when nobody pointed.
+	 */
+	headworksRinged = $state.raw<string[]>([]);
+
+	/** Why they are ringed, in plain voice. Null when nobody pointed. */
+	headworksNote = $state.raw<string | null>(null);
+
+	/**
+	 * Open the dock, or put it away again — what its own header does. Closing it
+	 * takes the part card with it: the glyph that card is about has just left
+	 * the screen, and a card pointing at nothing is the thing the slot exists to
+	 * stop.
+	 */
+	toggleHeadworks(): void {
+		if (this.headworksOpen) this.closeHeadworks();
+		else this.headworksOpen = true;
+	}
+
+	/** Put the dock away, and everything that was only true while it was open. */
+	closeHeadworks(): void {
+		this.headworksOpen = false;
+		this.closeCardOf('part');
+		this.#clearRinged();
+	}
+
+	/**
+	 * A glyph on the plan, followed: open the dock and ring the parts it stands
+	 * for. The dock is now the thing talking, so whatever card was up goes away.
+	 */
+	showHeadworks(ids: string[], note: string): void {
+		this.closeCard();
+		this.headworksOpen = true;
+		this.headworksRinged = ids;
+		this.headworksNote = note;
+	}
+
+	/** Nothing is being pointed at any more. */
+	#clearRinged(): void {
+		this.headworksRinged = [];
+		this.headworksNote = null;
+	}
 
 	/**
 	 * What this plan comes to in the five figures a tap move changes — pipe,
@@ -645,6 +692,7 @@ export class Planner {
 		this.#nextZoneNum = 1;
 		this.selectedPlotId = null;
 		this.closeCard();
+		this.closeHeadworks();
 		this.tapBefore = null;
 		this.tapNote = null;
 		this.#targetRaster = null;

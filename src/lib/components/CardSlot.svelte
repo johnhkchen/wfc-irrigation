@@ -140,6 +140,14 @@
 		display: flex;
 		align-items: flex-start;
 		gap: 0.75rem;
+		/*
+		 * Width from the words, not from where the anchor happens to be. An
+		 * absolutely positioned box shrinks to the room left of the container's
+		 * far edge, so a card anchored at the right — which is exactly the card
+		 * that flips back to the left — would otherwise be squeezed to a column
+		 * of one word.
+		 */
+		width: max-content;
 		max-width: min(24rem, calc(100% - 1.2rem));
 		padding: 0.7rem 0.9rem;
 	}

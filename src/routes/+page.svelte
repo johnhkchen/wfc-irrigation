@@ -1,6 +1,7 @@
 <script lang="ts">
 	import ImportPanel from '../lib/components/ImportPanel.svelte';
 	import Legend from '../lib/components/Legend.svelte';
+	import HeadworksDock from '../lib/components/HeadworksDock.svelte';
 	import PlanView from '../lib/components/PlanView.svelte';
 	import Timeline from '../lib/components/Timeline.svelte';
 	import ZoneCard from '../lib/components/ZoneCard.svelte';
@@ -41,6 +42,7 @@
 			<section aria-label="The yard" class="flex flex-col gap-4">
 				<h2 class="section-label">The yard</h2>
 				<PlanView {planner} />
+				<HeadworksDock {planner} />
 				<h2 class="section-label">What lands where</h2>
 				<Legend {planner} />
 				<h2 class="section-label">Across the fortnight</h2>

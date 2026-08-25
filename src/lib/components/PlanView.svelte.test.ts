@@ -188,3 +188,60 @@ describe('moving the tap on the plan', () => {
 		expect(planner.yard.poc).toBe(wasAt);
 	});
 });
+
+/** Wait for the queued solve — the gear only exists once there are valves. */
+function laid(): Promise<void> {
+	return new Promise((resolve) =>
+		requestAnimationFrame(() => setTimeout(() => setTimeout(resolve, 0), 0))
+	);
+}
+
+describe('the gear left standing on the plan', () => {
+	it('keeps the timer and the valve boxes, and nothing else of the assembly', async () => {
+		const planner = bareBoard();
+		await laid();
+		render(PlanView, { planner });
+
+		await expect
+			.element(page.getByRole('button', { name: /^Timer — on the wall by the tap/ }))
+			.toBeInTheDocument();
+		await expect.element(page.getByText('Timer').first()).toBeInTheDocument();
+		// The schematic itself is in the dock now: no card for a part opens here.
+		await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+	});
+
+	it('follows the timer down to the dock, ringing the timer there', async () => {
+		const planner = bareBoard();
+		await laid();
+		render(PlanView, { planner });
+
+		await page.getByRole('button', { name: /^Timer — on the wall by the tap/ }).click();
+		expect(planner.headworksOpen).toBe(true);
+		expect(planner.headworksRinged).toEqual(['timer']);
+		expect(planner.headworksNote).not.toBeNull();
+	});
+
+	it('follows a valve box down to the valves that live in it', async () => {
+		const planner = bareBoard();
+		await laid();
+		render(PlanView, { planner });
+
+		const box = page.getByRole('button', { name: /valve box|^Valves? /i }).first();
+		await box.click();
+		expect(planner.headworksOpen).toBe(true);
+		expect(planner.headworksRinged.length).toBeGreaterThan(0);
+		for (const id of planner.headworksRinged) expect(id).toMatch(/^valve-\d+$/);
+	});
+
+	it('opens the gear from the keyboard too', async () => {
+		const planner = bareBoard();
+		await laid();
+		render(PlanView, { planner });
+
+		const timer = page.getByRole('button', { name: /^Timer — on the wall by the tap/ });
+		(timer.element() as SVGElement).focus();
+		await userEvent.keyboard('{Enter}');
+		expect(planner.headworksOpen).toBe(true);
+		expect(planner.headworksRinged).toEqual(['timer']);
+	});
+});

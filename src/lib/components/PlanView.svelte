@@ -14,6 +14,8 @@
 		ringCentroid,
 		structureWalls,
 		nearestOnRing,
+		placeTimer,
+		HEADWORKS_GLYPHS,
 		valveBoxOf
 	} from '#lib';
 	import type {
@@ -26,11 +28,10 @@
 		Vec2,
 		Yard
 	} from '#lib';
-	import type { HeadworksPart, TapDeltaRow, TapWall } from '#lib';
+	import type { TapDeltaRow, TapWall } from '#lib';
 	import { Planner, plantable } from '../planner.svelte.ts';
 	import { PLANTING_GLYPHS, PLANTING_LABELS } from '../planting.ts';
 	import CardSlot from './CardSlot.svelte';
-	import HeadworksStrip from './HeadworksStrip.svelte';
 	import PipeRun from './PipeRun.svelte';
 
 	let { planner, yard: given }: { planner: Planner; yard?: Yard } = $props();
@@ -171,13 +172,6 @@
 				})
 	);
 
-	/**
-	 * How wide a valve box is drawn, meters. A jumbo box is about 0.6 × 0.4 m of
-	 * lid, which is what this draws — small enough to sit under the headworks
-	 * panel without competing with it.
-	 */
-	const VALVE_BOX_M = 0.6;
-
 	/** Straight-line distance, meters — what a supply run costs as the crow flies. */
 	const spanM = (a: Vec2, b: Vec2): number => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
@@ -315,63 +309,68 @@
 		}
 	}
 
+	// -----------------------------------------------------------------------
+	// The gear at the tap, as much of it as belongs on the plan
+	// -----------------------------------------------------------------------
+
 	/**
-	 * Where a part of the assembly stands in plan meters — the strip is laid in
-	 * its own units, and the card has to hang beside the glyph as drawn.
+	 * How wide a valve box is drawn, meters. A jumbo box is about 0.6 × 0.4 m of
+	 * lid, which is what this draws.
 	 */
-	function partAt(part: HeadworksPart): Vec2 {
-		const { origin, unitM } = planner.headworksPlacement;
-		return [origin[0] + part.at[0] * unitM, origin[1] + part.at[1] * unitM];
+	const VALVE_BOX_M = 0.6;
+
+	/** Side of the timer box on the wall, meters — a controller is about this. */
+	const TIMER_BOX_M = 0.62;
+
+	/** Where the controller hangs: on the wall beside the tap (tap.ts). */
+	const timerAt = $derived(preview ? null : placeTimer(yard));
+
+	/**
+	 * The valves on the plan, one glyph per box in the ground — not one per
+	 * valve. Eight labelled valves is a schematic, and the schematic is in the
+	 * dock now; what stands on the ground is the box you would kneel at.
+	 */
+	const valveBoxes: Array<{ id: string; at: Vec2; word: string; label: string; parts: string[] }> =
+		$derived(
+			preview
+				? []
+				: planner.manifold.boxes.map((box) => {
+						/**
+						 * Which timer slots live in this box. They are not a run — the
+						 * manifold puts whichever valves dig least together — so they are
+						 * listed, never abbreviated to a range that would claim valves in
+						 * the other box.
+						 */
+						const numbers = box.stationIds
+							.map((id) => planner.stations.findIndex((station) => station.id === id) + 1)
+							.filter((n) => n > 0)
+							.sort((a, b) => a - b);
+						const word =
+							numbers.length === 0
+								? 'Valve box'
+								: numbers.length === 1
+									? `Valve ${numbers[0]}`
+									: `Valves ${numbers.join(', ')}`;
+						return {
+							id: box.id,
+							at: box.at,
+							word,
+							label: `${word} — in a box in the ground; open the headworks to see them`,
+							parts: numbers.map((n) => `valve-${n}`)
+						};
+					})
+		);
+
+	/** Follow a glyph on the plan down to the assembly it is part of. */
+	function showGear(ids: string[], note: string): void {
+		planner.showHeadworks(ids, note);
 	}
 
-	/** The part of the assembly at the tap whose card is open, if that is the card. */
-	const pickedPart: HeadworksPart | null = $derived.by(() => {
-		const card = planner.card;
-		if (card?.kind !== 'part') return null;
-		return planner.headworks.parts.find((part) => part.id === card.id) ?? null;
-	});
-
-	/** Open a part's card, or put it away again if it was the one showing. */
-	function pickPart(part: HeadworksPart, opener: Element): void {
-		planner.toggleCard({ kind: 'part', id: part.id, at: partAt(part) }, opener);
+	function onGearKeydown(event: KeyboardEvent, ids: string[], note: string): void {
+		if (event.key !== 'Enter' && event.key !== ' ') return;
+		event.preventDefault();
+		showGear(ids, note);
 	}
-
-	/**
-	 * The panel the assembly sits on, plan meters. It is a drawn object rather
-	 * than more ground: eight labelled valves take real room, and a panel says
-	 * "this is the gear, not another bed" at a glance. A leader ties it back to
-	 * the tap it belongs to.
-	 */
-	const panel = $derived.by(() => {
-		const { origin, unitM } = planner.headworksPlacement;
-		const pad = 0.3 * unitM;
-		const [w, h] = yard.size;
-		const x0 = Math.max(0, origin[0] - pad);
-		const y0 = Math.max(0, origin[1] - pad);
-		const x1 = Math.min(w, origin[0] + planner.headworks.size[0] * unitM + pad);
-		const y1 = Math.min(h, origin[1] + planner.headworks.size[1] * unitM + pad);
-		return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, r: 0.3 * unitM };
-	});
-
-	/** Where the leader meets the panel: the point on its border nearest the tap. */
-	const leader = $derived.by((): Vec2 => {
-		const [px, py] = yard.poc;
-		return [
-			Math.min(panel.x + panel.w, Math.max(panel.x, px)),
-			Math.min(panel.y + panel.h, Math.max(panel.y, py))
-		];
-	});
-
-	/**
-	 * What the parts list calls that part — the list itself, looked up, never a
-	 * second copy of the words. A part the list does not buy on its own line
-	 * (the backflow, before any drip zone exists) says so instead.
-	 */
-	const pickedLine = $derived.by(() => {
-		const item = pickedPart?.bomItem;
-		if (item === undefined) return null;
-		return planner.bom.find((line) => line.item === item) ?? null;
-	});
 
 	// -----------------------------------------------------------------------
 	// Ground that must not be dug up
@@ -600,10 +599,9 @@
 	const card = $derived.by(() => {
 		const open = preview ? null : planner.card;
 		if (!open) return null;
-		if (open.kind === 'part') {
-			const part = pickedPart;
-			return part ? { kind: 'part' as const, label: part.label, at: partAt(part) } : null;
-		}
+		// A part of the assembly says its piece in the dock below the plan, where
+		// the assembly itself is now — see HeadworksDock.
+		if (open.kind === 'part') return null;
 		if (open.kind === 'patch') {
 			const patch = planner.pickedPatch;
 			return patch
@@ -981,19 +979,6 @@
 							/>
 						{/each}
 					{/each}
-					<!-- where the valves live: a box on the ground, drawn as a box -->
-					{#each planner.manifold.boxes as box (box.id)}
-						<rect
-							x={f(box.at[0] - VALVE_BOX_M / 2)}
-							y={f(box.at[1] - VALVE_BOX_M * 0.35)}
-							width={f(VALVE_BOX_M)}
-							height={f(VALVE_BOX_M * 0.7)}
-							rx="0.08"
-							fill="var(--clay-surface-raised)"
-							stroke="var(--clay-ink)"
-							stroke-width="0.05"
-						/>
-					{/each}
 				</g>
 			{/if}
 
@@ -1191,50 +1176,60 @@
 			{/if}
 
 			<!--
-				The gear at the tap. Laid out in strip units by headworks.ts and put
-				beside the point of connection here — the one transform between the
-				assembly's own units and plan meters.
+				What is left of the gear on the plan: the timer on the wall and the
+				valve boxes in the ground. The schematic itself lives in the dock
+				below (HeadworksDock) — a panel of eight labelled valves floating
+				over the middle of the yard hid the very plan it was explaining.
+				Following a glyph here opens that dock and rings what it stands for.
 			-->
 			{#if !preview && planner.headworks.parts.length > 0}
-				{@const place = planner.headworksPlacement}
-				<line
-					class="leader"
-					pointer-events="none"
-					x1={f(yard.poc[0])}
-					y1={f(yard.poc[1])}
-					x2={f(leader[0])}
-					y2={f(leader[1])}
-					stroke="var(--clay-ink)"
-					stroke-width="0.07"
-					stroke-dasharray="0.3 0.22"
-				/>
-				<!--
-					The panel is drawn paper, not a target: the parts on it answer for
-					themselves, so it must not stand between the pointer and the ground
-					it happens to cover.
-				-->
-				<rect
-					class="panel"
-					pointer-events="none"
-					x={f(panel.x)}
-					y={f(panel.y)}
-					width={f(panel.w)}
-					height={f(panel.h)}
-					rx={f(panel.r)}
-					fill="var(--clay-surface)"
-					fill-opacity="0.94"
-					stroke="var(--clay-border)"
-					vector-effect="non-scaling-stroke"
-				/>
-				<g transform="translate({f(place.origin[0])} {f(place.origin[1])}) scale({f(place.unitM)})">
-					<HeadworksStrip
-						works={planner.headworks}
-						picked={pickedPart?.id ?? null}
-						tooltips={!planner.cardOpen}
-						zoneColor={(zoneId) => planner.zoneColor(zoneId).hex}
-						onpick={pickPart}
+				{#snippet gearBox(w: number, h: number, glyph: string, word: string)}
+					<rect
+						class="gear-box"
+						x={f(-w / 2)}
+						y={f(-h / 2)}
+						width={f(w)}
+						height={f(h)}
+						rx="0.12"
+						fill="var(--clay-surface-raised)"
+						stroke="var(--clay-ink)"
+						stroke-width="0.055"
 					/>
-				</g>
+					<text class="gear-mark" text-anchor="middle" font-size={f(h * 0.55)}>{glyph}</text>
+					<text class="gear-word" y={f(h / 2 + 0.42)} text-anchor="middle">{word}</text>
+				{/snippet}
+
+				{#if timerAt}
+					{@const note = 'Ringed below: the timer — the one on the wall by the tap.'}
+					<g
+						class="gear"
+						transform="translate({f(timerAt[0])} {f(timerAt[1])})"
+						role="button"
+						tabindex="0"
+						aria-label="Timer — on the wall by the tap; open the headworks"
+						onclick={() => showGear(['timer'], note)}
+						onkeydown={(event) => onGearKeydown(event, ['timer'], note)}
+					>
+						{#if !planner.cardOpen}<title>The gear at the tap — open the headworks</title>{/if}
+						{@render gearBox(TIMER_BOX_M, TIMER_BOX_M, HEADWORKS_GLYPHS.timer, 'Timer')}
+					</g>
+				{/if}
+
+				{#each valveBoxes as box (box.id)}
+					{@const note = `Ringed below: ${box.word} — what lives in that box in the ground.`}
+					<g
+						class="gear"
+						transform="translate({f(box.at[0])} {f(box.at[1])})"
+						role="button"
+						tabindex="0"
+						aria-label="{box.label}; open the headworks"
+						onclick={() => showGear(box.parts, note)}
+						onkeydown={(event) => onGearKeydown(event, box.parts, note)}
+					>
+						{#if !planner.cardOpen}<title>The gear at the tap — open the headworks</title>{/if}
+						{@render gearBox(VALVE_BOX_M, VALVE_BOX_M * 0.7, HEADWORKS_GLYPHS.valve, box.word)}
+					</g>
+				{/each}
 			{/if}
 			<!-- the box being dragged out right now -->
 			{#if draw}
@@ -1276,20 +1271,6 @@
 							>{PLANTING_GLYPHS[planner.pickedPatch.class]}</span
 						>{planner.pickedPatchNote}
 					</p>
-				{:else if card.kind === 'part' && pickedPart}
-					<p class="what">
-						<span class="glyph-chip" aria-hidden="true">{pickedPart.glyph}</span>{pickedPart.label}
-					</p>
-					{#if pickedLine}
-						<p class="line">
-							<strong>{pickedLine.item}</strong> — {pickedLine.spec}. Buy {pickedLine.quantity}{pickedLine.unit ===
-							'm'
-								? ' m'
-								: ''}.
-						</p>
-					{:else}
-						<p class="line">Not a line of its own on the parts list — it comes with the kit.</p>
-					{/if}
 				{:else if card.kind === 'tap-delta' && planner.tapDelta}
 					<p class="what">{planner.tapDelta.sentence}</p>
 					{#if planner.tapNote}
@@ -1436,15 +1417,6 @@
 		font-size: 0.82rem;
 		color: var(--clay-ink-soft);
 	}
-	.line {
-		margin: 0.25rem 0 0;
-		font-size: 0.82rem;
-		line-height: 1.4;
-		color: var(--clay-ink-soft);
-	}
-	.line strong {
-		color: var(--clay-ink);
-	}
 	.glyph-chip {
 		margin-right: 0.4em;
 		font-size: 1.05em;
@@ -1538,6 +1510,30 @@
 		stroke-width: 0.22px;
 		stroke-linecap: round;
 		stroke-dasharray: 0.7px 0.35px;
+	}
+
+	/* The gear left standing on the plan: the timer, and the valve boxes. */
+	.gear {
+		cursor: pointer;
+	}
+	.gear:focus-visible {
+		outline: none;
+	}
+	.gear:focus-visible .gear-box {
+		stroke: var(--clay-primary);
+		stroke-width: 3px;
+		vector-effect: non-scaling-stroke;
+	}
+	.gear-mark {
+		font-family: var(--clay-font-body);
+		fill: var(--clay-ink);
+		dominant-baseline: central;
+	}
+	.gear-word {
+		font-family: var(--clay-font-body);
+		font-size: 0.44px;
+		font-weight: 700;
+		fill: var(--clay-ink);
 	}
 
 	.tap {
