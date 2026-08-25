@@ -13,6 +13,8 @@
  *   (first vertex is not repeated at the end).
  */
 
+import type { Terrain } from './terrain';
+
 export type Vec2 = readonly [number, number];
 
 /** Simple polygon boundary: ordered vertices, first not repeated at the end. */
@@ -76,6 +78,12 @@ export interface Yard {
 	 * from it (see supply.ts) instead of trusting `supplyLpm`.
 	 */
 	supply?: SupplyMeasurement;
+	/**
+	 * The lay of the land. Absent means flat — there is no zero-filled default
+	 * terrain, so every module can treat `terrain === undefined` as "no slope
+	 * to worry about".
+	 */
+	terrain?: Terrain;
 	soil: SoilTexture;
 }
 
