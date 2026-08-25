@@ -111,6 +111,15 @@ export {
 	SEARCH_STEP_HOURS
 } from './irrigation/recommend';
 export { NOOP_PROFILER, ROOT_SPAN, makeProfiler, report } from './irrigation/profile';
+export {
+	flattenSpans,
+	formatLongestPath,
+	formatReport,
+	formatSpanTable,
+	ms,
+	reportRows
+} from './irrigation/profile-text';
+export type { SpanRow } from './irrigation/profile-text';
 export type {
 	CollectingProfiler,
 	ProfileReport,
