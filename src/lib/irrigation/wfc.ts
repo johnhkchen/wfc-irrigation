@@ -26,6 +26,7 @@ import { E, N, S, W } from './types';
 import { EMITTER_LPH, EMITTER_SPACING_M, MAX_RUN_M } from './catalog';
 import { dist, makeRng, pointInRing, ringCentroid } from './geometry';
 import { elevationAt } from './terrain';
+import { tapeHeaderAnchor } from './tape';
 
 export interface DripInput {
 	zoneId: string;
@@ -245,7 +246,26 @@ export function buildDripInput(
 	const emitterSet = new Set<number>();
 	for (const plot of yard.plots) {
 		if (!zone.plotIds.includes(plot.id)) continue;
-		if (plot.kind === 'bed') {
+		if (plot.kind === 'bed' && (plot.raisedCm ?? 0) > 0) {
+			// A raised bed is laid out in tape (tape.ts), not solved cell by cell:
+			// the rows are already decided by the bed's long axis. All the solver
+			// owes it is supply, so the whole bed collapses to ONE required cell —
+			// the in-bed cell nearest where the header connects.
+			const anchor = tapeHeaderAnchor(plot, yard);
+			let best = -1,
+				bestD = Infinity;
+			for (let r = 0; r < rows; r++)
+				for (let c = 0; c < cols; c++) {
+					const p = center(c, r);
+					if (!pointInRing(p, plot.ring)) continue;
+					const d = dist(p, anchor);
+					if (d < bestD) {
+						bestD = d;
+						best = r * cols + c;
+					}
+				}
+			if (best >= 0) emitterSet.add(best);
+		} else if (plot.kind === 'bed') {
 			for (let r = 0; r < rows; r++)
 				for (let c = 0; c < cols; c++)
 					if (pointInRing(center(c, r), plot.ring)) emitterSet.add(r * cols + c);

@@ -135,16 +135,27 @@ describe('validateNetwork', () => {
 	});
 });
 
+/**
+ * The sample yard with its fence bed dropped to grade. The bed in the fixture
+ * is raised, and a raised bed is laid out in tape rows instead (tape.ts) — the
+ * solver only carries supply to its header. Everything below is about the
+ * cell-by-cell path, which is what a bed at grade still gets.
+ */
+const atGradeYard: Yard = {
+	...sampleYard,
+	plots: sampleYard.plots.map((p) => (p.id === 'fence-bed' ? { ...p, raisedCm: 0 } : p))
+};
+
 describe('buildDripInput + solveDrip on the sample yard', () => {
-	it('covers the fence bed densely and solves it', { timeout: 30_000 }, () => {
+	it('covers a fence bed at grade densely and solves it', { timeout: 30_000 }, () => {
 		const zone = sampleZones.find((z) => z.id === 'z-bed')!;
-		const input = buildDripInput(zone, sampleYard);
+		const input = buildDripInput(zone, atGradeYard);
 		expect(input.grid.cellM).toBeCloseTo(0.4, 9); // loam spacing
 		expect(input.grid.cols).toBe(75);
 		expect(input.grid.rows).toBe(50);
 
 		// Every cell whose center lies inside the bed ring must be an emitter.
-		const bed = sampleYard.plots.find((p) => p.id === 'fence-bed')!;
+		const bed = atGradeYard.plots.find((p) => p.id === 'fence-bed')!;
 		const expected = new Set<string>();
 		for (let r = 0; r < 50; r++)
 			for (let c = 0; c < 75; c++) {
@@ -258,7 +269,7 @@ describe('slope-aware weight shaping', () => {
 		// and seed 1 must land on exactly the network it landed on before slope
 		// shaping existed.
 		const zone = sampleZones.find((z) => z.id === 'z-bed')!;
-		const input = buildDripInput(zone, sampleYard, { seed: 1 });
+		const input = buildDripInput(zone, atGradeYard, { seed: 1 });
 		expect(input.perCellWeight).toBeUndefined();
 		const net = solveDrip(input)!;
 		expect(net.tubingM).toBeCloseTo(198.4, 9);
