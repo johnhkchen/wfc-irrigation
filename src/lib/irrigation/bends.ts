@@ -15,9 +15,13 @@
  *   minimum bend radius is about ten diameters (≈ 0.14 m), which fits inside a
  *   0.4 m cell with room to spare. One isolated turn is therefore a **swept
  *   bend** — counted, not bought. What poly cannot do is zigzag: two turn
- *   cells back to back (a staircase kink) crush the tubing, so every turn in
- *   such a **kink chain** keeps its elbow and the system is noted, because the
- *   honest fix is a re-route, not a bag of elbows.
+ *   cells back to back that turn OPPOSITE ways (a staircase kink) crush the
+ *   tubing, so every turn in such a **kink chain** keeps its elbow and the
+ *   system is noted, because the honest fix is a re-route, not a bag of elbows.
+ *   Corner after corner the SAME way is not a kink — it is a curve, and a
+ *   curve is free: flexible dripline laid round a bend takes no fittings at
+ *   all, which is the whole reason a curved bed is worth laying in contour
+ *   rows (strips.ts). {@link turnSign} is where that distinction lives.
  * - **`feeder-6mm`** micro tubing and **`drip-tape`** bend freely at this
  *   scale — no fitting, and nothing worth counting either.
  *
@@ -70,6 +74,17 @@ export function minBendRadiusM(cls: PipeClass): number {
 const EPS_M = 1e-9;
 
 /**
+ * How far a corner has to turn before it counts as a corner at all, degrees.
+ *
+ * A polyline read off a raster, a contour or a taut pull wobbles by a fraction
+ * of a degree from one point to the next, and two of those wobbles pointing
+ * opposite ways are not a staircase — they are the same straight-enough run
+ * measured twice. Five degrees is well under anything a person would call a
+ * bend and well over the noise.
+ */
+export const KINK_MIN_TURN_DEG = 5;
+
+/**
  * The turns rigid PVC is sold in: **22.5°, 45° and 90°**. There is no such
  * thing as a 31° PVC elbow, so a 31° turn is plumbed as the nearest one that
  * exists — or, when a pair lands closer, as two fittings back to back (the
@@ -116,6 +131,24 @@ export function snapTurnToFittings(turnDeg: number): SnappedTurn {
 		}
 	}
 	return best;
+}
+
+/**
+ * WHICH WAY a run turns between two legs: `1` clockwise on screen, `-1`
+ * counter-clockwise, `0` for no turn at all (y is down, see types.ts).
+ *
+ * The sign is what separates a CURVE from a ZIGZAG, and flexible-enough pipe
+ * cares about nothing else at cell scale. A staircase alternates — left,
+ * right, left — and crushes the tubing between two corners that fight each
+ * other. A curve turns the same way corner after corner, which is what poly
+ * and tape do for free in a bed that bends; a contour row is nothing but that,
+ * corner after corner after corner (see the curved mode in strips.ts).
+ */
+export function turnSign(inbound: Vec2, outbound: Vec2): number {
+	const cross = inbound[0] * outbound[1] - inbound[1] * outbound[0];
+	if (cross > EPS_M) return 1;
+	if (cross < -EPS_M) return -1;
+	return 0;
 }
 
 /** How far a direction turns between two legs, degrees in [0, 180]. */
@@ -256,12 +289,29 @@ export function classifyTautCorners(
 	const legM = (i: number): number =>
 		Math.hypot(points[i + 1][0] - points[i][0], points[i + 1][1] - points[i][1]);
 
-	// A corner sitting a cell or less from the corner before it is the same
-	// staircase kink the parts list keeps elbows for; the chain is named by its
-	// most upstream corner so one run reads one way.
+	const legOf = (i: number): Vec2 => [
+		points[i + 1][0] - points[i][0],
+		points[i + 1][1] - points[i][1]
+	];
+	const signAt = (i: number): number => turnSign(legOf(i - 1), legOf(i));
+
+	// A corner sitting a cell or less from the corner before it and turning the
+	// OTHER WAY is the staircase kink the parts list keeps elbows for; the chain
+	// is named by its most upstream corner so one run reads one way. Two close
+	// corners turning the SAME way are a curve, which is the one thing poly and
+	// tape do for nothing — see `turnSign`.
 	const chainRoot: number[] = [];
 	for (let i = 1; i < points.length - 1; i++) {
-		chainRoot[i] = i > 1 && legM(i - 1) <= cellM + EPS_M ? chainRoot[i - 1] : i;
+		const real = (k: number): boolean =>
+			deflectionAt(points[k - 1], points[k], points[k + 1]) >= KINK_MIN_TURN_DEG;
+		const kinked =
+			i > 1 &&
+			legM(i - 1) <= cellM + EPS_M &&
+			real(i) &&
+			real(i - 1) &&
+			signAt(i) !== 0 &&
+			signAt(i) === -signAt(i - 1);
+		chainRoot[i] = kinked ? chainRoot[i - 1] : i;
 	}
 	const chainSize = new Map<number, number>();
 	for (let i = 1; i < points.length - 1; i++)
@@ -342,6 +392,16 @@ export function applyBendRules(system: DripSystem, cellM: number): DripSystem {
 	// -- Kink chains. Two turn cells are connected when the run between them is
 	//    a single cell long, so an elbow fed by a one-cell segment that leaves
 	//    another elbow of the same class continues that elbow's chain.
+	/** Which way a fitting turns, read off the pipe that arrives and leaves. */
+	const signOf = (id: string): number => {
+		const feed = feedOf.get(id);
+		const out = leaveOf.get(id);
+		if (!feed || !out) return 0;
+		return turnSign(
+			[feed.to[0] - feed.from[0], feed.to[1] - feed.from[1]],
+			[out.to[0] - out.from[0], out.to[1] - out.from[1]]
+		);
+	};
 	const upstreamElbow = new Map<string, string>();
 	for (const f of elbows) {
 		const seg = feedOf.get(f.id);
@@ -352,6 +412,11 @@ export function applyBendRules(system: DripSystem, cellM: number): DripSystem {
 		const parent = fittingById.get(up.id);
 		if (parent?.kind !== 'elbow') continue;
 		if (feedOf.get(parent.id)?.class !== seg.class) continue;
+		// Two corners a cell apart turning the same way are a CURVE, not a
+		// staircase — poly and tape sweep that for nothing, which is exactly what
+		// a contour row in a curved bed is made of (strips.ts, curved mode).
+		const sign = signOf(f.id);
+		if (sign === 0 || sign !== -signOf(parent.id)) continue;
 		upstreamElbow.set(f.id, parent.id);
 	}
 
