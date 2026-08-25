@@ -43,10 +43,11 @@ import { PIPE_CLASSES } from './components';
 import type { Station } from './stations';
 import type { DripInput } from './wfc';
 import { solveDrip } from './wfc';
+import type { OpenGround } from './trenches';
+import { openGround, openGroundMask, recordTrench, trenchLedger } from './trenches';
 import { diggableMask } from './keep-out';
 import { reachableMask } from './reach';
 import { dist } from './geometry';
-import { E, N, S, W } from './types';
 
 /** Liters/hour in one liter/minute — stations are labeled Lpm, the solver reads Lph. */
 const LPH_PER_LPM = 60;
@@ -136,6 +137,14 @@ export interface ManifoldOptions {
 	nearTapM?: number;
 	/** Solver seed; a new seed is a new mainline route ("reshuffle"). */
 	seed?: number;
+	/**
+	 * The yard's open ground (trenches.ts). The mainline is the first thing
+	 * dug, so it usually arrives empty and leaves holding the legs it routed —
+	 * which is what every later run reads to find the corridor. Passing one in
+	 * is how the yard's networks come to share a trench at all; leaving it out
+	 * routes the mainline exactly as T-009-02 did.
+	 */
+	openGround?: OpenGround;
 }
 
 // ---------------------------------------------------------------------------
@@ -361,7 +370,8 @@ export function buildMainlineInput(
 	from: { col: number; row: number },
 	to: { col: number; row: number },
 	carriedLph: number,
-	seed?: number
+	seed?: number,
+	ground?: OpenGround
 ): DripInput {
 	const input: DripInput = {
 		zoneId: 'mainline',
@@ -373,6 +383,9 @@ export function buildMainlineInput(
 		emitterLph: 0
 	};
 	if (seed !== undefined) input.seed = seed;
+	// The second leg follows the first: box to box is ground the tap leg may
+	// already have opened, and there is no reason to dig beside it.
+	if (ground) input.openGround = openGroundMask(ground, grid);
 	return input;
 }
 
@@ -386,7 +399,8 @@ function routeLeg(
 	to: { col: number; row: number },
 	carriedLph: number,
 	seed: number | undefined,
-	notes: string[]
+	notes: string[],
+	ground?: OpenGround
 ): MainlineRun {
 	if (from.col === to.col && from.row === to.row) {
 		notes.push(
@@ -394,7 +408,8 @@ function routeLeg(
 		);
 		return { fromId, toId, net: null, lengthM: 0 };
 	}
-	const net = solveDrip(buildMainlineInput(grid, passable, from, to, carriedLph, seed));
+	const net = solveDrip(buildMainlineInput(grid, passable, from, to, carriedLph, seed, ground));
+	if (ground) recordTrench(ground, MAINLINE_LABEL, net);
 	if (!net) {
 		notes.push(
 			`No trench from ${fromId} reaches ${toId} within ` +
@@ -515,7 +530,8 @@ export function planManifold(
 			boxes[0].cell,
 			carriedLph,
 			opts.seed,
-			notes
+			notes,
+			opts.openGround
 		)
 	];
 	if (boxes.length > 1) {
@@ -529,7 +545,8 @@ export function planManifold(
 				boxes[1].cell,
 				carriedLph,
 				opts.seed,
-				notes
+				notes,
+				opts.openGround
 			)
 		);
 	}
@@ -604,10 +621,6 @@ export function mainlineM(manifold: Manifold): number {
 // Trench meters — the ground actually opened, counted once
 // ---------------------------------------------------------------------------
 
-const DIR_BITS = [N, E, S, W] as const;
-const DC = [0, 1, 0, -1] as const;
-const DR = [-1, 0, 1, 0] as const;
-
 /**
  * Meters of ground opened by a set of runs laid on the SAME raster, counting a
  * meter shared by two runs once.
@@ -621,32 +634,18 @@ export function sharedTrenchM(
 	grid: GridSpec,
 	nets: readonly (DripNetwork | null | undefined)[]
 ): number {
-	const edges = new Set<string>();
-	for (const net of nets) {
-		if (!net) continue;
-		if (
-			net.grid.cellM !== grid.cellM ||
-			net.grid.origin[0] !== grid.origin[0] ||
-			net.grid.origin[1] !== grid.origin[1]
-		) {
-			continue;
-		}
-		for (const cell of net.cells) {
-			for (let d = 0; d < 4; d++) {
-				if (!(cell.connections & DIR_BITS[d])) continue;
-				const nc = cell.col + DC[d];
-				const nr = cell.row + DR[d];
-				// Name each edge from its lower end, so both cells agree on it.
-				const [aC, aR, bC, bR] =
-					nr < cell.row || (nr === cell.row && nc < cell.col)
-						? [nc, nr, cell.col, cell.row]
-						: [cell.col, cell.row, nc, nr];
-				edges.add(`${aC},${aR}>${bC},${bR}`);
-			}
-		}
-	}
-	return edges.size * grid.cellM;
+	const ground = openGround(grid);
+	// Nameless: this is the total, and only the ledger in trenches.ts cares
+	// which run is in which meter.
+	for (const net of nets) recordTrench(ground, 'a run', net);
+	return trenchLedger(ground).totalM;
 }
+
+/** What the mainline is called when the parts list names who shares a trench. */
+export const MAINLINE_LABEL = 'the mainline';
+
+/** What the wire in that same trench is called. */
+export const WIRE_LABEL = 'the valve wire';
 
 /** The one sentence the parts list says about trench meters. */
 export const TRENCH_SHARED_NOTE = 'pipe and wire share the trench';

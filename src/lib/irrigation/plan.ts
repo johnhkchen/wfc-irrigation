@@ -5,6 +5,12 @@
  * solved rather than templated — the sprinkler valves get laterals run out to
  * their heads by that same solver, and everything then flows through the one
  * water analysis.
+ *
+ * The yard is dug in ONE sequence, not network by network in isolation
+ * (T-011-03): the mainline first, then the sprinkler valves thirstiest first,
+ * then the drip zones — and every run after the first is handed the ground its
+ * predecessors opened (trenches.ts) so it can share a trench instead of
+ * digging its own a cell away.
  */
 import type { DripNetwork, Hydrozone, IrrigationPlan, SprinklerLayout, Yard } from './types';
 import { layoutSprinklerZone } from './heads';
@@ -12,7 +18,8 @@ import { buildDripInput, solveDrip } from './wfc';
 import { analyze } from './analysis';
 import { buildStations } from './stations';
 import { lateralStations, routeLaterals } from './laterals';
-import { planManifold } from './manifold';
+import { planManifold, trenchGrid } from './manifold';
+import { openGround, openGroundMask, recordTrench } from './trenches';
 import { effectiveSupplyLpm } from './supply';
 
 export interface PlanOptions {
@@ -22,32 +29,86 @@ export interface PlanOptions {
 
 export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}): IrrigationPlan {
 	const sprinklers: SprinklerLayout[] = [];
-	const dripNets: DripNetwork[] = [];
+	const dripZones: Hydrozone[] = [];
 	for (const zone of zones) {
 		if (zone.plotIds.length === 0) continue;
-		if (zone.method === 'drip') {
-			const input = buildDripInput(zone, yard, { seed: opts.seed });
-			const net = solveDrip(input);
-			if (net) dripNets.push(net);
-			// An unsolvable zone simply produces no network; analyze() notes that it waters nothing.
-		} else {
-			sprinklers.push(layoutSprinklerZone(zone, yard));
-		}
+		if (zone.method === 'drip') dripZones.push(zone);
+		else sprinklers.push(layoutSprinklerZone(zone, yard));
 	}
+
+	// The drip zones are routed LAST, because a drip line should be the one
+	// following corridors rather than the one choosing them. But the valves
+	// have to be cut and boxed before anything can be routed at all, and a drip
+	// zone's valves are cut off its own network — so the drip zones are solved
+	// once here, cold, purely to answer "how many valves, and where". Those
+	// first networks are thrown away below unless the sharing pass would change
+	// the valve cut, which nothing downstream would survive.
+	const coldDrip: DripNetwork[] = [];
+	for (const zone of dripZones) {
+		const net = solveDrip(buildDripInput(zone, yard, { seed: opts.seed }));
+		if (net) coldDrip.push(net);
+		// An unsolvable zone simply produces no network; analyze() notes that it waters nothing.
+	}
+
 	// Laterals need to know which heads share a valve, so the stations are cut
 	// here and routed here. They are cheap and fully determined by the layout —
 	// a caller that wants the stations themselves calls buildStations and gets
 	// the same answer.
-	const stations = buildStations(sprinklers, dripNets, effectiveSupplyLpm(yard), opts.seed ?? 1);
+	const stations = buildStations(sprinklers, coldDrip, effectiveSupplyLpm(yard), opts.seed ?? 1);
+
+	// One record of open ground for the whole yard, on the trench raster, filled
+	// in the order the trencher would actually work.
+	const ground = openGround(trenchGrid(yard));
+
 	// The manifold comes before the laterals, not after: a station's run opens
 	// at the valve box its own solenoid sits in, so the boxes have to be placed
 	// and the mainline routed before there is anywhere for a lateral to start.
-	const manifold = planManifold(stations, sprinklers, dripNets, yard, { seed: opts.seed });
+	const manifold = planManifold(stations, sprinklers, coldDrip, yard, {
+		seed: opts.seed,
+		openGround: ground
+	});
 	const laterals = routeLaterals(lateralStations(stations, sprinklers), yard, {
 		seed: opts.seed,
-		manifold
+		manifold,
+		openGround: ground
 	});
 
-	const report = analyze(yard, zones, sprinklers, dripNets);
-	return { yard, zones, sprinklers, dripNets, laterals, manifold, report };
+	// Now the drip, over ground the pipe crews have already opened.
+	const dripNets: DripNetwork[] = [];
+	for (const zone of dripZones) {
+		const input = buildDripInput(zone, yard, { seed: opts.seed });
+		input.openGround = openGroundMask(ground, input.grid);
+		const net = solveDrip(input);
+		if (net) {
+			recordTrench(ground, `the ${zone.id} drip line`, net);
+			dripNets.push(net);
+		}
+	}
+
+	// The valves were cut off the cold networks and the boxes placed for those
+	// valves. If routing over shared ground moved the cut — a different number
+	// of drip valves, or different names — the manifold in hand is a manifold
+	// for valves that no longer exist, and the honest answer is to ship the
+	// cold networks instead. The sharing is worth having; it is not worth a
+	// plan whose parts disagree with each other.
+	const shipped = sameValveCut(sprinklers, coldDrip, dripNets, yard, opts) ? dripNets : coldDrip;
+
+	const report = analyze(yard, zones, sprinklers, shipped);
+	return { yard, zones, sprinklers, dripNets: shipped, laterals, manifold, report };
+}
+
+/** Whether two sets of drip networks cut the same valves, by id and in order. */
+function sameValveCut(
+	sprinklers: readonly SprinklerLayout[],
+	cold: readonly DripNetwork[],
+	shared: readonly DripNetwork[],
+	yard: Yard,
+	opts: PlanOptions
+): boolean {
+	if (cold.length !== shared.length) return false;
+	const ids = (nets: readonly DripNetwork[]): string =>
+		buildStations([...sprinklers], [...nets], effectiveSupplyLpm(yard), opts.seed ?? 1)
+			.map((station) => station.id)
+			.join(' ');
+	return ids(cold) === ids(shared);
 }

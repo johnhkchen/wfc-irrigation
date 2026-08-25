@@ -14,7 +14,16 @@ export {
 	unroutablePlots
 } from './irrigation/reach';
 export type { PlotReach, ReachField, UnroutablePlot } from './irrigation/reach';
-export { buildDripInput, dripTrouble, solveDrip, validateNetwork } from './irrigation/wfc';
+export {
+	BESIDE_TRENCH,
+	OPEN_TRENCH,
+	SHARED_TRENCH_WEIGHT,
+	buildDripInput,
+	dripTrouble,
+	sharedGroundWeights,
+	solveDrip,
+	validateNetwork
+} from './irrigation/wfc';
 export type { DripInput, DripTrouble, DripTroubleKind } from './irrigation/wfc';
 export {
 	ASSUMED_STATIC_KPA,
@@ -123,9 +132,11 @@ export {
 	LATERAL_MAX_RUN_M,
 	LATERAL_PIPE_CLASS,
 	buildLateralInput,
+	lateralOrder,
 	lateralStations,
 	materializeLaterals,
-	routeLaterals
+	routeLaterals,
+	stationFlowLpm
 } from './irrigation/laterals';
 export type {
 	LateralHead,
@@ -134,6 +145,7 @@ export type {
 	LateralStation
 } from './irrigation/laterals';
 export {
+	MAINLINE_LABEL,
 	MAINLINE_PIPE_CLASS,
 	MANIFOLD_MIN_TAP_M,
 	MANIFOLD_NEAR_TAP_M,
@@ -141,6 +153,7 @@ export {
 	TRENCH_CELL_M,
 	TRENCH_SHARED_NOTE,
 	VALVES_PER_BOX,
+	WIRE_LABEL,
 	buildMainlineInput,
 	cellCenter,
 	emptyManifold,
@@ -155,6 +168,15 @@ export {
 	valveBoxOf
 } from './irrigation/manifold';
 export type { Manifold, ManifoldOptions, MainlineRun, ValveBox } from './irrigation/manifold';
+export {
+	SHARES_NAMED,
+	openGround,
+	openGroundMask,
+	recordTrench,
+	trenchLedger,
+	trenchSharingNote
+} from './irrigation/trenches';
+export type { OpenGround, TrenchLedger, TrenchShare } from './irrigation/trenches';
 export { buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';

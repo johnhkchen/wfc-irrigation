@@ -55,6 +55,25 @@ export interface DripInput {
 	 */
 	perCellWeight?: Float32Array;
 	/**
+	 * Ground earlier networks in this yard already opened, row-major
+	 * `r * cols + c`, in two levels: **2** = a trench runs through this very
+	 * cell, **1** = a trench runs within one cell of it, 0 = fresh ground.
+	 * Built by trenches.ts, which knows the order the yard's networks are
+	 * routed in.
+	 *
+	 * The two levels are not the same offer. A cell already open is a cell
+	 * nobody digs again, so it is cheap to route through ({@link SHARED_COST}
+	 * in the deterministic router) and its meters come off the shipped
+	 * network's score. A cell BESIDE an open one saves no digging on its own —
+	 * it is simply where a run heading for the shared corridor is likely to
+	 * pass — so it only gets the sampling boost.
+	 *
+	 * Both levels sample at {@link SHARED_TRENCH_WEIGHT} of their flat weight,
+	 * composed onto trunk bias and slope shaping rather than replacing either.
+	 * Preference only: no hard rule reads it, and the validator never sees it.
+	 */
+	openGround?: Uint8Array;
+	/**
 	 * Ground height at each cell center, meters, row-major (`r * cols + c`).
 	 * Read only to note how far a zone's emitters spread in elevation.
 	 */
@@ -252,6 +271,51 @@ export function trunkBiasedWeights(input: DripInput, trunk: DripNetwork): Float3
 }
 
 /**
+ * What ground an earlier network already opened is worth to a later one:
+ * **2.5x** its flat weight, in every direction, on every cell the earlier
+ * network's trench runs through or passes within one cell of.
+ *
+ * Why it is worth that much: two pipes in one trench is one pass of the
+ * trencher, one length of ground put back, and one scar across the lawn. The
+ * second pipe costs a little more pipe and none of the digging, which is the
+ * trade a real installer makes without thinking about it. Bigger than
+ * {@link TRUNK_WEIGHT} on purpose — a corridor somebody has already opened
+ * beats a corridor the greedy router merely likes.
+ *
+ * A preference, not a rule, exactly like trunk bias: composed onto slope
+ * shaping and trunk bias, and invisible to the tile model, the propagator and
+ * `validateNetwork`.
+ */
+export const SHARED_TRENCH_WEIGHT = 2.5;
+
+/** `openGround` level for a cell an earlier network's trench runs through. */
+export const OPEN_TRENCH = 2;
+/** `openGround` level for a cell within one cell of one. */
+export const BESIDE_TRENCH = 1;
+
+/**
+ * The caller's sampling weights with every cell of `open` boosted by
+ * {@link SHARED_TRENCH_WEIGHT} in all four directions.
+ *
+ * Composed, never substituted, and `base` is left alone: pass the trunk-biased
+ * weights in and slope shaping, trunk bias and trench sharing all multiply
+ * together.
+ */
+export function sharedGroundWeights(
+	grid: GridSpec,
+	open: Uint8Array,
+	base?: Float32Array
+): Float32Array {
+	const { cols, rows } = grid;
+	const w = base ? Float32Array.from(base) : new Float32Array(cols * rows * 4).fill(1);
+	for (let i = 0; i < cols * rows; i++) {
+		if (!open[i]) continue;
+		for (let d = 0; d < 4; d++) w[i * 4 + d] *= SHARED_TRENCH_WEIGHT;
+	}
+	return w;
+}
+
+/**
  * Pairs of laterally adjacent cells that are both pipe and not connected to
  * each other — the parallel runs {@link PARALLEL_RUN_PENALTY} prices. Each
  * unordered pair is counted once (east and south neighbors only).
@@ -279,8 +343,12 @@ export function parallelRunPairs(net: DripNetwork): number {
  * can't zigzag at cell scale without fittings, so kinked pairs cost extra on
  * top of their elbows. Exported so tests re-derive the exact same number.
  */
-export function scoreNetwork(net: DripNetwork, parallelPenalty = PARALLEL_RUN_PENALTY): number {
-	const { cols } = net.grid;
+export function scoreNetwork(
+	net: DripNetwork,
+	parallelPenalty = PARALLEL_RUN_PENALTY,
+	openGround?: Uint8Array
+): number {
+	const { cols, cellM } = net.grid;
 	let elbows = 0,
 		tees = 0,
 		crosses = 0,
@@ -299,8 +367,18 @@ export function scoreNetwork(net: DripNetwork, parallelPenalty = PARALLEL_RUN_PE
 			if (c.connections & S && isElbowMask(connOf.get((c.row + 1) * cols + c.col))) kinkPairs++;
 		}
 	}
+	// Pipe laid in ground somebody has already opened is pipe nobody digs for,
+	// so those meters come back off the tubing term: with `openGround` in hand
+	// the first line of the score stops being "pipe laid" and becomes "ground
+	// this run opens", which is the number the trencher quotes.
+	let sharedM = 0;
+	if (openGround)
+		for (const c of net.cells)
+			if (openGround[c.row * cols + c.col] === OPEN_TRENCH) sharedM += cellM;
+
 	return (
-		net.tubingM +
+		net.tubingM -
+		sharedM +
 		1.5 * elbows +
 		1.5 * tees +
 		3 * crosses +
@@ -596,7 +674,15 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	//    Nothing here is a rule: the domains, the propagator and the validator
 	//    never see it.
 	const baseline = routeSteiner(input);
-	const pcw = baseline ? trunkBiasedWeights(input, baseline) : input.perCellWeight;
+	let pcw = baseline ? trunkBiasedWeights(input, baseline) : input.perCellWeight;
+
+	// -- Trench sharing: ground an earlier network already opened is ground
+	//    this one would rather follow, so every direction of a cell on (or
+	//    beside) it samples at SHARED_TRENCH_WEIGHT of its flat weight. Layered
+	//    onto the trunk bias above rather than replacing it — a shared corridor
+	//    the greedy router also likes is the strongest pull there is. Still not
+	//    a rule: nothing in the domains, the propagator or the validator sees it.
+	if (input.openGround) pcw = sharedGroundWeights(grid, input.openGround, pcw);
 
 	// -- Initial domains (identical for every attempt).
 	const dom0 = new Uint32Array(n * NW);
@@ -862,7 +948,7 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 			attempts: 0,
 			notes: pruned > 0 ? [`pruned ${pruned} dead-end cells`] : []
 		};
-		return { score: scoreNetwork(net, penalty), net };
+		return { score: scoreNetwork(net, penalty, input.openGround), net };
 	};
 
 	// -- Attempt loop: restart on contradiction, collect samples, keep the best.
@@ -947,7 +1033,20 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 		net = baseline;
 		fellBack = true;
 	}
-	const shippedScore = scoreNetwork(net, penalty);
+	// Sharing changes what "better" means. Once there is a trench in the ground
+	// the honest cost of a run is the ground it opens, not the pipe it lays,
+	// and the greedy router is the one that chases open ground on purpose. So
+	// with `openGround` in hand the baseline is judged on the same shared-aware
+	// score as the sample and ships when it wins — turns, tees and staircases
+	// still priced, so a tidy sample that opens no more ground still ships.
+	if (!fellBack && baseline && input.openGround) {
+		const open = input.openGround;
+		if (scoreNetwork(baseline, penalty, open) < scoreNetwork(net, penalty, open) - 1e-9) {
+			net = baseline;
+			fellBack = true;
+		}
+	}
+	const shippedScore = scoreNetwork(net, penalty, input.openGround);
 	const ratio = baseline && baseline.tubingM > 0 ? net.tubingM / baseline.tubingM : null;
 	const baselineNotes = fellBack ? net.notes : [];
 	net.attempts = attempts;
@@ -970,6 +1069,13 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 						? 'budget spent above the bound, so the deterministic tree ships instead'
 						: 'budget spent above the bound, and the best sample still beat the greedy tree')
 		);
+	if (input.openGround) {
+		let openCells = 0;
+		for (let i = 0; i < n; i++) if (input.openGround[i]) openCells++;
+		net.notes.push(
+			`trench sharing on: ${openCells} cells of ground earlier networks already opened (and the ground beside it) sample at ${SHARED_TRENCH_WEIGHT}x their flat weight`
+		);
+	}
 	if (input.perCellWeight)
 		net.notes.push(
 			`slope shaping on: pipe directions steeper than ${(CONTOUR_GRADE * 100).toFixed(1)}% grade (8 degrees) sample at ${STEEP_WEIGHT} of their flat weight`

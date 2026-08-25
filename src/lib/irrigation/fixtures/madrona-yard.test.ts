@@ -14,6 +14,9 @@ import { buildLateralInput, lateralStations } from '../laterals';
 import { buildStations } from '../stations';
 import { elevationAt, slopeAt } from '../terrain';
 import { unroutablePlots } from '../reach';
+import { trenchAccount } from '../bom';
+import { trenchSharingNote } from '../trenches';
+import { MAINLINE_LABEL, WIRE_LABEL } from '../manifold';
 import type { Ring, Vec2 } from '../types';
 
 const SEED = 3;
@@ -232,6 +235,42 @@ describe('the Madrona property solves out of the box', () => {
 			expect(Number.isFinite(zs.avgMm), `${zs.zoneId} avgMm`).toBe(true);
 			expect(zs.litersPerWeek, zs.zoneId).toBeGreaterThan(0);
 		}
+	});
+
+	it('digs one set of trenches, and says who shares them', { timeout: 120_000 }, () => {
+		const plan = buildPlan(madronaYard, madronaZones, { seed: SEED });
+		// The whole yard is routed in sequence (T-011-03): the mainline, then the
+		// valves thirstiest first, then the drip. Every run after the first is
+		// offered the ground the earlier ones opened, and says so in its notes.
+		const notes = [
+			...plan.manifold.runs.flatMap((run) => run.net?.notes ?? []),
+			...plan.laterals.flatMap((lateral) => lateral.net?.notes ?? []),
+			...plan.dripNets.flatMap((net) => net.notes)
+		];
+		expect(notes.some((note) => note.includes('trench sharing on'))).toBe(true);
+
+		// And the parts list quotes that ground once, naming the runs that share it.
+		const ledger = trenchAccount(plan, plan.manifold);
+		expect(ledger.totalM).toBeGreaterThan(0);
+		expect(ledger.sharedM).toBeGreaterThan(0);
+		// Less ground opened than there is pipe to lie in it, because the runs
+		// share what they can.
+		const laidM = [
+			...plan.manifold.runs.map((run) => run.net),
+			...plan.laterals.map((lateral) => lateral.net),
+			...plan.dripNets
+		].reduce(
+			(m, net) => m + (net && net.grid.cellM === plan.manifold.grid.cellM ? net.tubingM : 0),
+			0
+		);
+		expect(ledger.totalM).toBeLessThan(laidM);
+		expect(trenchSharingNote(ledger)).toContain('shared by');
+		// The wire is in the mainline's trench, not one of its own.
+		expect(
+			ledger.shares.some(
+				(share) => share.owners.includes(MAINLINE_LABEL) && share.owners.includes(WIRE_LABEL)
+			)
+		).toBe(true);
 	});
 
 	it('gives the same yard the same plan, seed for seed', { timeout: 120_000 }, () => {

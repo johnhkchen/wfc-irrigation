@@ -17,7 +17,10 @@
  * touches the existing tree costs {@link ADJACENT_COST} where an open cell
  * costs {@link OPEN_COST}: paths that hug pipe already in the ground are
  * cheaper than paths through open dirt, so parallel runs collapse onto shared
- * trunks instead of sprawling.
+ * trunks instead of sprawling. A cell an EARLIER network already opened
+ * (`DripInput.openGround`, trenches.ts) is cheaper still at
+ * {@link SHARED_COST} — that ground needs no digging at all, and this is where
+ * the yard's runs come to share one trench.
  *
  * Bands are tree depth — the hop count from the source along the pipe — which
  * is exactly the invariant `validateNetwork` enforces. A terminal whose path
@@ -29,7 +32,7 @@
 import type { DripCell, DripNetwork } from './types';
 import { E, N, S, W } from './types';
 import type { DripInput } from './wfc';
-import { solveDrip } from './wfc';
+import { OPEN_TRENCH, solveDrip } from './wfc';
 
 const DIR_BITS = [N, E, S, W] as const;
 const DC = [0, 1, 0, -1] as const; // N E S W column deltas
@@ -50,6 +53,23 @@ export const OPEN_COST = 10;
  * beside the existing trunk wins — which is how trunks form at all.
  */
 export const ADJACENT_COST = 9;
+
+/**
+ * What it costs to route through a cell an EARLIER network already opened (or
+ * the ground within one cell of it — `DripInput.openGround`): **0.5** of an
+ * open cell, the cheapest ground on the grid.
+ *
+ * Deeper than the discount for hugging this run's own trunk, because the
+ * saving is bigger. Two of this network's own runs side by side still need one
+ * trench dug; a run that drops into a trench somebody else's pipe is already
+ * lying in needs no digging at all. That is worth a real detour, and a half is
+ * how long a detour it is worth: up to twice the cells, if they are cells
+ * nobody has to open.
+ */
+export const SHARED_COST = 2;
+
+/** Stand-in for "nothing has been dug yet" — indexing it always reads 0. */
+const EMPTY_OPEN = new Uint8Array(0);
 
 const popc4 = (m: number): number => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1);
 
@@ -80,6 +100,9 @@ export function routeSteiner(input: DripInput): DripNetwork | null {
 		emitterFlag[i] = 1;
 		if (e.lph !== undefined && e.lph !== input.emitterLph) emitterLph[i] = e.lph;
 	}
+
+	/** Ground earlier networks already opened; empty when this is the first. */
+	const open = input.openGround ?? EMPTY_OPEN;
 
 	// The tree so far, and the ground beside it.
 	const inTree = new Uint8Array(n);
@@ -206,7 +229,8 @@ export function routeSteiner(input: DripInput): DripNetwork | null {
 				if (!inGrid(nc, nr)) continue;
 				const j = nr * cols + nc;
 				if (!passable[j] || settled[j]) continue;
-				const nk = (cost + (treeAdj[j] ? ADJACENT_COST : OPEN_COST)) * SPAN + depth[i] + 1;
+				const step = open[j] === OPEN_TRENCH ? SHARED_COST : treeAdj[j] ? ADJACENT_COST : OPEN_COST;
+				const nk = (cost + step) * SPAN + depth[i] + 1;
 				if (nk < key[j]) {
 					key[j] = nk;
 					depth[j] = depth[i] + 1;

@@ -27,12 +27,15 @@ import type { DeviceKind, DripSystem, FittingKind, PipeClass, DripZoneStyle } fr
 import { DEVICE_CATALOG, FITTING_PORTS, PIPE_CLASSES } from './components';
 import type { Manifold } from './manifold';
 import {
+	MAINLINE_LABEL,
 	MAINLINE_PIPE_CLASS,
 	TRENCH_SHARED_NOTE,
+	WIRE_LABEL,
 	mainlineM,
-	sharedTrenchM,
 	trenchPathM
 } from './manifold';
+import type { TrenchLedger } from './trenches';
+import { openGround, recordTrench, trenchLedger, trenchSharingNote } from './trenches';
 import { LATERAL_PIPE_CLASS } from './laterals';
 import type { IrrigationPlan, SprinklerHead } from './types';
 
@@ -175,6 +178,30 @@ const nozzleM = (head: SprinklerHead): number => Math.round(head.radiusM * 10) /
 const byItem = (a: BomLine, b: BomLine): number => (a.item < b.item ? -1 : a.item > b.item ? 1 : 0);
 
 /**
+ * Every run that puts something in the ground on this yard, on the trench
+ * raster, in the order it is dug: the mainline, the wire that rides in the
+ * mainline's own trench, each station's lateral, and each drip line.
+ *
+ * The wire is not a separate dig. It goes in beside the mainline pipe, so it
+ * claims the mainline's meters rather than adding any — which is what makes it
+ * show up in the sharing ("shared by the mainline and the valve wire") without
+ * moving the total a person is quoting.
+ *
+ * A drip line laid on its own finer raster claims nothing here; see
+ * trenches.ts on why a 0.4 m cell is not a 0.5 m cell.
+ */
+export function trenchAccount(plan: IrrigationPlan, manifold: Manifold): TrenchLedger {
+	const ground = openGround(manifold.grid);
+	for (const run of manifold.runs) {
+		recordTrench(ground, MAINLINE_LABEL, run.net);
+		recordTrench(ground, WIRE_LABEL, run.net);
+	}
+	for (const lateral of plan.laterals) recordTrench(ground, lateral.stationId, lateral.net);
+	for (const net of plan.dripNets) recordTrench(ground, `the ${net.zoneId} drip line`, net);
+	return trenchLedger(ground);
+}
+
+/**
  * Flatten a plan and its materialized drip systems into a parts list.
  *
  * `systems` are the `DripSystem`s the plan's `dripNets` materialized into —
@@ -253,18 +280,19 @@ export function billOfMaterials(
 		});
 	}
 
-	// --- Trench: ground opened, counted once ---------------------------------
+	// --- Trench: ground opened, counted once, and who shares it ---------------
 	if (supply.manifold) {
-		const trenchM = sharedTrenchM(supply.manifold.grid, [
-			...supply.manifold.runs.map((run) => run.net),
-			...plan.laterals.map((lateral) => lateral.net)
-		]);
-		if (trenchM > 0) {
+		const ledger = trenchAccount(plan, supply.manifold);
+		if (ledger.totalM > 0) {
+			const sharing = trenchSharingNote(ledger);
 			lines.push({
 				category: 'pipe',
 				item: TRENCH_ITEM,
-				spec: `${trenchM.toFixed(1)} m of ground to open — ${TRENCH_SHARED_NOTE}, and a meter two runs both follow is dug once`,
-				quantity: Math.ceil(trenchM),
+				spec:
+					`${ledger.totalM.toFixed(1)} m of ground to open — ${TRENCH_SHARED_NOTE}, and a meter ` +
+					`two runs both follow is dug once` +
+					(sharing ? `. ${sharing}` : ''),
+				quantity: Math.ceil(ledger.totalM),
 				unit: 'm'
 			});
 		}

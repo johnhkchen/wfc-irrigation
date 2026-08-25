@@ -46,6 +46,8 @@ import type { DripInput } from './wfc';
 import type { Station } from './stations';
 import type { Manifold } from './manifold';
 import { solveDrip } from './wfc';
+import type { OpenGround } from './trenches';
+import { openGroundMask, recordTrench } from './trenches';
 import { diggableMask } from './keep-out';
 import { materialize } from './materialize';
 import { dist } from './geometry';
@@ -135,6 +137,15 @@ export interface LateralOptions {
 	 * caller holding only a station list can still route it.
 	 */
 	manifold?: Manifold;
+	/**
+	 * The yard's open ground (trenches.ts) — the mainline's trench, and every
+	 * station routed before this one. Present, {@link routeLaterals} lays the
+	 * stations THIRSTIEST FIRST and hands each solve the ground its
+	 * predecessors opened, so the runs collapse onto shared corridors instead
+	 * of each digging its own. Absent, every station is routed as a stranger,
+	 * exactly as it was before T-011-03.
+	 */
+	openGround?: OpenGround;
 }
 
 /** Resolve `Station.headIds` against the layouts the heads came from. */
@@ -245,7 +256,31 @@ export function buildLateralInput(
 		emitterLph: 0
 	};
 	if (opts.seed !== undefined) input.seed = opts.seed;
+	// Ground the mainline and the earlier stations already opened, as of right
+	// now: the mask is read fresh per station, because the station before this
+	// one has just added its own trench to it.
+	if (opts.openGround) input.openGround = openGroundMask(opts.openGround, grid);
 	return input;
+}
+
+/** What one valve draws, Lpm — the heads on it, added up. */
+export function stationFlowLpm(station: LateralStation): number {
+	return station.heads.reduce((sum, head) => sum + head.flowLpm, 0);
+}
+
+/**
+ * The order the yard's laterals are laid: thirstiest valve first, ties by
+ * station id so the same yard always digs in the same order.
+ *
+ * Thirstiest first because the biggest station's run is the one with the least
+ * room to wander — it feeds the most heads over the longest pipe — so it
+ * should pick its corridor while the yard is still open, and the smaller runs
+ * should be the ones bending to join it.
+ */
+export function lateralOrder(stations: readonly LateralStation[]): LateralStation[] {
+	return [...stations].sort(
+		(a, b) => stationFlowLpm(b) - stationFlowLpm(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+	);
 }
 
 /**
@@ -266,32 +301,52 @@ export function routeLaterals(
 	const grid = lateralGrid(yard, cellM);
 	const passable = diggableMask(grid, yard);
 
-	return stations.map((station) => {
-		const heads = feedCells(station, grid, passable);
-		const notes: string[] = [];
-		for (const feed of heads) {
-			if (feed.snapped)
-				notes.push(
-					`The head ${feed.headId} stands on ground that may not be dug; its pipe stops ` +
-						`${feed.offsetM.toFixed(2)} m short and the riser covers the rest.`
-				);
-		}
+	// The DIGGING order and the LIST order are two different things: the yard
+	// is dug thirstiest valve first so the later runs can share what the
+	// earlier ones opened, and the list comes back in the caller's own order so
+	// nothing downstream has to care which run went in the ground first.
+	const routed = new Map<string, LateralNetwork>();
+	for (const station of lateralOrder(stations)) {
+		const lateral = routeOne(station, yard, grid, passable, maxRunM, opts);
+		if (opts.openGround) recordTrench(opts.openGround, station.id, lateral.net);
+		routed.set(station.id, lateral);
+	}
+	return stations.map((station) => routed.get(station.id)!);
+}
 
-		if (station.heads.length === 0) {
-			notes.push(`Valve ${station.id} has no heads on it, so there is nothing to run pipe to.`);
-			return { stationId: station.id, zoneId: station.zoneId, heads, net: null, notes };
-		}
-
-		const input = buildLateralInput(station, yard, opts);
-		const net = solveDrip(input);
-		if (!net)
+/** One station's run, solved against the ground as it stands right now. */
+function routeOne(
+	station: LateralStation,
+	yard: Yard,
+	grid: GridSpec,
+	passable: Uint8Array,
+	maxRunM: number,
+	opts: LateralOptions
+): LateralNetwork {
+	const heads = feedCells(station, grid, passable);
+	const notes: string[] = [];
+	for (const feed of heads) {
+		if (feed.snapped)
 			notes.push(
-				`No run from the valve reaches all ${station.heads.length} sprinklers on ${station.id} ` +
-					`within ${maxRunM} m while staying off the ground that may not be dug. Either those ` +
-					`sprinklers need their own supply, or somewhere along the way has to be diggable.`
+				`The head ${feed.headId} stands on ground that may not be dug; its pipe stops ` +
+					`${feed.offsetM.toFixed(2)} m short and the riser covers the rest.`
 			);
-		return { stationId: station.id, zoneId: station.zoneId, heads, net, notes };
-	});
+	}
+
+	if (station.heads.length === 0) {
+		notes.push(`Valve ${station.id} has no heads on it, so there is nothing to run pipe to.`);
+		return { stationId: station.id, zoneId: station.zoneId, heads, net: null, notes };
+	}
+
+	const input = buildLateralInput(station, yard, opts);
+	const net = solveDrip(input);
+	if (!net)
+		notes.push(
+			`No run from the valve reaches all ${station.heads.length} sprinklers on ${station.id} ` +
+				`within ${maxRunM} m while staying off the ground that may not be dug. Either those ` +
+				`sprinklers need their own supply, or somewhere along the way has to be diggable.`
+		);
+	return { stationId: station.id, zoneId: station.zoneId, heads, net, notes };
 }
 
 /**
