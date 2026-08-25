@@ -1,0 +1,7 @@
+{
+  "disposition": "note",
+  "reason": null,
+  "criterion_quote": "Tubing, fitting count, and `installerScore` for every reworked network come out ≤ the pre-change control (same seeds, control in test) — one portal should never cost more than three.",
+  "evidence_citation": "src/lib/irrigation/one-way-in.test.ts",
+  "summary": "One way in is enforced everywhere and most runs are unchanged, but the six runs it actually moves cost more than the multi-entry control, because installerScore has no term for cutting into a lawn twice."
+}
