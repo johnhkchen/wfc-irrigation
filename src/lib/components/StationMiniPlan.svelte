@@ -7,8 +7,9 @@
 	 * emphasis: this station's heads and pipe at full strength in the zone
 	 * color, everything else ghosted so you can still see where you are.
 	 */
-	import { E as CONN_E, S as CONN_S } from '#lib';
+	import { E as CONN_E, S as CONN_S, HEAD_BODY_R_M, headNozzleEnd, pipeRunLabel } from '#lib';
 	import type { PlotKind, Ring, Vec2 } from '#lib';
+	import PipeRun from './PipeRun.svelte';
 	import type { Station } from '../irrigation/stations.ts';
 	import { Planner } from '../planner.svelte.ts';
 
@@ -79,7 +80,12 @@
 		/>
 	{/each}
 
-	<!-- drip pipe: this station's cells at full strength, the rest ghosted -->
+	<!--
+		Drip pipe, in the same linework the big plan uses: 13 mm poly, ink, at its
+		real width. What changes here is emphasis — this station's runs at full
+		strength, everyone else's stepped back — and the zone color that used to
+		ride on the pipe now rides on the emitter dots alone.
+	-->
 	{#each planner.dripNets as net (net.zoneId)}
 		{@const netColor = planner.zoneColor(net.zoneId).hex}
 		{@const g = net.grid}
@@ -87,36 +93,33 @@
 			{@const cx = g.origin[0] + (cell.col + 0.5) * g.cellM}
 			{@const cy = g.origin[1] + (cell.row + 0.5) * g.cellM}
 			{@const own = isMyNet(net.zoneId) && myCells.has(`${cell.col}:${cell.row}`)}
-			{@const stroke = own ? color : netColor}
-			{@const opacity = own ? 1 : GHOST}
 			{#if cell.connections & CONN_E}
-				<line
-					x1={cx}
-					y1={cy}
-					x2={cx + g.cellM}
-					y2={cy}
-					class={own ? 'own' : 'ghost'}
-					{stroke}
-					{opacity}
-					stroke-width="0.1"
-					stroke-linecap="round"
+				<PipeRun
+					cls="lateral-13mm"
+					from={[cx, cy]}
+					to={[cx + g.cellM, cy]}
+					muted={!own}
+					label={pipeRunLabel('lateral-13mm', g.cellM)}
 				/>
 			{/if}
 			{#if cell.connections & CONN_S}
-				<line
-					x1={cx}
-					y1={cy}
-					x2={cx}
-					y2={cy + g.cellM}
-					class={own ? 'own' : 'ghost'}
-					{stroke}
-					{opacity}
-					stroke-width="0.1"
-					stroke-linecap="round"
+				<PipeRun
+					cls="lateral-13mm"
+					from={[cx, cy]}
+					to={[cx, cy + g.cellM]}
+					muted={!own}
+					label={pipeRunLabel('lateral-13mm', g.cellM)}
 				/>
 			{/if}
 			{#if cell.emitter}
-				<circle class={own ? 'own' : 'ghost'} {cx} {cy} r="0.14" fill={stroke} {opacity} />
+				<circle
+					class={own ? 'own' : 'ghost'}
+					{cx}
+					{cy}
+					r="0.14"
+					fill={own ? color : netColor}
+					opacity={own ? 1 : GHOST}
+				/>
 			{/if}
 		{/each}
 	{/each}
@@ -150,14 +153,30 @@
 					vector-effect="non-scaling-stroke"
 				/>
 			{/if}
-			<circle
-				class={own ? 'own' : 'ghost'}
-				cx={head.at[0]}
-				cy={head.at[1]}
-				r="0.22"
-				{fill}
-				opacity={own ? 1 : GHOST}
-			/>
+			<g class={own ? 'own head' : 'ghost head'} opacity={own ? 1 : GHOST}>
+				{#if head.arcDeg < 360}
+					{@const nozzle = headNozzleEnd(head.at, head.arcStartDeg, head.arcDeg)}
+					<line
+						class="nozzle"
+						x1={head.at[0]}
+						y1={head.at[1]}
+						x2={nozzle[0]}
+						y2={nozzle[1]}
+						stroke="var(--clay-ink)"
+						stroke-width="0.05"
+						stroke-linecap="round"
+					/>
+				{/if}
+				<circle
+					class="body"
+					cx={head.at[0]}
+					cy={head.at[1]}
+					r={HEAD_BODY_R_M}
+					{fill}
+					stroke="var(--clay-ink)"
+					stroke-width="0.035"
+				/>
+			</g>
 		{/each}
 	{/each}
 
@@ -207,6 +226,17 @@
 			fill: #999;
 			stroke: #999;
 			opacity: 1;
+		}
+		/* The head glyph paints its own body and nozzle, so name them directly. */
+		.own.head .body,
+		.own.head .nozzle {
+			fill: #000;
+			stroke: #000;
+		}
+		.ghost.head .body,
+		.ghost.head .nozzle {
+			fill: #999;
+			stroke: #999;
 		}
 		.throw {
 			fill: none;

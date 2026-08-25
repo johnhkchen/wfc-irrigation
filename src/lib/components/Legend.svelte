@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { PLANTING_CLASSES } from '#lib';
+	import { PIPE_LEGEND_ROWS, PLANTING_CLASSES } from '#lib';
 	import { DEPTH_STOPS, DIVERGING_STOPS } from '../heatmap.ts';
 	import type { HeatmapMode } from '../heatmap.ts';
 	import { Planner } from '../planner.svelte.ts';
 	import { PLANTING_COLORS, PLANTING_GLYPHS, PLANTING_LABELS } from '../planting.ts';
+	import PipeRun from './PipeRun.svelte';
 
 	let { planner }: { planner: Planner } = $props();
 
@@ -23,6 +24,13 @@
 		{ key: 'water', label: 'Water' },
 		{ key: 'plants', label: 'What could grow here' }
 	] as const;
+
+	/**
+	 * The line samples are drawn by the same component the plan draws with, at
+	 * the same scale — so a sample is the line, not a picture of it. The sample
+	 * box is 3 m wide and 0.5 m tall in plan meters.
+	 */
+	const SAMPLE_M = { w: 3, h: 0.5 };
 </script>
 
 <div class="legend">
@@ -60,6 +68,28 @@
 			</div>
 		{/if}
 	</div>
+
+	{#if planner.layers.drip}
+		<div class="row" role="group" aria-label="What the lines are">
+			{#each PIPE_LEGEND_ROWS as line (line.cls)}
+				<span class="clay-chip line-chip">
+					<svg
+						class="sample"
+						viewBox="0 0 {SAMPLE_M.w} {SAMPLE_M.h}"
+						style="width: {SAMPLE_M.w * 1.1}rem"
+						aria-hidden="true"
+					>
+						<PipeRun
+							cls={line.cls}
+							from={[0.05, SAMPLE_M.h / 2]}
+							to={[SAMPLE_M.w - 0.05, SAMPLE_M.h / 2]}
+						/>
+					</svg>
+					{line.words}
+				</span>
+			{/each}
+		</div>
+	{/if}
 
 	<div class="row" role="group" aria-label="What to show on the plan">
 		<span class="label">Show:</span>
@@ -124,6 +154,20 @@
 	.mode[aria-pressed='true'] {
 		box-shadow: var(--clay-shadow-pressed);
 		background: color-mix(in srgb, var(--clay-primary) 14%, var(--clay-surface-raised));
+	}
+
+	.line-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5em;
+		padding: 0.3em 0.8em;
+		font-size: 0.82rem;
+		font-weight: 500;
+	}
+	.sample {
+		display: block;
+		height: auto;
+		overflow: visible;
 	}
 
 	.class-chip {

@@ -1,8 +1,29 @@
 <script lang="ts">
-	import { TARGET_MM_PER_WEEK, dripDrawing, pointInRing, ringCentroid } from '#lib';
-	import type { DripDrawing, DripNetwork, Plot, PlotKind, Ring, Vec2, Yard } from '#lib';
+	import {
+		HEAD_BODY_R_M,
+		TARGET_MM_PER_WEEK,
+		dripDrawing,
+		headNozzleEnd,
+		pipeRunLabel,
+		pointInRing,
+		polylineLengthM,
+		ringCentroid
+	} from '#lib';
+	import type {
+		DripDrawing,
+		DripNetwork,
+		DripSystem,
+		Plot,
+		PlotKind,
+		Ring,
+		Vec2,
+		Yard
+	} from '#lib';
+	import type { HeadworksPart } from '#lib';
 	import { Planner, plantable } from '../planner.svelte.ts';
 	import { PLANTING_GLYPHS, PLANTING_LABELS } from '../planting.ts';
+	import HeadworksStrip from './HeadworksStrip.svelte';
+	import PipeRun from './PipeRun.svelte';
 
 	let { planner, yard: given }: { planner: Planner; yard?: Yard } = $props();
 
@@ -111,9 +132,66 @@
 	 * decided — swept where the poly can sweep, square with a fitting dot where
 	 * it cannot. Derived once per solve, not once per repaint.
 	 */
-	const drip: Array<{ net: DripNetwork; drawing: DripDrawing }> = $derived(
-		preview ? [] : planner.dripNets.map((net) => ({ net, drawing: dripDrawing(net) }))
+	const drip: Array<{
+		net: DripNetwork;
+		drawing: DripDrawing;
+		system: DripSystem | undefined;
+		/** Where this zone's control-zone kit sits: the band-0 source cell. */
+		kitAt: Vec2;
+		name: string;
+	}> = $derived(
+		preview
+			? []
+			: planner.dripNets.map((net) => ({
+					net,
+					drawing: dripDrawing(net),
+					system: planner.dripSystems.find((s) => s.zoneId === net.zoneId),
+					kitAt: [
+						net.grid.origin[0] + (net.source.col + 0.5) * net.grid.cellM,
+						net.grid.origin[1] + (net.source.row + 0.5) * net.grid.cellM
+					] as Vec2,
+					name: planner.zones.find((z) => z.id === net.zoneId)?.name ?? 'Zone'
+				}))
 	);
+
+	/** Straight-line distance, meters — what a supply run costs as the crow flies. */
+	const spanM = (a: Vec2, b: Vec2): number => Math.hypot(b[0] - a[0], b[1] - a[1]);
+
+	/**
+	 * Where a zone's run tag hangs: the middle of its longest run. Every zone's
+	 * kit sits at the tap, so tagging the kit would stack every chip in one
+	 * corner; the middle of the longest run puts the name on the pipe it names.
+	 */
+	/** Half a run tag's height, meters — the chip is 0.9 m tall on the plan. */
+	const TAG_HALF_H = 0.45;
+
+	/** How wide a chip has to be to hold its name, meters. */
+	const tagWidth = (name: string): number => name.length * 0.34 + 0.5;
+
+	/**
+	 * Put a run tag beside a point, nudged back inside the yard so a chip on a
+	 * boundary run is still readable rather than half off the paper.
+	 */
+	function tagTransform(at: Vec2, name: string): string {
+		const half = tagWidth(name) / 2;
+		const [w, h] = yard.size;
+		const x = Math.min(Math.max(at[0], half), Math.max(half, w - half));
+		const y = Math.min(Math.max(at[1] - 0.85, TAG_HALF_H), Math.max(TAG_HALF_H, h - TAG_HALF_H));
+		return `translate(${f(x)} ${f(y)})`;
+	}
+
+	function tagAt(drawing: DripDrawing, fallback: Vec2): Vec2 {
+		let best: Vec2 | null = null;
+		let bestLength = -1;
+		for (const run of drawing.runs) {
+			const length = polylineLengthM(run.points);
+			if (length > bestLength) {
+				bestLength = length;
+				best = run.points[Math.floor(run.points.length / 2)];
+			}
+		}
+		return best ?? fallback;
+	}
 
 	/**
 	 * The smallest patch that gets its glyph drawn on the plan. Sixteen cells is
@@ -150,6 +228,20 @@
 			planner.pickPatch(labelled[index]);
 		}
 	}
+
+	/** The part of the assembly at the tap whose card is open. */
+	let pickedPart: HeadworksPart | null = $state.raw(null);
+
+	/**
+	 * What the parts list calls that part — the list itself, looked up, never a
+	 * second copy of the words. A part the list does not buy on its own line
+	 * (the backflow, before any drip zone exists) says so instead.
+	 */
+	const pickedLine = $derived.by(() => {
+		const item = pickedPart?.bomItem;
+		if (item === undefined) return null;
+		return planner.bom.find((line) => line.item === item) ?? null;
+	});
 </script>
 
 <div class="board clay-well">
@@ -289,43 +381,124 @@
 				{/if}
 			</g>
 
-			<!-- drip pipes -->
+			<!-- pipe: material first, zone identity on the emitters and the run tags -->
 			{#if !preview && planner.layers.drip}
-				<g pointer-events="none">
-					{#each drip as { net, drawing } (net.zoneId)}
-						{@const color = planner.zoneColor(net.zoneId).hex}
-						{@const g = net.grid}
+				<g pointer-events="stroke">
+					{#each drip as { net, drawing, system, kitAt } (net.zoneId)}
+						<!--
+							Supply to this zone's control-zone kit: 25 mm PVC, buried, and for
+							now a straight line from the tap. T-009-02 routes it down real
+							trenches; the linework it draws in will not change.
+						-->
+						<PipeRun
+							cls="mainline"
+							from={yard.poc}
+							to={kitAt}
+							label={pipeRunLabel('mainline', spanM(yard.poc, kitAt))}
+						/>
 						{#each drawing.runs as run, i (i)}
-							<path
+							<PipeRun
+								cls="lateral-13mm"
 								d={run.d}
-								fill="none"
-								stroke={color}
-								stroke-width="0.08"
-								stroke-linecap="round"
-								stroke-linejoin="miter"
+								label={pipeRunLabel('lateral-13mm', polylineLengthM(run.points))}
 							/>
 						{/each}
+						<!-- the ¼″ stub a point emitter jumps off the lateral on -->
+						{#each system?.segments.filter((seg) => seg.class === 'feeder-6mm') ?? [] as seg (seg.id)}
+							<PipeRun
+								cls="feeder-6mm"
+								from={seg.from}
+								to={seg.to}
+								label={pipeRunLabel('feeder-6mm', seg.lengthM)}
+							/>
+						{/each}
+					{/each}
+				</g>
+				<g pointer-events="none">
+					{#each drip as { net, drawing, system, kitAt, name } (net.zoneId)}
+						{@const color = planner.zoneColor(net.zoneId).hex}
+						{@const g = net.grid}
 						<!-- a fitting the pipe really needs: a ring, so it never reads as an emitter -->
 						{#each drawing.fittings as at, i (i)}
 							<circle
 								cx={at[0]}
 								cy={at[1]}
-								r="0.12"
+								r="0.11"
 								fill="var(--clay-surface-raised)"
-								stroke={color}
-								stroke-width="0.05"
+								stroke="var(--clay-ink)"
+								stroke-width="0.035"
 							/>
 						{/each}
-						{#each net.cells as cell (`${cell.col}:${cell.row}`)}
-							{#if cell.emitter}
-								<circle
-									cx={g.origin[0] + (cell.col + 0.5) * g.cellM}
-									cy={g.origin[1] + (cell.row + 0.5) * g.cellM}
-									r="0.11"
-									fill={color}
-								/>
-							{/if}
+						<!-- emitters: where the water actually leaves the pipe, in the zone color -->
+						{#if system}
+							{#each system.devices as device (device.id)}
+								<circle cx={device.at[0]} cy={device.at[1]} r="0.11" fill={color} />
+							{/each}
+						{:else}
+							{#each net.cells as cell (`${cell.col}:${cell.row}`)}
+								{#if cell.emitter}
+									<circle
+										cx={g.origin[0] + (cell.col + 0.5) * g.cellM}
+										cy={g.origin[1] + (cell.row + 0.5) * g.cellM}
+										r="0.11"
+										fill={color}
+									/>
+								{/if}
+							{/each}
+						{/if}
+						<!-- the run tag: which zone this pipe belongs to, said on the pipe -->
+						{@const tag = tagAt(drawing, kitAt)}
+						{@const tagW = tagWidth(name)}
+						<g class="run-tag" transform={tagTransform(tag, name)}>
+							<rect x={-tagW / 2} y="-0.45" width={tagW} height="0.9" rx="0.45" fill={color} />
+							<text x="0" y="0" text-anchor="middle">{name}</text>
+						</g>
+					{/each}
+				</g>
+			{/if}
+
+			<!-- drip tape: a flat band down each row of a raised bed, ticked at its outlets -->
+			{#if !preview && planner.layers.drip}
+				<g pointer-events="stroke">
+					{#each planner.tapes as tape (`${tape.zoneId}:${tape.plotId}`)}
+						{#if tape.rows.length > 1}
+							<PipeRun
+								cls="lateral-13mm"
+								from={tape.header.from}
+								to={tape.header.to}
+								label={pipeRunLabel('lateral-13mm', tape.header.lengthM)}
+							/>
+						{/if}
+						{#each tape.rows as row (row.index)}
+							<PipeRun
+								cls="drip-tape"
+								from={row.start}
+								to={row.end}
+								label={pipeRunLabel('drip-tape', row.lengthM)}
+							/>
 						{/each}
+					{/each}
+				</g>
+				<g pointer-events="none">
+					<!--
+						A tape bed whose zone also has solved tubing is already tagged by that
+						run — one name per zone, not one per piece of hardware.
+					-->
+					{#each planner.tapes.filter((tape) => !planner.dripNets.some((net) => net.zoneId === tape.zoneId)) as tape (`${tape.zoneId}:${tape.plotId}`)}
+						{@const color = planner.zoneColor(tape.zoneId).hex}
+						{@const tapeName = planner.zones.find((z) => z.id === tape.zoneId)?.name ?? 'Zone'}
+						{@const mid = tape.rows[Math.floor(tape.rows.length / 2)]}
+						{@const tagW = tagWidth(tapeName)}
+						<g
+							class="run-tag"
+							transform={tagTransform(
+								[(mid.start[0] + mid.end[0]) / 2, (mid.start[1] + mid.end[1]) / 2],
+								tapeName
+							)}
+						>
+							<rect x={-tagW / 2} y="-0.45" width={tagW} height="0.9" rx="0.45" fill={color} />
+							<text x="0" y="0" text-anchor="middle">{tapeName}</text>
+						</g>
 					{/each}
 				</g>
 			{/if}
@@ -358,7 +531,31 @@
 									vector-effect="non-scaling-stroke"
 								/>
 							{/if}
-							<circle cx={head.at[0]} cy={head.at[1]} r="0.15" fill={color} />
+							<!--
+								The head itself: a pop-up body with a nozzle tick down the
+								middle of the arc it throws. A full circle has no middle worth
+								pointing at, so it wears the body alone.
+							-->
+							{#if head.arcDeg < 360}
+								{@const nozzle = headNozzleEnd(head.at, head.arcStartDeg, head.arcDeg)}
+								<line
+									x1={head.at[0]}
+									y1={head.at[1]}
+									x2={nozzle[0]}
+									y2={nozzle[1]}
+									stroke="var(--clay-ink)"
+									stroke-width="0.05"
+									stroke-linecap="round"
+								/>
+							{/if}
+							<circle
+								cx={head.at[0]}
+								cy={head.at[1]}
+								r={HEAD_BODY_R_M}
+								fill={color}
+								stroke="var(--clay-ink)"
+								stroke-width="0.035"
+							/>
 						{/each}
 					{/each}
 				</g>
@@ -378,6 +575,23 @@
 				/>
 				<text class="tap-label" y="1.15" text-anchor="middle">Tap</text>
 			</g>
+
+			<!--
+				The gear at the tap. Laid out in strip units by headworks.ts and put
+				beside the point of connection here — the one transform between the
+				assembly's own units and plan meters.
+			-->
+			{#if !preview && planner.headworks.parts.length > 0}
+				{@const place = planner.headworksPlacement}
+				<g transform="translate({f(place.origin[0])} {f(place.origin[1])}) scale({f(place.unitM)})">
+					<HeadworksStrip
+						works={planner.headworks}
+						picked={pickedPart?.id ?? null}
+						zoneColor={(zoneId) => planner.zoneColor(zoneId).hex}
+						onpick={(part) => (pickedPart = part)}
+					/>
+				</g>
+			{/if}
 		</svg>
 
 		{#if !preview && planner.busy}
@@ -394,6 +608,29 @@
 				<button
 					class="clay-button clay-button--soft close"
 					onclick={() => (planner.pickedPatchId = null)}>Close</button
+				>
+			</aside>
+		{/if}
+
+		{#if pickedPart}
+			<aside class="part-card clay-surface" aria-live="polite">
+				<div class="words">
+					<p class="what">
+						<span class="glyph-chip" aria-hidden="true">{pickedPart.glyph}</span>{pickedPart.label}
+					</p>
+					{#if pickedLine}
+						<p class="line">
+							<strong>{pickedLine.item}</strong> — {pickedLine.spec}. Buy {pickedLine.quantity}{pickedLine.unit ===
+							'm'
+								? ' m'
+								: ''}.
+						</p>
+					{:else}
+						<p class="line">Not a line of its own on the parts list — it comes with the kit.</p>
+					{/if}
+				</div>
+				<button class="clay-button clay-button--soft close" onclick={() => (pickedPart = null)}
+					>Close</button
 				>
 			</aside>
 		{/if}
@@ -433,6 +670,15 @@
 		outline: none;
 		stroke: var(--clay-primary);
 		stroke-width: 3px;
+	}
+
+	/* The run tag: zone identity, off the pipe and onto a chip beside it. */
+	.run-tag text {
+		font-family: var(--clay-font-body);
+		font-size: 0.6px;
+		font-weight: 700;
+		fill: var(--clay-on-primary);
+		dominant-baseline: central;
 	}
 
 	.tap-label {
@@ -502,6 +748,44 @@
 	}
 	.patch-card .close {
 		flex: none;
+		padding: 0.3em 0.8em;
+		font-size: 0.8rem;
+	}
+
+	/*
+	 * Top-left, and drawn before the hover readout in the markup — so the
+	 * readout that follows the pointer over the tap always paints on top of
+	 * this card, never under it.
+	 */
+	.part-card {
+		position: absolute;
+		left: 0.6rem;
+		top: 0.6rem;
+		display: flex;
+		align-items: flex-start;
+		gap: 0.75rem;
+		max-width: min(28rem, calc(100% - 1.2rem));
+		padding: 0.7rem 0.9rem;
+	}
+	.part-card .what {
+		margin: 0;
+		font-size: 0.92rem;
+		font-weight: 700;
+		line-height: 1.4;
+		color: var(--clay-ink);
+	}
+	.part-card .line {
+		margin: 0.25rem 0 0;
+		font-size: 0.82rem;
+		line-height: 1.4;
+		color: var(--clay-ink-soft);
+	}
+	.part-card .line strong {
+		color: var(--clay-ink);
+	}
+	.part-card .close {
+		flex: none;
+		margin-left: auto;
 		padding: 0.3em 0.8em;
 		font-size: 0.8rem;
 	}

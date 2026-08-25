@@ -43,10 +43,14 @@ import { billOfMaterials } from './irrigation/bom.ts';
 import type { BomLine } from './irrigation/bom.ts';
 import { electricalBom, planElectrical } from './irrigation/electrical.ts';
 import type { ElectricalPlan } from './irrigation/electrical.ts';
+import { placeHeadworks, planHeadworks } from './irrigation/headworks.ts';
+import type { Headworks, HeadworksPlacement } from './irrigation/headworks.ts';
 import { materialize } from './irrigation/materialize.ts';
+import type { DripSystem } from './irrigation/components.ts';
 import { DEFAULT_WINDOW, programForPlan } from './irrigation/program.ts';
 import type { Program } from './irrigation/program.ts';
 import { buildStations } from './irrigation/stations.ts';
+import type { TapeLayout } from './irrigation/tape.ts';
 import type { Station } from './irrigation/stations.ts';
 import { mergeZones, suggestZoneMerges } from './irrigation/unify.ts';
 import type { MergeSuggestion } from './irrigation/unify.ts';
@@ -129,6 +133,8 @@ export class Planner {
 	/** Laid-out hardware; swapped wholesale after each rebuild. */
 	sprinklers = $state.raw<SprinklerLayout[]>([]);
 	dripNets = $state.raw<DripNetwork[]>([]);
+	/** Raised beds laid out in tape rows — the plan draws the tape it plans. */
+	tapes = $state.raw<TapeLayout[]>([]);
 
 	/** Palette slot per zone id, by creation order; survives zone removal. */
 	colorIndex = $state<Record<string, number>>({});
@@ -206,14 +212,24 @@ export class Planner {
 		)
 	);
 
-	/** The parts list: everything the plan asks you to buy, electrics included. */
-	bom: BomLine[] = $derived.by(() => {
-		const systems = this.dripNets
+	/**
+	 * The solved networks as parts you can buy and plumb — pipe by class,
+	 * fittings, and devices at their real positions. The parts list counts off
+	 * these, and the plan draws off them, so the picture and the invoice can
+	 * never describe two different systems.
+	 */
+	dripSystems: DripSystem[] = $derived(
+		this.dripNets
 			.map((net) => {
 				const zone = this.zones.find((z) => z.id === net.zoneId);
 				return zone ? materialize(net, zone, this.yard) : null;
 			})
-			.filter((s) => s !== null);
+			.filter((s) => s !== null)
+	);
+
+	/** The parts list: everything the plan asks you to buy, electrics included. */
+	bom: BomLine[] = $derived.by(() => {
+		const systems = this.dripSystems;
 		const plan = {
 			yard: this.yard,
 			zones: this.zones,
@@ -223,6 +239,24 @@ export class Planner {
 		};
 		return mergeBom([...billOfMaterials(plan, systems), ...electricalBom(this.electrical)]);
 	});
+
+	/**
+	 * The gear at the tap: timer, backflow preventer, valve manifold, and one
+	 * control-zone kit per drip zone. It reads the parts list rather than
+	 * restating it, so a glyph on the plan says exactly what the shopping list
+	 * says — see headworks.ts.
+	 */
+	headworks: Headworks = $derived(
+		planHeadworks({
+			stations: this.stations,
+			zones: this.zones,
+			electrical: this.electrical,
+			bom: this.bom
+		})
+	);
+
+	/** Where that assembly lands on the plan, and how big one glyph box is there. */
+	headworksPlacement: HeadworksPlacement = $derived(placeHeadworks(this.yard, this.headworks));
 
 	selectedPlot: Plot | null = $derived(
 		this.yard.plots.find((p) => p.id === this.selectedPlotId) ?? null
@@ -356,6 +390,7 @@ export class Planner {
 		this.#targetRaster = null;
 		this.sprinklers = [];
 		this.dripNets = [];
+		this.tapes = [];
 		this.requestRebuild();
 	}
 
@@ -487,6 +522,7 @@ export class Planner {
 					const plan = buildPlan(this.yard, this.zones, { seed: this.seed });
 					this.sprinklers = plan.sprinklers;
 					this.dripNets = plan.dripNets;
+					this.tapes = plan.tapes ?? [];
 				} finally {
 					this.busy = false;
 				}
