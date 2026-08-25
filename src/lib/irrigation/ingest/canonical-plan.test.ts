@@ -228,3 +228,50 @@ describe('ingestCanonicalPlan', () => {
 		}
 	});
 });
+
+describe('ingestCanonicalPlan — keep-outs', () => {
+	/** The standard plan plus a keep-out area and a flagged path. */
+	function planWithKeepOuts(attrs: Record<string, unknown>): string {
+		const base = JSON.parse(planV0()) as Record<string, unknown>;
+		(base.geometry as unknown[]).push(
+			{ id: 'g-deck', type: 'Polygon', coordinates: [rect(200, 1200, 400, 300)] },
+			{ id: 'g-septic', type: 'Polygon', coordinates: [rect(2000, 300, 600, 400)] }
+		);
+		(base.semantics as unknown[]).push(
+			{ id: 's-deck', geometry_ids: ['g-deck'], kind: 'path', label: 'Deck', attributes: attrs },
+			{ id: 's-septic', geometry_ids: ['g-septic'], kind: 'other', attributes: attrs }
+		);
+		return JSON.stringify(base);
+	}
+
+	it('reads keep_out on a plot semantic and leaves the rest unflagged', () => {
+		const yard = yardOf(ingestCanonicalPlan(planWithKeepOuts({ keep_out: true })));
+		const byId = new Map(yard.plots.map((p) => [p.id, p]));
+		expect(byId.get('s-deck')!.keepOut).toBe(true);
+		expect(byId.get('s-bed')!.keepOut).toBeUndefined();
+		expect(byId.get('s-house')!.keepOut).toBeUndefined();
+	});
+
+	it('reads the camelCase spelling too', () => {
+		const yard = yardOf(ingestCanonicalPlan(planWithKeepOuts({ keepOut: 'true' })));
+		expect(yard.plots.find((p) => p.id === 's-deck')!.keepOut).toBe(true);
+	});
+
+	it('keeps a non-plot semantic marked keep_out as a standalone area', () => {
+		const result = ingestCanonicalPlan(planWithKeepOuts({ keep_out: true }));
+		const yard = yardOf(result);
+		expect(yard.keepOuts).toHaveLength(1);
+		// 600 x 400 cm, in meters, placed relative to the property line at (1,1) m.
+		expect(ringArea(yard.keepOuts![0])).toBeCloseTo(6 * 4, 6);
+		expect(yard.keepOuts![0][0]).toEqual([19, 2]);
+		// It was kept rather than noted as skipped.
+		expect(notesOf(result).some((n) => n.includes("other 's-septic'"))).toBe(false);
+	});
+
+	it('leaves the yard without keepOuts when nothing is marked', () => {
+		const plain = yardOf(ingestCanonicalPlan(planWithKeepOuts({})));
+		expect(plain.keepOuts).toBeUndefined();
+		expect(plain.plots.find((p) => p.id === 's-deck')!.keepOut).toBeUndefined();
+		expect(yardOf(ingestCanonicalPlan(planV0())).keepOuts).toBeUndefined();
+	});
+});

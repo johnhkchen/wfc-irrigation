@@ -21,6 +21,10 @@
  * - `properties.kind` maps straight to `PlotKind`
  *   (`lawn|bed|tree-well|structure|paving`). A feature whose kind is missing
  *   or unrecognized is skipped with a note. No polygons at all → `no-plots`.
+ * - `properties.keepOut` says never trench here. On a polygon with a kind it
+ *   sets `Plot.keepOut`, whatever the kind; on a polygon with no kind the
+ *   ring is kept as a bare `Yard.keepOuts` area instead of being skipped.
+ *   `true`, `"true"`, `"yes"` and `1` all mean yes; anything else means no.
  *
  * Projection — equirectangular about the collection centroid
  *   With `φ0, λ0` the mean latitude/longitude (radians) over every coordinate
@@ -144,6 +148,14 @@ function kindOf(props: Json): PlotKind | null {
 	return (KINDS as readonly string[]).includes(k) ? (k as PlotKind) : null;
 }
 
+/** A JSON boolean flag, tolerant of the string and number spellings of yes. */
+function flagOf(v: unknown): boolean {
+	if (typeof v === 'boolean') return v;
+	if (typeof v === 'number') return v === 1;
+	if (typeof v === 'string') return ['true', 'yes', '1'].includes(v.trim().toLowerCase());
+	return false;
+}
+
 // ---------------------------------------------------------------------------
 // The read itself
 // ---------------------------------------------------------------------------
@@ -152,6 +164,9 @@ function kindOf(props: Json): PlotKind | null {
 interface Kept {
 	kind: PlotKind | null;
 	isPoc: boolean;
+	/** A kind-less polygon kept only because it is marked off limits. */
+	keepOutOnly: boolean;
+	keepOut: boolean;
 	ring: LonLat[];
 	id: string | null;
 	name: string | null;
@@ -181,6 +196,7 @@ function read(root: unknown): GeojsonIngestResult {
 		const props = isObject(raw.properties) ? raw.properties : {};
 		const kind = kindOf(props);
 		const isPoc = typeof props.kind === 'string' && props.kind.trim().toLowerCase() === 'poc';
+		const keepOut = flagOf(props.keepOut);
 		const id = textOf(raw.id) ?? textOf(props.id);
 		const name = textOf(props.name);
 
@@ -204,11 +220,21 @@ function read(root: unknown): GeojsonIngestResult {
 			if (open.length < 3) {
 				return fail('bad-geometry', `feature ${i} traced fewer than 3 corners`);
 			}
-			if (!kind) {
+			if (!kind && !keepOut) {
 				skipped++;
 				continue;
 			}
-			kept.push({ kind, isPoc: false, ring: open, id, name });
+			// A kind-less polygon marked off limits is ground that belongs to no
+			// plot: we keep the ring and nothing else about it.
+			kept.push({
+				kind,
+				isPoc: false,
+				keepOutOnly: kind === null,
+				keepOut,
+				ring: open,
+				id,
+				name
+			});
 			continue;
 		}
 
@@ -224,7 +250,15 @@ function read(root: unknown): GeojsonIngestResult {
 				skipped++;
 				continue;
 			}
-			kept.push({ kind: null, isPoc: true, ring: [pos], id, name });
+			kept.push({
+				kind: null,
+				isPoc: true,
+				keepOutOnly: false,
+				keepOut: false,
+				ring: [pos],
+				id,
+				name
+			});
 			continue;
 		}
 
@@ -286,6 +320,7 @@ function read(root: unknown): GeojsonIngestResult {
 	const size: Vec2 = [maxX - minX + 2 * MARGIN_M, maxY - minY + 2 * MARGIN_M];
 
 	const plots: Plot[] = [];
+	const keepOuts: Ring[] = [];
 	let poc: Vec2 | null = null;
 	const counts: Record<string, number> = {};
 	for (const p of projected) {
@@ -294,15 +329,21 @@ function read(root: unknown): GeojsonIngestResult {
 			if (poc === null) poc = ring[0];
 			continue;
 		}
+		if (p.keepOutOnly) {
+			keepOuts.push(ring);
+			continue;
+		}
 		const kind = p.kind as PlotKind;
 		counts[kind] = (counts[kind] ?? 0) + 1;
 		const label = `${KIND_LABEL[kind]} ${counts[kind]}`;
-		plots.push({
+		const plot: Plot = {
 			id: p.id ?? `${kind}-${counts[kind]}`,
 			name: p.name ?? p.id ?? label,
 			kind,
 			ring
-		});
+		};
+		if (p.keepOut) plot.keepOut = true;
+		plots.push(plot);
 	}
 
 	if (poc === null) {
@@ -318,19 +359,17 @@ function read(root: unknown): GeojsonIngestResult {
 	notes.push('assumed loam soil — set it if you know the dirt');
 
 	const id = textOf(root.name) ?? 'imported-geojson';
-	return {
-		ok: true,
-		yard: {
-			id,
-			name: id,
-			size,
-			plots,
-			poc,
-			supplyLpm: DEFAULT_SUPPLY_LPM,
-			soil: 'loam'
-		},
-		notes
+	const yard: Yard = {
+		id,
+		name: id,
+		size,
+		plots,
+		poc,
+		supplyLpm: DEFAULT_SUPPLY_LPM,
+		soil: 'loam'
 	};
+	if (keepOuts.length > 0) yard.keepOuts = keepOuts;
+	return { ok: true, yard, notes };
 }
 
 /**

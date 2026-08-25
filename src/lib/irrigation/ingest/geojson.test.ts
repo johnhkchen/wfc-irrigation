@@ -243,3 +243,58 @@ describe('ingestGeojson — malformed input never throws', () => {
 		expect(!ingestGeojson('"hello"').ok).toBe(true);
 	});
 });
+
+describe('ingestGeojson — keep-outs', () => {
+	it('flags a plot of any kind that says keepOut', () => {
+		const yard = yardOf(
+			ingestGeojson(
+				collection([
+					polygon('lawn', LON0, LAT0, { id: 'future-pool', keepOut: true }),
+					polygon('lawn', LON0 + D_LON * 2, LAT0, { id: 'plain' })
+				])
+			)
+		);
+		const byId = new Map(yard.plots.map((p) => [p.id, p]));
+		expect(byId.get('future-pool')!.keepOut).toBe(true);
+		expect(byId.get('plain')!.keepOut).toBeUndefined();
+		expect(yard.keepOuts).toBeUndefined();
+	});
+
+	it('reads the string and number spellings of yes', () => {
+		const yard = yardOf(
+			ingestGeojson(
+				collection([
+					polygon('lawn', LON0, LAT0, { id: 'a', keepOut: 'yes' }),
+					polygon('lawn', LON0 + D_LON * 2, LAT0, { id: 'b', keepOut: 1 }),
+					polygon('lawn', LON0 + D_LON * 4, LAT0, { id: 'c', keepOut: 'no' })
+				])
+			)
+		);
+		const byId = new Map(yard.plots.map((p) => [p.id, p]));
+		expect(byId.get('a')!.keepOut).toBe(true);
+		expect(byId.get('b')!.keepOut).toBe(true);
+		expect(byId.get('c')!.keepOut).toBeUndefined();
+	});
+
+	it('keeps a kind-less polygon marked keepOut as a standalone area', () => {
+		const result = ingestGeojson(
+			collection([
+				polygon('lawn', LON0, LAT0, { id: 'lawn' }),
+				polygon('septic-field', LON0 + D_LON * 2, LAT0, { keepOut: true })
+			])
+		);
+		const yard = yardOf(result);
+		expect(yard.plots.map((p) => p.id)).toEqual(['lawn']);
+		expect(yard.keepOuts).toHaveLength(1);
+		expect(ringArea(yard.keepOuts![0])).toBeCloseTo(100, 1);
+		// Kept, not skipped for having no kind.
+		if (!result.ok) throw new Error(result.error.message);
+		expect(result.notes.some((n) => n.includes('no kind'))).toBe(false);
+	});
+
+	it('still refuses a file whose only polygons are keep-outs', () => {
+		const result = ingestGeojson(collection([polygon('nothing', LON0, LAT0, { keepOut: true })]));
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error.code).toBe('no-plots');
+	});
+});

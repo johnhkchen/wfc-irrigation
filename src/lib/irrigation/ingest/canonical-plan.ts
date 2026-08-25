@@ -22,6 +22,11 @@
  *   With no water drawn, the tap is guessed the way a spigot usually hangs:
  *   the building corner nearest the property edge, or the middle of the yard.
  * - `planting` → counted into a single note; we don't plant anything yet.
+ * - A semantic's `attributes` carry the flags a kind cannot say. `keep_out`
+ *   (`keepOut` is read too) means never trench here: on a bed, building or
+ *   path it becomes `Plot.keepOut`; on a semantic that is no plot at all —
+ *   `other`, `terrain`, anything unrecognized — its outline is kept as a bare
+ *   `Yard.keepOuts` area instead of being noted and dropped.
  * - `terrain`, `other`, and anything unrecognized → one note each, never an
  *   error. Nothing is dropped silently.
  *
@@ -57,6 +62,8 @@ export interface PlanSemanticInput {
 	geometry_ids: string[];
 	kind: string;
 	label?: string;
+	/** Free-form flags the scanner carries alongside the kind; see `keep_out`. */
+	attributes?: Record<string, unknown>;
 }
 
 export type PlanLengthUnit = 'millimeter' | 'centimeter' | 'meter' | 'inch' | 'foot';
@@ -104,6 +111,20 @@ const PLOT_KIND: Readonly<Record<string, PlotKind>> = {
 
 /** Margin around the plots when no property line was drawn, meters per side. */
 const NO_BOUNDARY_MARGIN_M = 1;
+
+/**
+ * Does a semantic's `attributes` say never trench here? Both spellings are
+ * read — the plan format is snake_case, but hand-written plans say `keepOut`.
+ */
+function keepOutOf(semantic: PlanSemanticInput): boolean {
+	const attrs = semantic.attributes;
+	if (!isRecord(attrs)) return false;
+	const raw = attrs.keep_out ?? attrs.keepOut;
+	if (typeof raw === 'boolean') return raw;
+	if (typeof raw === 'number') return raw === 1;
+	if (typeof raw === 'string') return ['true', 'yes', '1'].includes(raw.trim().toLowerCase());
+	return false;
+}
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -163,6 +184,7 @@ interface Staged {
 	semantic: PlanSemanticInput;
 	kind: PlotKind;
 	ring: Ring;
+	keepOut: boolean;
 }
 
 function read(parsed: unknown): CanonicalIngestResult {
@@ -194,6 +216,7 @@ function read(parsed: unknown): CanonicalIngestResult {
 
 	const notes: string[] = [];
 	const staged: Staged[] = [];
+	const keepOuts: Ring[] = [];
 	let boundary: Ring | null = null;
 	let extraBoundaries = 0;
 	let poc: Vec2 | null = null;
@@ -204,6 +227,7 @@ function read(parsed: unknown): CanonicalIngestResult {
 		if (!isRecord(raw)) return fail('bad-geometry', 'a semantic in this plan is not a record');
 		const semantic = raw as unknown as PlanSemanticInput;
 		const kind = semantic.kind;
+		const keepOut = keepOutOf(semantic);
 
 		if (kind === 'planting') {
 			plantings += 1;
@@ -233,8 +257,20 @@ function read(parsed: unknown): CanonicalIngestResult {
 				if (boundary === null) boundary = ring;
 				else extraBoundaries += 1;
 			} else {
-				staged.push({ semantic, kind: PLOT_KIND[kind], ring });
+				staged.push({ semantic, kind: PLOT_KIND[kind], ring, keepOut });
 			}
+			continue;
+		}
+
+		// Off limits and not a plot: keep the outline, forget everything else.
+		if (keepOut) {
+			const ring = ringOf(semantic, byId, scale);
+			if (typeof ring === 'string') return fail('bad-geometry', ring);
+			if (ring !== null) {
+				keepOuts.push(ring);
+				continue;
+			}
+			notes.push(`skipped ${nameOf(semantic)} — it has no outline to keep clear`);
 			continue;
 		}
 
@@ -246,15 +282,19 @@ function read(parsed: unknown): CanonicalIngestResult {
 	}
 
 	// Where the yard sits, and how big it is.
-	const { origin, size } = frameOf(boundary, staged, notes);
+	const { origin, size } = frameOf(boundary, staged, keepOuts, notes);
 	const place = (p: Vec2): Vec2 => [p[0] - origin[0], p[1] - origin[1]];
 
-	const plots: Plot[] = staged.map(({ semantic, kind, ring }) => ({
-		id: semantic.id,
-		name: semantic.label?.trim() || semantic.id,
-		kind,
-		ring: ring.map(place)
-	}));
+	const plots: Plot[] = staged.map(({ semantic, kind, ring, keepOut }) => {
+		const plot: Plot = {
+			id: semantic.id,
+			name: semantic.label?.trim() || semantic.id,
+			kind,
+			ring: ring.map(place)
+		};
+		if (keepOut) plot.keepOut = true;
+		return plot;
+	});
 
 	if (extraBoundaries > 0) {
 		notes.push(
@@ -286,11 +326,17 @@ function read(parsed: unknown): CanonicalIngestResult {
 	notes.push('assumed loam soil — set it if you know the dirt');
 
 	const id = typeof plan.plan_id === 'string' && plan.plan_id.trim() ? plan.plan_id.trim() : 'plan';
-	return {
-		ok: true,
-		yard: { id, name: id, size, plots, poc, supplyLpm: DEFAULT_SUPPLY_LPM, soil: 'loam' },
-		notes
+	const yard: Yard = {
+		id,
+		name: id,
+		size,
+		plots,
+		poc,
+		supplyLpm: DEFAULT_SUPPLY_LPM,
+		soil: 'loam'
 	};
+	if (keepOuts.length > 0) yard.keepOuts = keepOuts.map((ring) => ring.map(place));
+	return { ok: true, yard, notes };
 }
 
 /** How a skipped semantic reads in a note: kind plus whatever it was called. */
@@ -359,19 +405,21 @@ const idsOf = (semantic: PlanSemanticInput): string[] =>
 
 /**
  * The property rectangle: the drawn boundary if there is one, otherwise the
- * plots with a margin of breathing room. Returned as the point that becomes
+ * plots and keep-outs with a margin of breathing room. Returned as the point that becomes
  * [0, 0] plus the resulting size.
  */
 function frameOf(
 	boundary: Ring | null,
 	staged: Staged[],
+	keepOuts: Ring[],
 	notes: string[]
 ): { origin: Vec2; size: Vec2 } {
 	if (boundary) {
 		const b = bbox(boundary);
 		return { origin: b.min, size: [b.w, b.h] };
 	}
-	const all: Ring = staged.flatMap((s) => s.ring);
+	// Ground kept clear is part of the property too, so it sizes the yard.
+	const all: Ring = [...staged.flatMap((s) => s.ring), ...keepOuts.flat()];
 	const b = bbox(all);
 	const m = NO_BOUNDARY_MARGIN_M;
 	notes.push(

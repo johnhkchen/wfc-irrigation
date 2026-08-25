@@ -188,3 +188,37 @@ describe('ingestSvg — malformed input', () => {
 		expect(result.error.message).toContain('"C"');
 	});
 });
+
+describe('ingestSvg — keep-outs', () => {
+	const drawing = `<svg viewBox="0 0 30 20" id="y">
+	<rect x="1" y="1" width="10" height="6" fill="#4caf50" id="deck-lawn" data-keep-out="true" />
+	<rect x="15" y="2" width="8" height="5" fill="#4caf50" id="plain-lawn" />
+	<rect x="2" y="12" width="6" height="6" fill="#bdbdbd" id="drive" data-keep-out="false" />
+	<rect x="20" y="12" width="4" height="4" data-keep-out="" id="septic" />
+</svg>`;
+
+	it('flags the plot that says so and leaves the others alone', () => {
+		const yard = yardOf(ingestSvg(drawing));
+		const byId = new Map(yard.plots.map((p) => [p.id, p]));
+		expect(byId.get('deck-lawn')!.keepOut).toBe(true);
+		expect(byId.get('plain-lawn')!.keepOut).toBeUndefined();
+		// The flag only ever adds: "false" on paving does not become a permit,
+		// it simply leaves no flag on a plot that is un-diggable by kind.
+		expect(byId.get('drive')!.keepOut).toBeUndefined();
+	});
+
+	it('keeps a marked shape with no kind as a standalone keep-out area', () => {
+		const result = ingestSvg(drawing);
+		const yard = yardOf(result);
+		expect(yard.plots.map((p) => p.id)).toEqual(['deck-lawn', 'plain-lawn', 'drive']);
+		expect(yard.keepOuts).toHaveLength(1);
+		expectArea(yard.keepOuts![0], 4 * 4);
+		// It was kept, not skipped.
+		if (!result.ok) throw new Error(result.error.message);
+		expect(result.notes.some((n) => n.includes('no kind'))).toBe(false);
+	});
+
+	it('leaves keepOuts off a drawing that marks nothing', () => {
+		expect(yardOf(ingestSvg(yardSvg())).keepOuts).toBeUndefined();
+	});
+});

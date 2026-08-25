@@ -22,7 +22,16 @@
  * - `#2e7d32` → tree-well
  * - `#9e9e9e` → structure
  * - `#bdbdbd` → paving
- * A shape with neither a `data-kind` nor a legend fill is skipped with a note.
+ * A shape with neither a `data-kind` nor a legend fill is skipped with a note —
+ * unless it carries `data-keep-out`, which makes it a standalone keep-out.
+ *
+ * Keep-outs (never trench here)
+ * - `data-keep-out` on a shape that IS a plot sets `Plot.keepOut`, whatever
+ *   its kind: a lawn corner kept clear reads the same as a deck.
+ * - `data-keep-out` on a shape with no kind becomes a bare `Yard.keepOuts`
+ *   ring — the septic field, the easement, ground that is nobody's plot.
+ * - The attribute is a flag: present means yes, `data-keep-out="false"`
+ *   (or `"0"` or `"no"`) means no.
  *
  * Scale and placement
  * - `viewBox` units are meters unless the root `<svg>` carries
@@ -167,6 +176,16 @@ function kindOf(attrs: Attrs): PlotKind | null {
 	if (declared && (KINDS as readonly string[]).includes(declared)) return declared as PlotKind;
 	const hex = fillOf(attrs);
 	return hex ? (FILL_LEGEND[hex] ?? null) : null;
+}
+
+/** Words that turn a `data-` flag OFF; anything else present turns it on. */
+const NEGATIVE = new Set(['false', '0', 'no', 'off']);
+
+/** Is a boolean `data-` attribute set? Absent is no, present is yes. */
+function flagOf(attrs: Attrs, name: string): boolean {
+	const raw = attrs[name];
+	if (raw === undefined) return false;
+	return !NEGATIVE.has(raw.trim().toLowerCase());
 }
 
 // ---------------------------------------------------------------------------
@@ -335,6 +354,7 @@ function read(svg: string): SvgIngestResult {
 	const place = (p: Vec2): Vec2 => [(p[0] - minX) * scale, (p[1] - minY) * scale];
 
 	const plots: Plot[] = [];
+	const keepOuts: Ring[] = [];
 	let poc: Vec2 | null = null;
 	let skipped = 0;
 	const counts: Record<string, number> = {};
@@ -346,7 +366,8 @@ function read(svg: string): SvgIngestResult {
 		const attrs = parseAttrs(t[2]);
 		const isPoc = attrs['data-poc'] !== undefined;
 		const kind = kindOf(attrs);
-		if (!isPoc && !kind) {
+		const keepOut = flagOf(attrs, 'data-keep-out');
+		if (!isPoc && !kind && !keepOut) {
 			skipped++;
 			continue;
 		}
@@ -356,16 +377,22 @@ function read(svg: string): SvgIngestResult {
 		const ring = shape.ring.map(place);
 
 		if (isPoc && poc === null) poc = ringMean(ring);
-		if (!kind) continue;
+		if (!kind) {
+			// Marked off limits and nothing else: ground that belongs to no plot.
+			if (keepOut && !isPoc) keepOuts.push(ring);
+			continue;
+		}
 
 		counts[kind] = (counts[kind] ?? 0) + 1;
 		const label = `${KIND_LABEL[kind]} ${counts[kind]}`;
-		plots.push({
+		const plot: Plot = {
 			id: attrs.id?.trim() || `${kind}-${counts[kind]}`,
 			name: attrs['data-name']?.trim() || attrs.id?.trim() || label,
 			kind,
 			ring
-		});
+		};
+		if (keepOut) plot.keepOut = true;
+		plots.push(plot);
 	}
 
 	if (skipped > 0) {
@@ -390,19 +417,17 @@ function read(svg: string): SvgIngestResult {
 	notes.push('assumed loam soil — set it if you know the dirt');
 
 	const id = root.id?.trim() || 'imported-svg';
-	return {
-		ok: true,
-		yard: {
-			id,
-			name: id,
-			size,
-			plots,
-			poc,
-			supplyLpm: DEFAULT_SUPPLY_LPM,
-			soil: 'loam'
-		},
-		notes
+	const yard: Yard = {
+		id,
+		name: id,
+		size,
+		plots,
+		poc,
+		supplyLpm: DEFAULT_SUPPLY_LPM,
+		soil: 'loam'
 	};
+	if (keepOuts.length > 0) yard.keepOuts = keepOuts;
+	return { ok: true, yard, notes };
 }
 
 /**
