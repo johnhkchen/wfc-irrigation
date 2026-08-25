@@ -121,3 +121,70 @@ describe('the keep-out tool on the plan', () => {
 		expect(planner.yard).not.toHaveProperty('keepOuts');
 	});
 });
+
+describe('moving the tap on the plan', () => {
+	it('offers the move on the tap itself, and puts the tool in hand', async () => {
+		const planner = bareBoard();
+		render(PlanView, { planner });
+
+		await page
+			.getByRole('button', { name: /^Move the tap/ })
+			.first()
+			.click();
+		expect(planner.tool).toBe('move-tap');
+		await expect.element(page.getByText('Click where the tap should go.')).toBeInTheDocument();
+	});
+
+	it('puts the tap on a wall when a building is picked, and prices the move', async () => {
+		const planner = bareBoard();
+		render(PlanView, { planner });
+
+		await page
+			.getByRole('button', { name: /^Move the tap/ })
+			.first()
+			.click();
+		await page.getByRole('button', { name: 'House — put the tap on this wall' }).click();
+
+		expect(planner.tool).toBe('select');
+		// The click lands in the middle of the house, so the tap goes onto the
+		// nearest wall of it — the north one, at y = 6.5.
+		expect(planner.yard.poc[1]).toBeCloseTo(6.5, 6);
+		await expect.element(page.getByText(/^Moving the tap here /)).toBeInTheDocument();
+
+		await page.getByRole('button', { name: 'Close' }).click();
+		expect(planner.tapDelta).toBeNull();
+	});
+
+	it('says what open ground still needs when the tap goes there', async () => {
+		const planner = bareBoard();
+		render(PlanView, { planner });
+
+		await page
+			.getByRole('button', { name: /^Move the tap/ })
+			.first()
+			.click();
+		await page
+			.getByRole('button', { name: 'Front lawn (west) — put the tap here, on open ground' })
+			.click();
+
+		expect(planner.tapNote).not.toBeNull();
+		await expect
+			.element(page.getByText('That spot is open ground, not a wall', { exact: false }))
+			.toBeInTheDocument();
+	});
+
+	it('escape puts the tool down without moving anything', async () => {
+		const planner = bareBoard();
+		render(PlanView, { planner });
+		const wasAt = planner.yard.poc;
+
+		await page
+			.getByRole('button', { name: /^Move the tap/ })
+			.first()
+			.click();
+		await userEvent.keyboard('{Escape}');
+
+		expect(planner.tool).toBe('select');
+		expect(planner.yard.poc).toBe(wasAt);
+	});
+});

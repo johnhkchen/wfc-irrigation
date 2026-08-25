@@ -12,6 +12,8 @@
 		polylineLengthM,
 		rectRing,
 		ringCentroid,
+		structureWalls,
+		nearestOnRing,
 		valveBoxOf
 	} from '#lib';
 	import type {
@@ -24,7 +26,7 @@
 		Vec2,
 		Yard
 	} from '#lib';
-	import type { HeadworksPart } from '#lib';
+	import type { HeadworksPart, TapDeltaRow, TapWall } from '#lib';
 	import { Planner, plantable } from '../planner.svelte.ts';
 	import { PLANTING_GLYPHS, PLANTING_LABELS } from '../planting.ts';
 	import HeadworksStrip from './HeadworksStrip.svelte';
@@ -398,7 +400,7 @@
 	 */
 	let groundEl: SVGRectElement | undefined = $state.raw();
 
-	function planPointOf(event: PointerEvent): Vec2 {
+	function planPointOf(event: MouseEvent): Vec2 {
 		const frame = groundEl ?? (event.currentTarget as SVGGraphicsElement);
 		const rect = frame.getBoundingClientRect();
 		const [w, h] = yard.size;
@@ -495,10 +497,27 @@
 	function onPlotClick(plot: Plot): void {
 		if (preview) return;
 		if (planner.tool === 'keep-out') planner.togglePlotKeepOut(plot.id);
-		else planner.selectPlot(plot.id);
+		else if (planner.tool === 'move-tap') {
+			// No pointer, so no point: the spot on this plot's outline closest to
+			// where the tap already is. On a building that is the nearest wall,
+			// which is where a bib goes anyway.
+			planner.moveTap(nearestOnRing(plot.ring, yard.poc) ?? ringCentroid(plot.ring));
+		} else planner.selectPlot(plot.id);
+	}
+
+	/** A click on a plot with the pointer — the point itself is what was meant. */
+	function onPlotPointer(event: MouseEvent, plot: Plot): void {
+		if (preview) return;
+		if (planner.tool === 'select') onPlotClick(plot);
+		else if (planner.tool === 'move-tap') planner.moveTap(planPointOf(event));
 	}
 
 	function plotLabel(plot: Plot): string {
+		if (planner.tool === 'move-tap') {
+			return plot.kind === 'structure'
+				? `${plot.name} — put the tap on this wall`
+				: `${plot.name} — put the tap here, on open ground`;
+		}
 		if (planner.tool !== 'keep-out') return `${plot.name} — pick this plot`;
 		return plot.keepOut
 			? `${plot.name} — let this ground be dug again`
@@ -508,6 +527,43 @@
 	/** Half a no-digging chip, meters — same idea as a run tag, one size down. */
 	const NO_DIG_W = NO_DIG.length * 0.28 + 0.6;
 	const NO_DIG_HALF_H = 0.4;
+
+	// -----------------------------------------------------------------------
+	// Moving the tap
+	// -----------------------------------------------------------------------
+
+	/** What the tool is for, said the way you would say it to a neighbor. */
+	const MOVE_TAP_TIP = 'Put the tap somewhere else — the whole plan is measured again from there';
+
+	/** Every wall a tap could be bolted to. Only drawn while the tool is in hand. */
+	const walls: TapWall[] = $derived(preview ? [] : structureWalls(yard));
+
+	/** A click on ground nobody owns, while the tap is in hand. */
+	function onTapGroundClick(event: MouseEvent): void {
+		planner.moveTap(planPointOf(event));
+	}
+
+	/** No pointer to aim with: put it where the pointer last was, or in the middle. */
+	function onTapGroundKeydown(event: KeyboardEvent): void {
+		if (event.key !== 'Enter' && event.key !== ' ') return;
+		event.preventDefault();
+		const [w, h] = yard.size;
+		planner.moveTap(hover ?? [w / 2, h / 2]);
+	}
+
+	/** Enter on the tap itself picks the tool up, the way clicking it does. */
+	function onTapKeydown(event: KeyboardEvent): void {
+		if (event.key !== 'Enter' && event.key !== ' ') return;
+		event.preventDefault();
+		planner.toggleTool('move-tap');
+	}
+
+	/** One figure of the comparison, signed, so a saving reads as a saving. */
+	function signed(row: TapDeltaRow): string {
+		const n = row.unit === 'each' ? Math.round(row.delta) : Math.round(row.delta * 10) / 10;
+		const unit = row.unit === 'each' ? '' : ` ${row.unit}`;
+		return `${n > 0 ? '+' : ''}${n}${unit}`;
+	}
 
 	/** Put a chip on hatched ground, nudged back inside the yard to stay readable. */
 	function chipTransform(at: Vec2): string {
@@ -533,9 +589,23 @@
 			>
 				Keep out
 			</button>
+			<button
+				class="clay-chip tool"
+				aria-pressed={planner.tool === 'move-tap'}
+				aria-label="Move the tap — {MOVE_TAP_TIP}"
+				title={MOVE_TAP_TIP}
+				onclick={() => planner.toggleTool('move-tap')}
+			>
+				Move the tap
+			</button>
 			{#if planner.tool === 'keep-out'}
 				<p class="hint">
 					Click a plot to mark it, or drag a box on open ground. Escape when you're done.
+				</p>
+			{:else if planner.tool === 'move-tap'}
+				<p class="hint">
+					Click where the tap should go. Walls are marked — a tap is bolted to one — and anywhere
+					else works too, with a supply stub run out to it. Escape when you're done.
 				</p>
 			{/if}
 		</div>
@@ -589,7 +659,8 @@
 				on purpose, so a click that lands on a plot still marks the plot and
 				only a drag on ground nobody owns draws a new area.
 			-->
-			{#if !preview && planner.tool === 'keep-out'}
+			{#if !preview && planner.tool !== 'select'}
+				{@const marking = planner.tool === 'keep-out'}
 				<rect
 					bind:this={groundEl}
 					class="draw-ground"
@@ -600,12 +671,15 @@
 					fill="transparent"
 					role="button"
 					tabindex="0"
-					aria-label="Open ground — drag a box to mark ground that must not be dug up, or press Enter to mark two metres square where the pointer is"
-					onpointerdown={onDrawDown}
-					onpointermove={onDrawMove}
-					onpointerup={onDrawUp}
-					onpointercancel={() => (draw = null)}
-					onkeydown={onDrawKeydown}
+					aria-label={marking
+						? 'Open ground — drag a box to mark ground that must not be dug up, or press Enter to mark two metres square where the pointer is'
+						: 'Open ground — click to put the tap here, or press Enter to put it where the pointer is. It will need a supply stub run out to it.'}
+					onpointerdown={marking ? onDrawDown : undefined}
+					onpointermove={marking ? onDrawMove : undefined}
+					onpointerup={marking ? onDrawUp : undefined}
+					onpointercancel={marking ? () => (draw = null) : undefined}
+					onclick={marking ? undefined : onTapGroundClick}
+					onkeydown={marking ? onDrawKeydown : onTapGroundKeydown}
 				/>
 			{/if}
 
@@ -633,7 +707,7 @@
 						onpointermove={planner.tool === 'keep-out' ? onDrawMove : undefined}
 						onpointerup={planner.tool === 'keep-out' ? onDrawUp : undefined}
 						onpointercancel={planner.tool === 'keep-out' ? () => (draw = null) : undefined}
-						onclick={() => planner.tool === 'select' && onPlotClick(plot)}
+						onclick={(event) => onPlotPointer(event, plot)}
 						onkeydown={(event) => onPlotKeydown(event, plot)}
 					/>
 				{/if}
@@ -1004,8 +1078,25 @@
 				</g>
 			{/if}
 
-			<!-- the tap everything runs from -->
-			<g pointer-events="none" transform="translate({yard.poc[0]} {yard.poc[1]})">
+			<!--
+				Where a tap may go, while it is in hand: every wall, marked. A bib is
+				bolted through a wall, so these are the spots that need nothing else
+				— everything else on the plan is still allowed and says what it costs.
+			-->
+			{#if !preview && planner.tool === 'move-tap'}
+				<g class="walls" pointer-events="none">
+					{#each walls as wall, i (i)}
+						<line x1={f(wall.from[0])} y1={f(wall.from[1])} x2={f(wall.to[0])} y2={f(wall.to[1])} />
+					{/each}
+				</g>
+			{/if}
+
+			<!--
+				The tap everything runs from — and, on a plan someone is working on,
+				the handle for moving it. A preview draws the same mark and answers
+				to nothing: there is no plan behind it to re-measure.
+			-->
+			{#snippet tapGlyph()}
 				<circle
 					r="0.42"
 					fill="var(--clay-surface-raised)"
@@ -1017,7 +1108,26 @@
 					fill="var(--clay-primary)"
 				/>
 				<text class="tap-label" y="1.15" text-anchor="middle">Tap</text>
-			</g>
+			{/snippet}
+			{#if preview}
+				<g pointer-events="none" transform="translate({yard.poc[0]} {yard.poc[1]})">
+					{@render tapGlyph()}
+				</g>
+			{:else}
+				<g
+					class="tap"
+					transform="translate({yard.poc[0]} {yard.poc[1]})"
+					role="button"
+					tabindex="0"
+					aria-label="Move the tap — {MOVE_TAP_TIP}"
+					aria-pressed={planner.tool === 'move-tap'}
+					pointer-events={planner.tool === 'select' ? 'auto' : 'none'}
+					onclick={() => planner.toggleTool('move-tap')}
+					onkeydown={onTapKeydown}
+				>
+					{@render tapGlyph()}
+				</g>
+			{/if}
 
 			<!--
 				The gear at the tap. Laid out in strip units by headworks.ts and put
@@ -1122,16 +1232,51 @@
 			</aside>
 		{/if}
 
-		{#if !preview && planner.blockedNotes.length > 0}
-			<aside class="blocked-card clay-surface" role="status" aria-live="polite">
-				<p class="what">No pipe can get there</p>
-				<ul>
-					{#each planner.blockedNotes as note (note)}
-						<li>{note}</li>
-					{/each}
-				</ul>
-			</aside>
-		{/if}
+		<!--
+			The right-hand column: what the last move did, over what the plan cannot
+			reach. One column rather than two opposite corners, so a short board
+			never stacks one card on top of the other. The column itself is not a
+			target — only the cards in it are.
+		-->
+		<div class="stack">
+			<!--
+			What the move did. Held back while the pipe is still being laid: until
+			the solve lands this would be comparing the old plan with itself, and a
+			card that says "nothing changed" and then changes its mind is worse than
+			no card at all.
+		-->
+			{#if !preview && planner.tapDelta && !planner.busy}
+				<aside class="tap-card clay-surface" role="status" aria-live="polite">
+					<p class="what">{planner.tapDelta.sentence}</p>
+					{#if planner.tapNote}
+						<p class="note">{planner.tapNote}</p>
+					{/if}
+					<dl>
+						{#each planner.tapDelta.rows as row (row.what)}
+							<div>
+								<dt>{row.what}</dt>
+								<dd>{signed(row)}</dd>
+							</div>
+						{/each}
+					</dl>
+					<button
+						class="clay-button clay-button--soft close"
+						onclick={() => planner.dismissTapDelta()}>Close</button
+					>
+				</aside>
+			{/if}
+
+			{#if !preview && planner.blockedNotes.length > 0}
+				<aside class="blocked-card clay-surface" role="status" aria-live="polite">
+					<p class="what">No pipe can get there</p>
+					<ul>
+						{#each planner.blockedNotes as note (note)}
+							<li>{note}</li>
+						{/each}
+					</ul>
+				</aside>
+			{/if}
+		</div>
 
 		{#if readout}
 			<div class="readout clay-chip" style="left: {readout.px + 14}px; top: {readout.py + 14}px">
@@ -1342,12 +1487,98 @@
 		dominant-baseline: central;
 	}
 
-	/* What the marking costs: ground a zone waters that no trench can reach. */
-	.blocked-card {
+	/* Where a tap may go: the walls, marked while the tool is in hand. */
+	.walls line {
+		stroke: var(--clay-primary);
+		stroke-width: 0.22px;
+		stroke-linecap: round;
+		stroke-dasharray: 0.7px 0.35px;
+	}
+
+	.tap {
+		cursor: pointer;
+	}
+	.tap:focus-visible {
+		outline: none;
+	}
+	.tap:focus-visible circle {
+		stroke: var(--clay-primary);
+		stroke-width: 3px;
+	}
+
+	/*
+	 * The right-hand column. Down the right so the parts card and the patch card
+	 * keep the left; see-through between the cards, so the plan under the gap
+	 * still answers the pointer.
+	 */
+	.stack {
 		position: absolute;
 		right: 0.6rem;
+		top: 0.6rem;
 		bottom: 0.6rem;
+		display: flex;
+		flex-direction: column;
+		justify-content: space-between;
+		gap: 0.6rem;
 		max-width: min(24rem, calc(100% - 1.2rem));
+		pointer-events: none;
+	}
+	.stack > * {
+		pointer-events: auto;
+	}
+
+	/* What the move did — the top of that column. */
+	.tap-card {
+		padding: 0.7rem 0.9rem;
+	}
+	.tap-card .what {
+		margin: 0;
+		font-size: 0.9rem;
+		font-weight: 700;
+		line-height: 1.4;
+		color: var(--clay-ink);
+	}
+	.tap-card .note {
+		margin: 0.3rem 0 0;
+		font-size: 0.82rem;
+		line-height: 1.4;
+		color: var(--clay-ink-soft);
+	}
+	.tap-card dl {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.3rem 0.5rem;
+		margin: 0.55rem 0 0;
+	}
+	.tap-card dl div {
+		display: flex;
+		align-items: baseline;
+		gap: 0.35em;
+		border-radius: var(--clay-radius-pill);
+		padding: 0.15em 0.7em;
+		background: var(--clay-surface-raised);
+		box-shadow: var(--clay-shadow-pressed);
+	}
+	.tap-card dt {
+		font-size: 0.76rem;
+		color: var(--clay-ink-soft);
+	}
+	.tap-card dd {
+		margin: 0;
+		font-size: 0.82rem;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+		color: var(--clay-ink);
+	}
+	.tap-card .close {
+		margin-top: 0.6rem;
+		padding: 0.3em 0.8em;
+		font-size: 0.8rem;
+	}
+
+	/* What the marking costs: ground a zone waters that no trench can reach. */
+	.blocked-card {
+		margin-top: auto;
 		padding: 0.7rem 0.9rem;
 	}
 	.blocked-card .what {
