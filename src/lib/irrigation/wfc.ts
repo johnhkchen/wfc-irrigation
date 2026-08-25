@@ -21,10 +21,11 @@
  * and, because the grid is bipartite, lets arc consistency prune the
  * odd-parity offsets that can never reach the source.
  */
-import type { DripCell, DripNetwork, GridSpec, Hydrozone, Vec2, Yard } from './types';
+import type { DripCell, DripNetwork, GridSpec, Hydrozone, Ring, Vec2, Yard } from './types';
 import { E, emitterFlowLph, N, S, W } from './types';
-import { EMITTER_LPH, EMITTER_SPACING_M, MAX_RUN_M } from './catalog';
+import { EMITTER_LPH, EMITTER_SPACING_M, MAX_RUN_M, WETTED_RADIUS_M } from './catalog';
 import { TAPE_SPEC } from './components';
+import { TAPE_ROW_SPACING_M } from './tape';
 import { dist, makeRng, pointInRing, ringCentroid } from './geometry';
 import { diggableMask, isDiggable } from './keep-out';
 import { elevationAt } from './terrain';
@@ -49,6 +50,26 @@ export interface DripInput {
 	emitters: Array<{ col: number; row: number; lph?: number }>;
 	maxBands: number;
 	emitterLph: number;
+	/**
+	 * The BEDS this zone waters, in plan meters — the boundaries the emitter
+	 * lattice was cut out of, and the row spacing and wetted footprint their
+	 * soil asks for.
+	 *
+	 * The grid alone cannot say whether a bed curves: a raster of a crescent
+	 * and a raster of a staircase look the same from inside the cells. So the
+	 * rings ride along, and the one router that lays rows rather than searching
+	 * for them (strips.ts) reads depth from the boundary off them — which is
+	 * exactly the offset-curve field a person lays dripline along in a curved
+	 * border. Absent leaves every router exactly as it was.
+	 */
+	bed?: {
+		/** One ring per bed plot in the zone, in `yard.plots` order. */
+		rings: Ring[];
+		/** Nominal spacing between rows across a bed, meters (tape.ts). */
+		rowSpacingM: number;
+		/** How far one outlet wets sideways, meters (catalog.ts). */
+		wettedRadiusM: number;
+	};
 	/**
 	 * Per-cell, per-direction sampling multipliers, length `cols * rows * 4`,
 	 * indexed `(r * cols + c) * 4 + dir` with dir in `DIR_BITS` order (N,E,S,W).
@@ -836,9 +857,11 @@ export function buildDripInput(
 	// the serpentine dripline comes out of the solver rather than a template;
 	// those cells run as inline dripline, one 2.2 Lph outlet per cell.
 	const emitterLphAt = new Map<number, number>();
+	const bedRings: Ring[] = [];
 	for (const plot of yard.plots) {
 		if (!zone.plotIds.includes(plot.id)) continue;
 		if (plot.kind === 'bed') {
+			bedRings.push(plot.ring);
 			for (let r = 0; r < rows; r++)
 				for (let c = 0; c < cols; c++)
 					if (pointInRing(center(c, r), plot.ring))
@@ -881,6 +904,12 @@ export function buildDripInput(
 		emitterLph: EMITTER_LPH
 	};
 	if (opts?.seed !== undefined) input.seed = opts.seed;
+	if (bedRings.length > 0)
+		input.bed = {
+			rings: bedRings,
+			rowSpacingM: TAPE_ROW_SPACING_M[yard.soil],
+			wettedRadiusM: WETTED_RADIUS_M[yard.soil]
+		};
 
 	// The hard rail (T-016-03): a path that would eat this zone's WHOLE pressure
 	// budget before the water gets there is not a layout, it is a fantasy —

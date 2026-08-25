@@ -484,8 +484,14 @@ function traceLeg(
 	return path;
 }
 
-/** {@link traceLeg}, widening the corridor until the chain fits. */
-function traceLegWidening(
+/**
+ * {@link traceLeg}, widening the corridor until the chain fits.
+ *
+ * Exported because it is the T-019-01 mechanism itself — plan the run in
+ * continuous space, then ask the raster to carry it — and the curved bed rows
+ * in strips.ts are planned the same way and validated by the same grid.
+ */
+export function traceLegWidening(
 	line: readonly Vec2[],
 	grid: GridSpec,
 	passable: Uint8Array,
