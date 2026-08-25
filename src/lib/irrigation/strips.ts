@@ -521,8 +521,26 @@ function bestLadder(
 	// the twist term speaks: a contour row and the return header that closes it
 	// both bend with the ground and owe nothing for the bend, and a ladder that
 	// wanders off the grain to close itself pays for every degree of it.
-	const openScore = installerScore(open, penalty, input.openGround, pressure, input.grain);
-	const loopScore = installerScore(looped, penalty, input.openGround, pressure, input.grain);
+	// And with the YARD in hand where the input carries one (T-022-01), so the
+	// meters are priced by how they are really laid: the ladder's rows lie on
+	// grade inside the bed and cost almost nothing, while a return header that
+	// leaves the bed to close itself pays the trench it needs.
+	const openScore = installerScore(
+		open,
+		penalty,
+		input.openGround,
+		pressure,
+		input.grain,
+		input.yard
+	);
+	const loopScore = installerScore(
+		looped,
+		penalty,
+		input.openGround,
+		pressure,
+		input.grain,
+		input.yard
+	);
 
 	const flows = pressure ? { cls: pressure.cls } : undefined;
 	const openSpread = flows ? pressureSpreadKPa(open, flows) : 0;

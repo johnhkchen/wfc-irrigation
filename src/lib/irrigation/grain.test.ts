@@ -298,20 +298,31 @@ describe('wired into the plan', () => {
 		// strips.ts. Measured: with TWIST_COST forced to 0 all four hash exactly
 		// as they did before the grain existed, so the twist is the only mover.
 		//
+		// Repointed again on T-022-01, and for a reason worth writing down: not
+		// one network's SHAPE moved. What moved is the number the open-versus-
+		// looped duel quotes in its note — `installerScore` now prices each taut
+		// meter by how it is really laid (laying.ts: 0.3 on grade in a bed, 3
+		// trenched, 6 sleeved under a lawn or a path), so a ladder lying in a
+		// bed costs a third of what it used to say. Measured: with the yard
+		// withheld from the duel all four hash exactly as they did on T-021-02,
+		// and with it passed the diff is eight note lines and nothing else — the
+		// open ladder still wins every bed on every fixture. Crescent never
+		// prints one of those notes, which is why it does not move.
+		//
 		// They are still a byte-for-byte pin. A change that moves one of these
 		// without meaning to has moved a plan, and that is what this says.
 		{
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: '1b3d4118ba0b4120d808daf8cf2b8de1'
+			plan: 'dcff66b518f68f95d3bf3bc6d1fcd6e5'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'a8544f3ddab4c8a05bf9fdfee45d8553' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'a566214eb96d6153de18c79ab987e679' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
 			zones: madronaZones,
-			plan: '127f065cd98af18ea94358c6de5789ff'
+			plan: 'a0b6f42d817f8162d7b1240c3159e3fb'
 		},
 		{
 			name: 'crescent',

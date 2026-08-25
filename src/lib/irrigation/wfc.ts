@@ -31,6 +31,24 @@ import { TWIST_COST, excessTurnDeg, yardGrainField } from './grain';
 import type { GrainField } from './grain';
 
 export { TWIST_COST } from './grain';
+import type { LayingMeters } from './laying';
+import {
+	LAYING_COST_PER_M,
+	addLaying,
+	layingContext,
+	layingCostM,
+	noLayingMeters,
+	polylineLaying
+} from './laying';
+
+export {
+	DIG_COST_PER_M,
+	LAYING_COST_PER_M,
+	SLEEVE_COST_PER_M,
+	SURFACE_COST_PER_M,
+	TEE_IN_ASSEMBLY,
+	layingContext
+} from './laying';
 import { diggableMask, isDiggable } from './keep-out';
 import { elevationAt } from './terrain';
 import { networkPolylines, tautNote, withTautMeters } from './taut';
@@ -175,6 +193,20 @@ export interface DripInput {
 	 * is worse than a pass that never charges the twist at all.
 	 */
 	grain?: GrainField;
+	/**
+	 * The yard this run is laid in, where the caller had one — `buildDripInput`
+	 * sets it, a hand-built input in a test may not.
+	 *
+	 * SCORING only, and read for exactly one thing: what each meter costs to
+	 * LAY (laying.ts) — a bed meter uncoiled on grade, a trenched meter, a
+	 * crossing that has to be sleeved. Like {@link grain} it is deliberately
+	 * NOT read by {@link scoreFor}: the deterministic router's refinement pass
+	 * judges candidate trees from their cells (`stateScore` in steiner.ts),
+	 * where there is no polyline to read the ground under, and half a pass on
+	 * one price list and half on another is worse than a pass that prices every
+	 * meter plainly throughout.
+	 */
+	yard?: Yard;
 	/**
 	 * Where this run is allowed to cross into the ground its zone waters
 	 * (portals.ts). One portal cell per area of the zone, decided before the
@@ -587,12 +619,13 @@ function pricedScore(
 	parallelPenalty: number,
 	openGround?: Uint8Array,
 	pressure?: PressureContext,
-	grain?: GrainField
+	grain?: GrainField,
+	yard?: Yard
 ): number {
 	const t = tallyNetwork(net, openGround);
 	return (
-		laidM(net) -
-		t.sharedM +
+		tubingCostM(net, yard) -
+		sharedCreditM(net, t.sharedM, openGround, yard) +
 		TWIST_COST * excessTurningDeg(net, grain) +
 		prices.elbow * t.elbows +
 		prices.tee * t.tees +
@@ -602,8 +635,66 @@ function pricedScore(
 		prices.depth * t.deepest +
 		parallelPenalty * parallelRunPairs(net) +
 		pressurePenalty(net, pressure) +
-		closureCost(net, prices, openGround)
+		closureCost(net, prices, openGround, yard)
 	);
+}
+
+/**
+ * What this network's PIPE costs, in meters-equivalent of plain tubing-laying.
+ *
+ * Without a yard every meter is a plain meter and this is exactly {@link
+ * laidM} — which is what this term has always been, so a score asked about a
+ * network with no ground behind it prices precisely what it priced before.
+ *
+ * With a yard in hand it is the taut polylines walked through laying.ts: the
+ * bed meters at {@link SURFACE_COST_PER_M}, the trenched meters at
+ * {@link DIG_COST_PER_M}, the crossings at {@link SLEEVE_COST_PER_M}. That is
+ * the whole point of T-022-01 — until the score knew a bed meter from a lawn
+ * crossing it could not weigh tubing overland against pipe in the trench.
+ */
+function tubingCostM(net: DripNetwork, yard?: Yard): number {
+	if (!yard) return laidM(net);
+	return layingCostM(networkLaying(net, yard));
+}
+
+/**
+ * Meters this network really lays, by how each of them gets into the ground —
+ * the taut polylines (taut.ts) read against the yard. Its total is
+ * {@link laidM} to floating point, which is what lets a parts list print this
+ * breakdown beside the meters-by-class and have the two agree.
+ */
+export function networkLaying(net: DripNetwork, yard: Yard): LayingMeters {
+	const tally = noLayingMeters();
+	for (const line of networkPolylines(net))
+		addLaying(tally, polylineLaying(line, SCORED_RUN_CLASS, yard));
+	return tally;
+}
+
+/**
+ * What the meters laid in ground somebody already opened come back off the
+ * score — the sharing named by T-011-03, charged ONCE and not twice.
+ *
+ * Without a yard that is the shared meters themselves, exactly as before. With
+ * one it is those meters at what they would have cost had this run been the
+ * one to open the ground, so a shared meter is still free and a score cannot
+ * credit itself more than it charged.
+ */
+function sharedCreditM(
+	net: DripNetwork,
+	sharedM: number,
+	openGround?: Uint8Array,
+	yard?: Yard
+): number {
+	if (!yard || !openGround) return sharedM;
+	const { origin, cellM, cols } = net.grid;
+	let credit = 0;
+	for (const c of net.cells) {
+		if (openGround[c.row * cols + c.col] !== OPEN_TRENCH) continue;
+		const at: Vec2 = [origin[0] + (c.col + 0.5) * cellM, origin[1] + (c.row + 0.5) * cellM];
+		credit +=
+			cellM * LAYING_COST_PER_M[layingContext({ class: SCORED_RUN_CLASS, from: at, to: at }, yard)];
+	}
+	return credit;
 }
 
 /**
@@ -618,7 +709,12 @@ function pricedScore(
  *
  * Zero for every open layout, which is every layout without a return header.
  */
-function closureCost(net: DripNetwork, prices: PriceList, openGround?: Uint8Array): number {
+function closureCost(
+	net: DripNetwork,
+	prices: PriceList,
+	openGround?: Uint8Array,
+	yard?: Yard
+): number {
 	const closures = net.closureSegments;
 	if (!closures || closures.length === 0) return 0;
 	const { cols } = net.grid;
@@ -633,7 +729,14 @@ function closureCost(net: DripNetwork, prices: PriceList, openGround?: Uint8Arra
 		const joints = [leg.startFitting, leg.endFitting];
 		for (const joint of joints)
 			cost += joint === 'elbow' ? prices.elbow : joint === 'tee' ? prices.tee : 0;
-		cost += shared ? 0 : leg.lengthM;
+		// The header's own meters are priced like everything else's: plain
+		// meters with no yard to read, and by how they really get into the
+		// ground where there is one (laying.ts).
+		cost += shared
+			? 0
+			: yard
+				? layingCostM(polylineLaying(leg.points, SCORED_RUN_CLASS, yard))
+				: leg.lengthM;
 	}
 	return cost;
 }
@@ -757,9 +860,10 @@ export function installerScore(
 	parallelPenalty = PARALLEL_RUN_PENALTY,
 	openGround?: Uint8Array,
 	pressure?: PressureContext,
-	grain?: GrainField
+	grain?: GrainField,
+	yard?: Yard
 ): number {
-	return pricedScore(net, INSTALLER_PRICES, parallelPenalty, openGround, pressure, grain);
+	return pricedScore(net, INSTALLER_PRICES, parallelPenalty, openGround, pressure, grain, yard);
 }
 
 /**
@@ -992,7 +1096,8 @@ export function buildDripInput(
 		emitters,
 		maxBands: Math.floor(MAX_RUN_M / cellM),
 		emitterLph: EMITTER_LPH,
-		grain
+		grain,
+		yard
 	};
 	if (opts?.seed !== undefined) input.seed = opts.seed;
 	if (bedRings.length > 0)
