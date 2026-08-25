@@ -3,6 +3,8 @@
 	import Legend from '../lib/components/Legend.svelte';
 	import PlanView from '../lib/components/PlanView.svelte';
 	import ZoneCard from '../lib/components/ZoneCard.svelte';
+	import BomTable from '../lib/components/BomTable.svelte';
+	import StationsView from '../lib/components/StationsView.svelte';
 	import { Planner } from '../lib/planner.svelte.ts';
 
 	const planner = new Planner();
@@ -18,12 +20,12 @@
 
 <div class="b28-clay page min-h-screen">
 	<div class="mx-auto max-w-6xl px-5 py-8">
-		<header class="mb-6">
+		<header class="screen-only mb-6">
 			<h1 class="masthead">Soak</h1>
 			<p class="tag">Plans the watering — sprinklers for the lawns, drip for the rest.</p>
 		</header>
 
-		<main class="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+		<main class="screen-only grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
 			<section aria-label="The yard" class="flex flex-col gap-4">
 				<h2 class="section-label">The yard</h2>
 				<PlanView {planner} />
@@ -58,6 +60,16 @@
 				</footer>
 			</aside>
 		</main>
+
+		<section aria-label="Stations" class="stations mt-8 flex flex-col gap-4">
+			<h2 class="section-label screen-only">Stations</h2>
+			<p class="hint screen-only">
+				One card per valve — what it waters, how long it runs, and how much wire it takes to reach
+				it. Print this and each card comes out on its own page.
+			</p>
+			<StationsView {planner} />
+			<BomTable lines={planner.bom} />
+		</section>
 	</div>
 </div>
 
@@ -85,5 +97,23 @@
 	}
 	.hint strong {
 		color: var(--clay-ink);
+	}
+
+	/*
+	 * Printing this page means carrying the stations into the yard: the plan,
+	 * the zone controls and the masthead are all screen furniture, and a card
+	 * only starts a clean page if nothing else shares it.
+	 */
+	@media print {
+		.screen-only {
+			display: none;
+		}
+		.stations {
+			margin: 0;
+			gap: 0;
+		}
+		.page {
+			background: #fff;
+		}
 	}
 </style>

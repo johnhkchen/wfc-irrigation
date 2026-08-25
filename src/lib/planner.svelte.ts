@@ -22,6 +22,15 @@ import type {
 	WaterReport,
 	Yard
 } from '#lib';
+import { billOfMaterials } from './irrigation/bom.ts';
+import type { BomLine } from './irrigation/bom.ts';
+import { electricalBom, planElectrical } from './irrigation/electrical.ts';
+import type { ElectricalPlan } from './irrigation/electrical.ts';
+import { materialize } from './irrigation/materialize.ts';
+import { DEFAULT_WINDOW, programForPlan } from './irrigation/program.ts';
+import type { Program } from './irrigation/program.ts';
+import { buildStations } from './irrigation/stations.ts';
+import type { Station } from './irrigation/stations.ts';
 import { buildTargetRaster, renderHeatmap } from './heatmap.ts';
 import type { Heatmap, HeatmapMode } from './heatmap.ts';
 
@@ -36,6 +45,28 @@ export interface ZoneColor {
 	hex: string;
 	/** True once the palette has cycled — the swatch should carry a ✻. */
 	recycled: boolean;
+}
+
+/** Category order of the parts list — the union order of `BomLine['category']`. */
+const BOM_CATEGORIES: readonly BomLine['category'][] = [
+	'head',
+	'pipe',
+	'fitting',
+	'device',
+	'control-zone'
+] as const;
+
+/**
+ * The plumbing list and the electrical list are built apart and both land in
+ * the same categories, so glue them back into one list in the parts list's own
+ * fixed order — category, then item — the way `billOfMaterials` leaves it.
+ */
+function mergeBom(lines: BomLine[]): BomLine[] {
+	return BOM_CATEGORIES.flatMap((category) =>
+		lines
+			.filter((line) => line.category === category)
+			.sort((a, b) => (a.item < b.item ? -1 : a.item > b.item ? 1 : 0))
+	);
 }
 
 /** Ground that wants water at all — the only plots a zone will accept. */
@@ -78,6 +109,51 @@ export class Planner {
 		const grid = this.report.grid;
 		this.#targetRaster ??= buildTargetRaster(this.yard, grid);
 		return renderHeatmap(grid, this.heatmapMode, this.#targetRaster);
+	});
+
+	/**
+	 * The valves the yard needs: every zone split into groups small enough for
+	 * the tap to feed one at a time. Same seed, same stations.
+	 */
+	stations: Station[] = $derived(
+		this.yard.supplyLpm > 0
+			? buildStations(this.sprinklers, this.dripNets, this.yard.supplyLpm, this.seed)
+			: []
+	);
+
+	/** The timer, the valves and the wire that go with those stations. */
+	electrical: ElectricalPlan = $derived(
+		planElectrical(this.stations, this.sprinklers, this.dripNets, this.yard)
+	);
+
+	/** One morning's worth of turns — where each station's minutes come from. */
+	program: Program = $derived(
+		programForPlan(
+			this.stations,
+			this.zones,
+			this.sprinklers,
+			this.dripNets,
+			this.yard.soil,
+			DEFAULT_WINDOW
+		)
+	);
+
+	/** The parts list: everything the plan asks you to buy, electrics included. */
+	bom: BomLine[] = $derived.by(() => {
+		const systems = this.dripNets
+			.map((net) => {
+				const zone = this.zones.find((z) => z.id === net.zoneId);
+				return zone ? materialize(net, zone, this.yard) : null;
+			})
+			.filter((s) => s !== null);
+		const plan = {
+			yard: this.yard,
+			zones: this.zones,
+			sprinklers: this.sprinklers,
+			dripNets: this.dripNets,
+			report: this.report
+		};
+		return mergeBom([...billOfMaterials(plan, systems), ...electricalBom(this.electrical)]);
 	});
 
 	selectedPlot: Plot | null = $derived(
