@@ -18,6 +18,7 @@ import { trenchAccount } from '../bom';
 import { trenchSharingNote } from '../trenches';
 import { MAINLINE_LABEL, WIRE_LABEL } from '../manifold';
 import type { Ring, Vec2 } from '../types';
+import { inputBehind } from '../wandering';
 
 const SEED = 3;
 
@@ -174,7 +175,12 @@ describe('the Madrona property solves out of the box', () => {
 		// with the yard passed so keep-out is re-asked of every pipe cell.
 		for (const net of plan.dripNets) {
 			const zone = madronaZones.find((z) => z.id === net.zoneId)!;
-			const input = buildDripInput(zone, madronaYard, { seed: SEED });
+			const input = inputBehind(
+				net,
+				buildDripInput(zone, madronaYard, { seed: SEED }),
+				zone,
+				madronaYard
+			);
 			expect(validateNetwork(net, input, madronaYard), net.zoneId).toEqual([]);
 		}
 
@@ -212,8 +218,12 @@ describe('the Madrona property solves out of the box', () => {
 			net.cells.filter(
 				(c) => c.emitter && pointInRing(cellPoint(net.grid, c.col, c.row), plot(id).ring)
 			).length;
+		// The west bed names no plants, so it is uniform ground and keeps its
+		// lattice of outlets. The side bed names every shrub in it, so it ships
+		// as a wandering line and "the drip reaches the bed" reads as "every
+		// plant has a dripper of its own".
 		expect(emittersIn(netFor('z-west-bed'), 'west-bed')).toBeGreaterThan(50);
-		expect(emittersIn(netFor('z-side-bed'), 'side-bed')).toBeGreaterThan(50);
+		expect(emittersIn(netFor('z-side-bed'), 'side-bed')).toBe(plot('side-bed').plants!.length);
 		for (const id of ['tree-madrona', 'tree-plum', 'tree-fig', 'tree-olive', 'tree-pear']) {
 			expect(emittersIn(trees, id), id).toBeGreaterThan(0);
 		}

@@ -57,6 +57,7 @@ import { auditLateral } from './hydraulic-audit';
 import { pointInRing, rectRing } from './geometry';
 import type { DripInput } from './wfc';
 import type { DripNetwork, Hydrozone, IrrigationPlan, Vec2, Yard } from './types';
+import { inputBehind } from './wandering';
 
 const SEED = 7;
 
@@ -317,7 +318,7 @@ describe('every zone is entered once', () => {
 			for (const zone of zones) {
 				const net = plan.dripNets.find((d) => d.zoneId === zone.id);
 				if (!net) continue;
-				const input = buildDripInput(zone, yard, { seed: SEED });
+				const input = inputBehind(net, buildDripInput(zone, yard, { seed: SEED }), zone, yard);
 				expect(validateNetwork(net, input, yard), `${name} ${zone.id}`).toEqual([]);
 			}
 		});

@@ -16,6 +16,7 @@ import { unroutablePlots } from '../reach';
 import { materialize } from '../materialize';
 import { auditDrip, auditSprinklers } from '../hydraulic-audit';
 import type { GridSpec, Ring, Vec2 } from '../types';
+import { inputBehind } from '../wandering';
 
 const SEED = 3;
 
@@ -229,7 +230,7 @@ describe('the crescent yard solves out of the box', () => {
 		// with the yard passed so keep-out is re-asked of every pipe cell.
 		for (const net of plan.dripNets) {
 			const zone = zones.find((z) => z.id === net.zoneId)!;
-			const input = buildDripInput(zone, yard, { seed: SEED });
+			const input = inputBehind(net, buildDripInput(zone, yard, { seed: SEED }), zone, yard);
 			expect(validateNetwork(net, input, yard), net.zoneId).toEqual([]);
 		}
 
@@ -277,7 +278,10 @@ describe('the crescent yard solves out of the box', () => {
 			net.cells.filter(
 				(c) => c.emitter && pointInRing(cellPoint(net.grid, c.col, c.row), plot(id).ring)
 			).length;
-		expect(emittersIn(netFor('z-crescent-bed'), 'crescent-bed')).toBeGreaterThan(20);
+		// The crescent is a PLANTED bed, so it ships as a wandering line: one
+		// button dripper at each plant, not a lattice of outlets over the mulch.
+		// "The drip reaches the bed" therefore reads as "every plant has one".
+		expect(emittersIn(netFor('z-crescent-bed'), 'crescent-bed')).toBe(CRESCENT_MARKS.bedPlantCount);
 		const trees = netFor('z-wall-trees');
 		for (const id of ['well-olive', 'well-bay', 'well-fig']) {
 			expect(emittersIn(trees, id), id).toBeGreaterThan(0);

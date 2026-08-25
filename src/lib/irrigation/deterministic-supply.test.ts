@@ -27,6 +27,7 @@ import type { DripSystem } from './components';
 import type { DripNetwork, Hydrozone, IrrigationPlan, Vec2, Yard } from './types';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { madronaYard, madronaZones } from './fixtures/madrona-yard';
+import { inputBehind } from './wandering';
 
 const SEED = 7;
 const VALVE_KPA = 300;
@@ -293,7 +294,7 @@ describe.each([
 		}
 		for (const net of built.dripNets) {
 			const zone = zones.find((z) => z.id === net.zoneId)!;
-			const input = buildDripInput(zone, yard, { seed: SEED });
+			const input = inputBehind(net, buildDripInput(zone, yard, { seed: SEED }), zone, yard);
 			expect(validateNetwork(net, input, yard), net.zoneId).toEqual([]);
 		}
 	});

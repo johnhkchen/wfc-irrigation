@@ -30,6 +30,7 @@ import { buildDripInput, pricesFor, scoreFor, scoreTerms, solveDrip } from './wf
 import type { SupplyRouter } from './steiner';
 import { improveSteiner, routeSteiner, routeSupply } from './steiner';
 import { routeHeaderStrips } from './strips';
+import { routeWanderingLine, wanderingInputFor } from './wandering';
 import { analyze } from './analysis';
 import type { Station } from './stations';
 import { buildStations } from './stations';
@@ -435,8 +436,12 @@ function routeDripZone(
 	// two rungs rather than three: its valves are cut out of ONE network, so
 	// splitting them changes when the water runs and never how far it travels.
 	const endLadder = profiler.start('walk the ladder');
+	// A wandering line was routed off its own demand — drippers at the plants,
+	// not the bed's lattice — so the ladder has to climb it against the same
+	// input, or a re-feed would quietly re-lay the zone as something else.
+	const ladderInput = laid.wanderingLine ? (wanderingInputFor(input, zone, yard) ?? input) : input;
 	const fix = remediateDrip(laid, zone, yard, {
-		input,
+		input: ladderInput,
 		staticKPa: tapPressureKPa(yard),
 		cls: DRIP_PIPE_CLASS,
 		route: {
@@ -476,7 +481,7 @@ function layDripZone(
 		// this spine has to be held to it.
 		return spine(input);
 	}
-	const best = routeEmitterField(input, gate);
+	const best = routeEmitterField(input, gate, zone, yard);
 	if (!best) return null;
 	if (gate && crossesOnce(best.net, gate)) best.net.notes.push(...gate.notes);
 	best.net.notes.push(
@@ -505,7 +510,9 @@ function layDripZone(
  */
 function routeEmitterField(
 	input: DripInput,
-	gate: PortalGate | null
+	gate: PortalGate | null,
+	zone: Hydrozone,
+	yard: Yard
 ): { name: string; net: DripNetwork } | null {
 	// Every candidate is laid FREE — none of the three is asked to route around
 	// a portal it was never going to use — and then held to the rule after the
@@ -516,11 +523,18 @@ function routeEmitterField(
 	// the bed going unwatered.
 	const free = withoutGate(input);
 	const greedy = routeSteiner(free);
+	// A bed that says where its plants are gets a fourth candidate, and it is
+	// routed off a DIFFERENT demand: drippers at the plants rather than a
+	// lattice of outlets over the mulch (T-020-02). `wanderingInputFor` is the
+	// one place that decides a zone is plant-mode; it hands back null for
+	// everything else, which is every bed this planner laid before it existed.
+	const wander = wanderingInputFor(free, zone, yard);
 	const candidates: Array<{ name: string; net: DripNetwork | null }> = [
 		{ name: 'header-and-strips', net: routeHeaderStrips(free) },
 		{ name: 'banded WFC', net: solveDrip(free) },
 		{ name: 'refined Steiner', net: greedy ? improveSteiner(greedy, free) : null }
 	];
+	if (wander) candidates.push({ name: 'wandering line', net: routeWanderingLine(wander) });
 
 	const obeys = (net: DripNetwork): boolean => !gate || crossesOnce(net, gate);
 	let eligible = candidates.filter((c) => c.net && obeys(c.net));
