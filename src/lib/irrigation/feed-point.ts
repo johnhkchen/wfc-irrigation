@@ -172,10 +172,120 @@ export function pipePressure(net: DripNetwork, flows: NetworkFlows): PipePressur
 	const byIndex = new Map<number, DripCell>();
 	for (const cell of net.cells) byIndex.set(idx(cell, cols), cell);
 	const root = net.source.row * cols + net.source.col;
-	return walkPipe(net.cells, cols, cellM, root, flows, (i) => {
+	const walk = walkPipe(net.cells, cols, cellM, root, flows, (i) => {
 		const cell = byIndex.get(i);
 		return cell ? drawAt(net, cell, flows) : 0;
 	});
+	priceClosedRows(net, flows, walk);
+	return walk;
+}
+
+/**
+ * How many ways the water goes down a row a return header has closed: **2**.
+ *
+ * A looped bed — a header at both ends of the rows, `DripNetwork.
+ * closureSegments` — feeds every row from two sides at once. That halves two
+ * things at the same time, and it is worth saying which: HALF THE LENGTH,
+ * because the water only ever runs to the middle of a row rather than to its
+ * far end, and HALF THE FLOW, because each side carries the outlets on its own
+ * half. Friction goes as length times flow to the power of 1.852
+ * ({@link frictionLossKPa}, Hazen-Williams, the same table hydraulic-audit.ts
+ * walks the finished parts with) — so halving both takes a looped row's worst
+ * path to about 0.5 × 0.5^1.852 ≈ 0.14 of what the same row loses fed from one
+ * end. That is the whole reason a person pays for a second header.
+ *
+ * It is an APPROXIMATION, and deliberately the same one an installer makes at
+ * the tailgate. A real ladder with two headers is a mesh: the two headers
+ * share unevenly, the middle rows carry a little more than the end ones, and
+ * solving it honestly is Hardy-Cross over the whole grid. What is priced here
+ * is the textbook centre-feed result applied row by row — every cell of a
+ * closed row is charged the friction of its own distance from the NEARER of
+ * its two feeds, at half the row's flow. At the middle of the row, which is
+ * the only place the worst path can be, that is exactly "half length, half
+ * flow per side". Everything downstream of a closed row (an infill spur, a
+ * pocket the row grew into) is re-priced off its parent's new figure, so the
+ * whole network stays consistent with itself.
+ *
+ * The number that ships to a person still comes from `auditDrip` walking the
+ * real parts; this is what a ROUTER compares two layouts by.
+ */
+export const LOOPED_ROW_FEEDS = 2;
+
+/**
+ * Re-price every row a return header has closed as fed from both ends, in
+ * place — see {@link LOOPED_ROW_FEEDS}. A network with no closure segments is
+ * left exactly as the tree walk found it, which is every network laid before
+ * looped headers existed.
+ */
+function priceClosedRows(net: DripNetwork, flows: NetworkFlows, walk: PipePressure): void {
+	const closures = net.closureSegments;
+	if (!closures || closures.length === 0) return;
+	const { cols, cellM } = net.grid;
+	const root = net.source.row * cols + net.source.col;
+
+	const children = new Map<number, number[]>();
+	for (const [child, parent] of walk.parentOf) {
+		const had = children.get(parent);
+		if (had) had.push(child);
+		else children.set(parent, [child]);
+	}
+
+	/**
+	 * The ROW a closure lands on: the straight branch running back from a far
+	 * end up to the take-off that hangs it off the header. It stops at the
+	 * first cell carrying more than one child, which is that take-off — a comb
+	 * has nothing else it could be.
+	 */
+	const rowFrom = (end: number): number[] => {
+		const chain = [end];
+		for (;;) {
+			const head = chain[chain.length - 1];
+			const parent = walk.parentOf.get(head);
+			if (parent === undefined || parent === root) break;
+			if ((children.get(parent) ?? []).length !== 1) break;
+			chain.push(parent);
+		}
+		return chain.reverse(); // take-off end first
+	};
+
+	const done = new Set<number>();
+	for (const closure of closures) {
+		for (const end of [
+			closure.from.row * cols + closure.from.col,
+			closure.to.row * cols + closure.to.col
+		]) {
+			if (!walk.lossKPa.has(end) || done.has(end)) continue;
+			done.add(end);
+			const chain = rowFrom(end);
+			const feed = walk.parentOf.get(chain[0]);
+			const feedLoss = feed === undefined ? 0 : (walk.lossKPa.get(feed) ?? 0);
+			const carried = walk.carriedLph.get(chain[0]) ?? 0;
+			const perSide = carried / LOOPED_ROW_FEEDS;
+			const L = chain.length;
+			for (let k = 0; k < L; k++) {
+				const toNearerFeed = Math.min(k + 1, L - k);
+				walk.lossKPa.set(
+					chain[k],
+					feedLoss + frictionLossKPa(flows.cls, perSide, toNearerFeed * cellM)
+				);
+			}
+			// Anything hanging off the row — an infill spur, a pocket the row
+			// grew into — moves with it, so the network stays consistent.
+			const onRow = new Set(chain);
+			const queue = [...chain];
+			for (let head = 0; head < queue.length; head++) {
+				for (const kid of children.get(queue[head]) ?? []) {
+					if (onRow.has(kid)) continue;
+					walk.lossKPa.set(
+						kid,
+						(walk.lossKPa.get(queue[head]) ?? 0) +
+							frictionLossKPa(flows.cls, walk.carriedLph.get(kid) ?? 0, cellM)
+					);
+					queue.push(kid);
+				}
+			}
+		}
+	}
 }
 
 /** The loss down to every cell that actually waters something, kPa. */
@@ -194,6 +304,13 @@ export function deviceLossesKPa(walk: PipePressure): number[] {
  * it, and the number a feed point is chosen by.
  *
  * Zero for a network that waters nothing: there is no path to price.
+ *
+ * A LOOPED network — one a return header has closed, `DripNetwork.
+ * closureSegments` — is priced with its closed rows fed from BOTH ends: half
+ * the length, half the flow per side, off the same Hazen-Williams table
+ * (`frictionLossKPa`, hydraulic-audit.ts) the audit walks the finished parts
+ * with. See {@link LOOPED_ROW_FEEDS} for exactly what that approximation
+ * charges and where it stops being true.
  */
 export function worstPathLossKPa(net: DripNetwork, flows: NetworkFlows): number {
 	const losses = deviceLossesKPa(pipePressure(net, flows));

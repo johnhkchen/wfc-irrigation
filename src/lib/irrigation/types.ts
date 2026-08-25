@@ -346,14 +346,18 @@ export interface ClosureSegment {
 	/** What it lays, meters — the arc of `points`, not a cell count. */
 	lengthM: number;
 	/**
-	 * Elbows this leg buys: the corners it turns, plus the CLOSING fitting at
-	 * either end of the return header, where the run stops and turns into the
-	 * outermost row. Every leg names only the joints no earlier leg has already
-	 * bought, so the list adds up without double counting.
+	 * The fitting cut in where this leg STARTS, when this leg is the one that
+	 * buys it — the closing fitting at the near end of a return header. Absent
+	 * where the joint belongs to the leg before it, and where the leg simply
+	 * carries a row on and there is no joint at all.
 	 */
-	elbows: number;
-	/** Tees this leg buys: one at every row end the return header passes. */
-	tees: number;
+	startFitting?: 'elbow' | 'tee';
+	/**
+	 * The fitting cut in where this leg LANDS: a tee at every row end the return
+	 * header carries on past, and the closing elbow where it stops. Absent where
+	 * the leg lands on nothing that has to be cut.
+	 */
+	endFitting?: 'elbow' | 'tee';
 }
 
 /** A solved drip network for one zone. */
