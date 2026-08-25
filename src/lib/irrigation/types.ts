@@ -14,6 +14,8 @@
  */
 
 import type { Terrain } from './terrain';
+import type { RegimeFit } from './regime';
+import type { TapeLayout } from './tape';
 
 export type Vec2 = readonly [number, number];
 
@@ -109,6 +111,12 @@ export interface Hydrozone {
 	method: WateringMethod;
 	plotIds: string[];
 	regimen: Regimen;
+	/**
+	 * These plants want to dry out between soakings — low-water natives and
+	 * succulents, for which steady dampness is harm rather than care. Read by
+	 * regime.ts; absent means the plots' kinds decide.
+	 */
+	lowWater?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -251,6 +259,14 @@ export interface ZoneStats {
 	/** What its plots want, mm/week (from PlotKind targets). */
 	targetMmPerWeek: number;
 	verdict: ZoneVerdict;
+	/**
+	 * How the zone's moisture over time read against the regime its plants
+	 * want (regime.ts). Present only when a moisture series was available to
+	 * score — the depth verdict above stands on its own without it.
+	 */
+	regimeFit?: RegimeFit;
+	/** Frames of regime stress behind {@link ZoneStats.regimeFit}; same condition. */
+	stressFrames?: number;
 	notes: string[];
 }
 
@@ -268,5 +284,11 @@ export interface IrrigationPlan {
 	zones: Hydrozone[];
 	sprinklers: SprinklerLayout[];
 	dripNets: DripNetwork[];
+	/**
+	 * Raised beds laid out in straight tape rows (tape.ts) rather than solved
+	 * cell by cell. Optional so a hand-built plan stays a valid plan; `buildPlan`
+	 * always sets it, empty when no bed in the plan is raised.
+	 */
+	tapes?: TapeLayout[];
 	report: WaterReport;
 }

@@ -18,6 +18,21 @@ export {
 	ETO_MM_PER_DAY,
 	PLOT_KL
 } from './irrigation/soilclock';
+export { regimeVerdicts, plantWaterStyle, zoneMoisturePct } from './irrigation/regime';
+export type { RegimeFit, PlantWaterStyle, RegimeVerdict } from './irrigation/regime';
+export {
+	MAD_PCT,
+	STEADY_OK_FRACTION,
+	FIELD_CAPACITY_PCT,
+	TOO_WET_FRACTION,
+	WHIPLASH_CROSSINGS,
+	DRY_DOWN_TROUGH_PCT,
+	DRY_DOWN_REWET_POINTS,
+	DRY_DOWN_DAMP_PCT,
+	DRY_DOWN_PARCHED_PCT,
+	DRY_DOWN_PARCHED_FRACTION,
+	DAMP_STRETCH_HOURS
+} from './irrigation/regime';
 export { buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';
