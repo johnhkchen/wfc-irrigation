@@ -181,6 +181,7 @@ export { buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';
 export { madronaYard, madronaZones } from './irrigation/fixtures/madrona-yard';
+export { crescentYard, crescentZones } from './irrigation/fixtures/crescent-yard';
 export {
 	planHeadworks,
 	headworksSummary,

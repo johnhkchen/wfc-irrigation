@@ -18,6 +18,8 @@ import {
 	buildPlan,
 	buildSuitability,
 	collapseBiomes,
+	crescentYard,
+	crescentZones,
 	LATERAL_PIPE_CLASS,
 	MAD_PCT,
 	madronaYard,
@@ -180,13 +182,15 @@ export interface DemoYard {
 }
 
 /**
- * The two demo properties, in the order the header offers them. The sample lot
- * is deliberately tame; the Madrona house is the one with a deck you can't dig
- * and a courtyard the pipes have to sneak into.
+ * The demo properties, in the order the header offers them. The sample lot is
+ * deliberately tame; the Madrona house is the one with a deck you can't dig and
+ * a courtyard the pipes have to sneak into; the crescent yard is all curves —
+ * a walk you can't dig cutting it nearly in two, trees hard against the wall.
  */
 export const DEMO_YARDS: DemoYard[] = [
 	{ id: sampleYard.id, label: 'Sample', yard: sampleYard, zones: sampleZones },
-	{ id: madronaYard.id, label: 'Madrona', yard: madronaYard, zones: madronaZones }
+	{ id: madronaYard.id, label: 'Madrona', yard: madronaYard, zones: madronaZones },
+	{ id: crescentYard().id, label: 'Crescent', yard: crescentYard(), zones: crescentZones() }
 ];
 
 /** Ground that wants water at all — the only plots a zone will accept. */
