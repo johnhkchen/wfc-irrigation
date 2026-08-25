@@ -77,6 +77,19 @@ export const TAPE_SPEC: Readonly<TapeSpec> = Object.freeze({
  */
 export type PipeClass = 'mainline' | 'lateral-19mm' | 'lateral-13mm' | 'feeder-6mm' | 'drip-tape';
 
+/**
+ * Which side of the regulator a pipe class lives on.
+ *
+ * `pressurized` is everything upstream of a control-zone kit: line pressure
+ * straight off the tap, hundreds of kPa, pipe rated to hold it. `low` is
+ * everything downstream: drip tubing and tape, working at 55–170 kPa and
+ * deforming somewhere above 200. The two are not interchangeable and the
+ * junction between them is not a fitting — it is the kit (valve, filter,
+ * regulator, adapter), which is why `pressure.ts` insists a path crosses from
+ * one to the other exactly once and only there.
+ */
+export type PressureDomain = 'pressurized' | 'low';
+
 /** Hydraulic envelope of one pipe class. */
 export interface PipeSpec {
 	/** Inside diameter, millimeters — the dimension Hazen-Williams wants. */
@@ -87,6 +100,8 @@ export interface PipeSpec {
 	maxRunM: number;
 	/** Hazen-Williams roughness coefficient C. */
 	hazenWilliamsC: number;
+	/** Which side of the regulator this class belongs on. */
+	pressureDomain: PressureDomain;
 }
 
 /**
@@ -110,15 +125,40 @@ export interface PipeSpec {
  *   emitter spacing**; 500 emitters × 2.2 Lph = 1100 Lph at the inlet.
  */
 export const PIPE_CLASSES: Readonly<Record<PipeClass, PipeSpec>> = {
-	mainline: { innerDiameterMm: 25.4, maxFlowLph: 2950, maxRunM: 100, hazenWilliamsC: 140 },
-	'lateral-19mm': { innerDiameterMm: 19.3, maxFlowLph: 2950, maxRunM: 90, hazenWilliamsC: 140 },
-	'lateral-13mm': { innerDiameterMm: 13.6, maxFlowLph: 750, maxRunM: 60, hazenWilliamsC: 140 },
-	'feeder-6mm': { innerDiameterMm: 6, maxFlowLph: 120, maxRunM: 9, hazenWilliamsC: 140 },
+	mainline: {
+		innerDiameterMm: 25.4,
+		maxFlowLph: 2950,
+		maxRunM: 100,
+		hazenWilliamsC: 140,
+		pressureDomain: 'pressurized'
+	},
+	'lateral-19mm': {
+		innerDiameterMm: 19.3,
+		maxFlowLph: 2950,
+		maxRunM: 90,
+		hazenWilliamsC: 140,
+		pressureDomain: 'pressurized'
+	},
+	'lateral-13mm': {
+		innerDiameterMm: 13.6,
+		maxFlowLph: 750,
+		maxRunM: 60,
+		hazenWilliamsC: 140,
+		pressureDomain: 'low'
+	},
+	'feeder-6mm': {
+		innerDiameterMm: 6,
+		maxFlowLph: 120,
+		maxRunM: 9,
+		hazenWilliamsC: 140,
+		pressureDomain: 'low'
+	},
 	'drip-tape': {
 		innerDiameterMm: 15.9,
 		maxFlowLph: 1100,
 		maxRunM: TAPE_SPEC.maxRunM,
-		hazenWilliamsC: 140
+		hazenWilliamsC: 140,
+		pressureDomain: 'low'
 	}
 } as const;
 
@@ -136,6 +176,28 @@ export function pipeSpec(cls: PipeClass): PipeSpec {
 	const spec = PIPE_CLASSES[cls];
 	if (!spec) throw new Error(`unknown pipe class: ${cls}`);
 	return spec;
+}
+
+/** Which side of the regulator this class belongs on. */
+export function pressureDomainOf(cls: PipeClass): PressureDomain {
+	return pipeSpec(cls).pressureDomain;
+}
+
+/**
+ * The pipe one class coarser than this **on the same side of the regulator**,
+ * or null where this class is already the coarsest its domain has.
+ *
+ * Upsizing is how a run buys its way out of friction (remediate.ts rung 2), and
+ * a size up the list is usually the whole answer. It stops at the domain edge:
+ * a ½″ drip lateral cannot be "upsized" to ¾″ poly, because ¾″ poly is
+ * pressurized pipe and putting it downstream of the regulator would be a second
+ * step-down in the middle of the yard, with no kit at it. See pressure.ts.
+ */
+export function coarserInDomain(cls: PipeClass): PipeClass | null {
+	const at = PIPE_CLASS_ORDER.indexOf(cls);
+	if (at <= 0) return null;
+	const coarser = PIPE_CLASS_ORDER[at - 1];
+	return pressureDomainOf(coarser) === pressureDomainOf(cls) ? coarser : null;
 }
 
 // ---------------------------------------------------------------------------

@@ -217,3 +217,5 @@ export type {
 	HeadworksPart,
 	HeadworksPartKind
 } from './irrigation/headworks';
+export { stepDowns, validatePressureDomains } from './irrigation/pressure';
+export type { PressureDomainOptions, StepDown } from './irrigation/pressure';

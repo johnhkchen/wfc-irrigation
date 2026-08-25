@@ -37,7 +37,7 @@
  */
 import type { DripCell, DripNetwork, Hydrozone, Vec2, Yard } from './types';
 import type { PipeClass } from './components';
-import { PIPE_CLASS_ORDER } from './components';
+import { PIPE_CLASS_ORDER, coarserInDomain } from './components';
 import type { HydraulicViolation } from './hydraulic-audit';
 import { SPRAY_MIN_KPA, auditDrip, auditLateral, elevationHeadKPa } from './hydraulic-audit';
 import type { NetworkFlows } from './feed-point';
@@ -88,7 +88,14 @@ export interface Remediation {
 	notes: string[];
 }
 
-/** The pipe one class coarser than this, or null at the top of the list. */
+/**
+ * The pipe one class coarser than this, or null at the top of the list.
+ *
+ * The RAW walk down `PIPE_CLASS_ORDER`, which crosses the regulator where the
+ * list does. The ladder upsizes with `coarserInDomain` instead (components.ts):
+ * a ½″ drip lateral has nowhere coarser to go without putting pressurized pipe
+ * downstream of the kit. See pressure.ts.
+ */
 export function coarserClass(cls: PipeClass): PipeClass | null {
 	const at = PIPE_CLASS_ORDER.indexOf(cls);
 	if (at <= 0) return null;
@@ -302,7 +309,7 @@ export function remediateLateral(
 
 	// --- Rung 2: a size coarser down the trunk spine ------------------------
 	const standing = refed.moved ? refed.net : lateral.net;
-	const coarser = coarserClass(LATERAL_PIPE_CLASS);
+	const coarser = coarserInDomain(LATERAL_PIPE_CLASS);
 	if (coarser) {
 		const spine = new Set(trunkSpine(standing, flows));
 		const fatter = upsizeCells(standing, spine, coarser);
@@ -535,7 +542,7 @@ export function remediateDrip(
 
 	// --- Rung 2: a size coarser down the trunk spine ------------------------
 	const standing = refed.moved ? refed.net : net;
-	const coarser = coarserClass(opts.cls);
+	const coarser = coarserInDomain(opts.cls);
 	if (coarser) {
 		const spine = new Set(trunkSpine(standing, flows));
 		const fatter = upsizeCells(standing, spine, coarser);
@@ -556,7 +563,9 @@ export function remediateDrip(
 		base.attempts.push({
 			rung: 'upsize',
 			cleared: false,
-			note: `${opts.cls} is already the coarsest pipe this plan lays`
+			note:
+				`${opts.cls} is already the coarsest pipe on its side of the regulator — a size up ` +
+				`would put pressurized pipe below the kit, which is a second step-down with nothing at it`
 		});
 	}
 
