@@ -37,6 +37,8 @@ import {
 import type { TrenchLedger } from './trenches';
 import { openGround, recordTrench, trenchLedger, trenchSharingNote } from './trenches';
 import { LATERAL_PIPE_CLASS } from './laterals';
+import type { LayingMeters } from './laying';
+import { addLaying, layingMeters, layingNote, layingTotalM, noLayingMeters } from './laying';
 import type { IrrigationPlan, SprinklerHead } from './types';
 import type { Profiler } from './profile';
 import { NOOP_PROFILER } from './profile';
@@ -78,6 +80,14 @@ export function fittingItem(kind: FittingKind, angleDeg?: number): string {
 
 /** The `item` of the line that counts ground opened rather than parts bought. */
 export const TRENCH_ITEM = 'trench';
+
+/**
+ * The `item` of the line that says how the pipe GETS THERE rather than what it
+ * is. The meters-by-class lines above it say what to buy; this one says what
+ * the day looks like — how much of it is trench, how much is sleeved under
+ * something, how much is unrolled on grade (laying.ts).
+ */
+export const LAYING_ITEM = 'pipe laying';
 
 /**
  * The `item` of the control-zone line. `headworks.ts` resolves its kit glyphs
@@ -232,6 +242,59 @@ export function trenchAccount(plan: IrrigationPlan, manifold: Manifold): TrenchL
 	return trenchLedger(ground);
 }
 
+/** One network's meters, by how they get into the ground. */
+export interface NetworkLaying {
+	/** The drip zone, the sprinkler station, or `MAINLINE_LABEL`. */
+	id: string;
+	meters: LayingMeters;
+}
+
+/**
+ * How every meter of pipe on this plan gets into the ground, per network and
+ * for the plan as a whole (T-022-01).
+ *
+ * It reads exactly the meters the pipe lines of {@link billOfMaterials}
+ * measure and no others — each drip system's segments, each station's 19 mm
+ * lateral, and the mainline — so `layingTotalM` of `total` is the summed
+ * meters-by-class down to floating point. Two columns of one number, which is
+ * the only way a person quoting the job can trust either.
+ *
+ * The mainline and the sprinkler laterals are pressurized pipe and so are dug
+ * by definition, geometry unasked (laying.ts rule 1). Only the low-pressure
+ * drip side has a choice to make, and that is where the surface and sleeve
+ * meters come from.
+ */
+export function layingAccount(
+	plan: IrrigationPlan,
+	systems: DripSystem[],
+	supply: SupplyParts = {}
+): { total: LayingMeters; byNetwork: NetworkLaying[] } {
+	const yard = plan.yard;
+	const byNetwork: NetworkLaying[] = [];
+	const total = noLayingMeters();
+	for (const system of systems) {
+		const meters = layingMeters(system.segments, yard);
+		byNetwork.push({ id: system.zoneId, meters });
+		addLaying(total, meters);
+	}
+	for (const system of supply.lateralSystems ?? []) {
+		const meters = layingMeters(
+			system.segments.filter((segment) => segment.class === LATERAL_PIPE_CLASS),
+			yard
+		);
+		if (layingTotalM(meters) <= 0) continue;
+		byNetwork.push({ id: system.zoneId, meters });
+		addLaying(total, meters);
+	}
+	const mainM = supply.manifold ? mainlineM(supply.manifold) : 0;
+	if (mainM > 0) {
+		const meters = { ...noLayingMeters(), dig: mainM };
+		byNetwork.push({ id: MAINLINE_LABEL, meters });
+		addLaying(total, meters);
+	}
+	return { total, byNetwork };
+}
+
 /**
  * Flatten a plan and its materialized drip systems into a parts list.
  *
@@ -309,6 +372,23 @@ export function billOfMaterials(
 				`${PIPE_CLASSES[cls].innerDiameterMm} mm inside, ${totalM.toFixed(1)} m laid plus 10% waste` +
 				(detail ? ` — ${detail}` : ''),
 			quantity: pipeQuantityM(totalM),
+			unit: 'm'
+		});
+	}
+
+	// --- Laying: the same meters, said the way the person laying them says it -
+	const laying = layingAccount(plan, systems, supply);
+	if (layingTotalM(laying.total) > 0) {
+		const perNetwork = laying.byNetwork
+			.map((row) => `${row.id} ${layingNote(row.meters)}`)
+			.join('; ');
+		lines.push({
+			category: 'pipe',
+			item: LAYING_ITEM,
+			spec:
+				`${layingNote(laying.total)} — the same meters the classes above buy` +
+				(perNetwork ? `. Per run: ${perNetwork}` : ''),
+			quantity: Math.ceil(layingTotalM(laying.total)),
 			unit: 'm'
 		});
 	}

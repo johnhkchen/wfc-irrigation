@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { SWEPT_BEND_ITEM, arcBand, billOfMaterials, pipeQuantityM, stationPipeMeters } from './bom';
+import {
+	LAYING_ITEM,
+	SWEPT_BEND_ITEM,
+	arcBand,
+	billOfMaterials,
+	pipeQuantityM,
+	stationPipeMeters
+} from './bom';
 import type { BomLine, SupplyParts } from './bom';
 import { materialize } from './materialize';
 import type { DripSystem, PipeClass, PipeSegment } from './components';
@@ -214,9 +221,13 @@ describe('arc bands and pipe rounding', () => {
 
 		const bom = billOfMaterials(handPlan, [handSystem]);
 		const pipe = bom.filter((l) => l.category === 'pipe');
+		// The laying line rides alongside the classes (T-022-01): the same
+		// meters, said as the day of work they are rather than as the parts
+		// they are bought as. It rounds up whole meters, like the trench line.
 		expect(pipe.map((l) => [l.item, l.quantity, l.unit])).toEqual([
 			['lateral-13mm', 5, 'm'],
-			['mainline', 55, 'm']
+			['mainline', 55, 'm'],
+			[LAYING_ITEM, 51, 'm']
 		]);
 	});
 
