@@ -255,5 +255,17 @@ export type {
 	HeadworksPart,
 	HeadworksPartKind
 } from './irrigation/headworks';
+export {
+	GRAIN_EDGE_CELLS,
+	GRAIN_SMOOTH_PASSES,
+	boundaryTangentDeg,
+	fold90,
+	grainAt,
+	grainAtPoint,
+	grainField,
+	grainFieldFor,
+	offGrainCost,
+	principalBearingDeg
+} from './irrigation/grain';
 export { stepDowns, validatePressureDomains } from './irrigation/pressure';
 export type { PressureDomainOptions, StepDown } from './irrigation/pressure';
