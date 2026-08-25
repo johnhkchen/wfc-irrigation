@@ -5,6 +5,15 @@ export * from './irrigation/catalog';
 export * from './irrigation/geometry';
 export { layoutSprinklerZone } from './irrigation/heads';
 export { isDiggable, plotIsKeepOut, diggableMask } from './irrigation/keep-out';
+export {
+	REACH_CELL_M,
+	plotReach,
+	reachField,
+	reachGrid,
+	reachableMask,
+	unroutablePlots
+} from './irrigation/reach';
+export type { PlotReach, ReachField, UnroutablePlot } from './irrigation/reach';
 export { buildDripInput, solveDrip, validateNetwork } from './irrigation/wfc';
 export type { DripInput } from './irrigation/wfc';
 export { materialize, FEEDER_STUB_M, FACING_NOTE, KIT_NODE_ID } from './irrigation/materialize';
