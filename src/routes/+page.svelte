@@ -3,6 +3,7 @@
 	import Legend from '../lib/components/Legend.svelte';
 	import HeadworksDock from '../lib/components/HeadworksDock.svelte';
 	import PlanView from '../lib/components/PlanView.svelte';
+	import ProfileDock from '../lib/components/ProfileDock.svelte';
 	import Timeline from '../lib/components/Timeline.svelte';
 	import ZoneCard from '../lib/components/ZoneCard.svelte';
 	import BomTable from '../lib/components/BomTable.svelte';
@@ -43,6 +44,7 @@
 				<h2 class="section-label">The yard</h2>
 				<PlanView {planner} />
 				<HeadworksDock {planner} />
+				<ProfileDock {planner} />
 				<h2 class="section-label">What lands where</h2>
 				<Legend {planner} />
 				<h2 class="section-label">Across the fortnight</h2>

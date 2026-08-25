@@ -25,8 +25,11 @@ import {
 	madronaYard,
 	madronaZones,
 	MAINLINE_PIPE_CLASS,
+	makeProfiler,
 	materializeLaterals,
+	NOOP_PROFILER,
 	PIPE_CLASS_ORDER,
+	report,
 	sampleYard,
 	sampleZones,
 	simulate,
@@ -44,6 +47,7 @@ import type {
 	PipeClass,
 	PlantingClass,
 	Plot,
+	ProfileReport,
 	Regimen,
 	Ring,
 	SprinklerLayout,
@@ -220,6 +224,21 @@ const sameCard = (a: PlanCard | null, b: PlanCard): boolean =>
 
 /** Anything that can hand focus back — an SVG glyph as readily as a button. */
 type Opener = Element & { focus?: () => void };
+
+/**
+ * Whether this page was asked to time itself — `?profile` in the URL.
+ *
+ * A dev flag, and deliberately a URL one: nothing to build, nothing to ship,
+ * and a profiled page is a link you can send someone. Absent the flag the
+ * planner hands `NOOP_PROFILER` to every recompute, which measures nothing and
+ * allocates nothing, and no strip is rendered at all.
+ */
+export function profileRequested(): boolean {
+	if (typeof location === 'undefined') return false;
+	// Read by hand rather than through URLSearchParams: this is asked once, at
+	// construction, and a mutable URLSearchParams has no business on a rune page.
+	return /[?&]profile(?:[=&]|$)/.test(location.search);
+}
 
 export class Planner {
 	/**
@@ -522,6 +541,32 @@ export class Planner {
 	headworksNote = $state.raw<string | null>(null);
 
 	/**
+	 * Whether this page is timing itself (`?profile`). Fixed for the life of the
+	 * page: it decides which profiler every recompute gets, and a flag that
+	 * flipped mid-session would leave half a tree behind.
+	 */
+	readonly profiling: boolean;
+
+	/**
+	 * Where the LAST recompute's time went, or null before the first one lands
+	 * (and always, when this page is not profiling). Swapped wholesale — the
+	 * strip below the dock reads this and nothing else.
+	 */
+	profile = $state.raw<ProfileReport | null>(null);
+
+	/**
+	 * Whether the "Where the time went" strip is showing its tree. Shut by
+	 * default: the longest path is on its header either way, and that is the
+	 * line that decides what to look at next.
+	 */
+	profileOpen = $state(false);
+
+	/** Open the strip, or put it away again — what its own header does. */
+	toggleProfile(): void {
+		this.profileOpen = !this.profileOpen;
+	}
+
+	/**
 	 * Open the dock, or put it away again — what its own header does. Closing it
 	 * takes the part card with it: the glyph that card is about has just left
 	 * the screen, and a card pointing at nothing is the thing the slot exists to
@@ -595,7 +640,12 @@ export class Planner {
 		this.yard.plots.filter((p) => plantable(p) && !this.zones.some((z) => z.plotIds.includes(p.id)))
 	);
 
-	constructor() {
+	/**
+	 * `profiling` is only ever passed by a test; the app reads the URL. See
+	 * {@link profileRequested}.
+	 */
+	constructor({ profiling }: { profiling?: boolean } = {}) {
+		this.profiling = profiling ?? profileRequested();
 		for (const zone of this.zones) this.colorIndex[zone.id] = this.#nextColor++;
 		this.requestRebuild();
 	}
@@ -1042,7 +1092,14 @@ export class Planner {
 			setTimeout(() => {
 				this.#rebuildQueued = false;
 				try {
-					const plan = buildPlan(this.yard, this.zones, { seed: this.seed });
+					// Timing is a measurement, not an ingredient: the clock arrives from
+					// here, outside the engine, and the plan is the same plan either way.
+					const profiler = this.profiling ? makeProfiler(() => performance.now()) : null;
+					const plan = buildPlan(this.yard, this.zones, {
+						seed: this.seed,
+						profiler: profiler ?? NOOP_PROFILER
+					});
+					if (profiler) this.profile = report(profiler.tree());
 					this.sprinklers = plan.sprinklers;
 					this.dripNets = plan.dripNets;
 					this.laterals = plan.laterals;
