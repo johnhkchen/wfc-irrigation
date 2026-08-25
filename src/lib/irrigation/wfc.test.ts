@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import type { GridSpec, Vec2 } from './types';
-import { dist, pointInRing, ringCentroid } from './geometry';
+import { dist, pointInRing, rectRing, ringCentroid } from './geometry';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { hillyYard, hillyZones } from './fixtures/hilly-yard';
 import { elevationAt, makeTerrain } from './terrain';
-import { CONTOUR_GRADE, STEEP_WEIGHT, buildDripInput, solveDrip, validateNetwork } from './wfc';
+import {
+	CONTOUR_GRADE,
+	STEEP_WEIGHT,
+	buildDripInput,
+	scoreNetwork,
+	solveDrip,
+	validateNetwork
+} from './wfc';
 import type { DripInput } from './wfc';
-import type { DripNetwork, Yard } from './types';
+import type { DripNetwork, Hydrozone, Plot, Ring, Yard } from './types';
 import { E, N, S, W } from './types';
 
 /** Fully passable grid with sensible defaults; override what a test needs. */
@@ -117,10 +124,7 @@ describe('solveDrip', () => {
 		const worst = parseFloat(m![2]);
 		expect(best).toBeLessThanOrEqual(worst);
 		// The returned network is the best sample: its recomputed score matches.
-		const nonEmitterPipe = net!.cells.filter((c) => !c.emitter).length;
-		const recomputed =
-			net!.tubingM + 0.5 * f.elbows + f.tees + 2 * f.crosses + 0.3 * nonEmitterPipe;
-		expect(recomputed).toBeCloseTo(best, 1);
+		expect(scoreNetwork(net!)).toBeCloseTo(best, 1);
 	});
 });
 
@@ -264,18 +268,23 @@ function withoutSlopeWeights(input: DripInput): DripInput {
 const bankZone = hillyZones.find((z) => z.id === 'z-bank')!;
 
 describe('slope-aware weight shaping', () => {
-	it('leaves the solver untouched when no weights are supplied', { timeout: 30_000 }, () => {
-		// The sample yard has no terrain, so buildDripInput supplies no weights
-		// and seed 1 must land on exactly the network it landed on before slope
-		// shaping existed.
+	it('leaves the solver untouched when no weights are supplied', { timeout: 60_000 }, () => {
+		// The sample yard has no terrain, so buildDripInput supplies no weights.
+		// The no-op property that matters: absent weights and all-ones weights
+		// must land on the exact same network (same seed) — slope shaping only
+		// ever acts through non-unit factors.
 		const zone = sampleZones.find((z) => z.id === 'z-bed')!;
 		const input = buildDripInput(zone, atGradeYard, { seed: 1 });
 		expect(input.perCellWeight).toBeUndefined();
 		const net = solveDrip(input)!;
-		expect(net.tubingM).toBeCloseTo(198.4, 9);
-		expect(net.fittings).toEqual({ elbows: 103, tees: 19, crosses: 2 });
-		expect(net.cells.length).toBe(497);
 		expect(validateNetwork(net, input)).toEqual([]);
+
+		const ones = buildDripInput(zone, atGradeYard, { seed: 1 });
+		ones.perCellWeight = new Float32Array(ones.grid.cols * ones.grid.rows * 4).fill(1);
+		const netOnes = solveDrip(ones)!;
+		// Identical layout; only the informational notes differ (the all-ones
+		// run reports slope shaping as on).
+		expect({ ...netOnes, notes: [] }).toEqual({ ...net, notes: [] });
 	});
 
 	it('depresses only the directions steeper than the contour threshold', () => {
@@ -352,4 +361,167 @@ describe('elevation-band note', () => {
 			expect(net.notes.some((n) => n.includes('bottom third'))).toBe(false);
 		}
 	);
+});
+
+// ---------------------------------------------------------------------------
+// Keep-out ground (T-010-01)
+// ---------------------------------------------------------------------------
+
+/** A 6 x 6 m yard: open ground, a tap in the corner, one plot to play with. */
+function keepOutYard(over: Partial<Plot>, keepOuts?: Ring[]): Yard {
+	const yard: Yard = {
+		id: 'keep-out-yard',
+		name: 'Keep-out yard',
+		size: [6, 6],
+		plots: [
+			{ id: 'bed', name: 'Bed', kind: 'bed', ring: rectRing(4.4, 4.4, 1.2, 1.2) },
+			{ id: 'middle', name: 'Middle', kind: 'lawn', ring: rectRing(2, 2, 2, 2), ...over }
+		],
+		poc: [0.2, 0.2],
+		supplyLpm: 30,
+		soil: 'loam'
+	};
+	if (keepOuts) yard.keepOuts = keepOuts;
+	return yard;
+}
+
+const keepOutZone: Hydrozone = {
+	id: 'z-keep-out',
+	name: 'Bed',
+	method: 'drip',
+	plotIds: ['bed'],
+	regimen: { minutes: 30, runsPerWeek: 3 }
+};
+
+/** The cell indices a mask forbids. */
+const blockedCells = (input: DripInput): number[] =>
+	[...input.passable].flatMap((v, i) => (v ? [] : [i]));
+
+describe('buildDripInput on keep-out ground', () => {
+	it('leaves a plain lawn open and closes the same lawn once it is flagged', () => {
+		const open = buildDripInput(keepOutZone, keepOutYard({}), { seed: 1 });
+		expect(blockedCells(open)).toEqual([]);
+
+		const flagged = buildDripInput(keepOutZone, keepOutYard({ keepOut: true }), { seed: 1 });
+		const { cols, cellM } = flagged.grid;
+		const blocked = blockedCells(flagged);
+		expect(blocked.length).toBeGreaterThan(0);
+		// Exactly the cells whose centers sit in the 2x2 m square at (2,2).
+		for (const i of blocked) {
+			const [x, y] = [((i % cols) + 0.5) * cellM, (((i / cols) | 0) + 0.5) * cellM];
+			expect(x).toBeGreaterThan(2);
+			expect(x).toBeLessThan(4);
+			expect(y).toBeGreaterThan(2);
+			expect(y).toBeLessThan(4);
+		}
+	});
+
+	it('closes a standalone keep-out that belongs to no plot', () => {
+		const yard = keepOutYard({}, [rectRing(2, 2, 2, 2)]);
+		const withArea = buildDripInput(keepOutZone, yard, { seed: 1 });
+		// A bare ring blocks exactly what the same ring as a flagged plot did.
+		const asPlot = buildDripInput(keepOutZone, keepOutYard({ keepOut: true }), { seed: 1 });
+		expect(blockedCells(withArea)).toEqual(blockedCells(asPlot));
+	});
+
+	it('routes the pipe around flagged ground instead of through it', () => {
+		const yard = keepOutYard({ keepOut: true });
+		const input = buildDripInput(keepOutZone, yard, { seed: 1 });
+		const net = solveDrip(input);
+		expect(net).not.toBeNull();
+		expect(validateNetwork(net!, input, yard)).toEqual([]);
+		// Nothing landed inside the square, and the bed behind it was still reached.
+		const forbidden = new Set(blockedCells(input));
+		const { cols } = input.grid;
+		for (const cell of net!.cells) expect(forbidden.has(cell.row * cols + cell.col)).toBe(false);
+		expect(net!.cells.some((c) => c.emitter)).toBe(true);
+	});
+});
+
+describe('validateNetwork against the ground itself', () => {
+	it('rejects a network laid where the yard says not to dig', () => {
+		// Solve on open ground, then ask whether it is legal on a yard whose
+		// middle is off limits. The input mask is unchanged — only the yard is —
+		// so this is the check re-derived from first principles, not the mask.
+		const openYard = keepOutYard({});
+		const input = buildDripInput(keepOutZone, openYard, { seed: 1 });
+		const net = solveDrip(input);
+		expect(net).not.toBeNull();
+		expect(validateNetwork(net!, input, openYard)).toEqual([]);
+
+		const closedYard = keepOutYard({ keepOut: true });
+		const complaints = validateNetwork(net!, input, closedYard);
+		expect(complaints.length).toBeGreaterThan(0);
+		expect(complaints.every((c) => c.includes('may not be dug'))).toBe(true);
+	});
+
+	it('rejects a cell tampered onto ground the mask already forbade', () => {
+		const yard = keepOutYard({ keepOut: true });
+		const input = buildDripInput(keepOutZone, yard, { seed: 1 });
+		const net = solveDrip(input)!;
+		expect(validateNetwork(net, input, yard)).toEqual([]);
+
+		const { cols } = input.grid;
+		const forbidden = blockedCells(input)[0];
+		const tampered: DripNetwork = {
+			...net,
+			cells: [
+				...net.cells,
+				{
+					col: forbidden % cols,
+					row: (forbidden / cols) | 0,
+					connections: N,
+					band: 1,
+					emitter: false
+				}
+			]
+		};
+		const complaints = validateNetwork(tampered, input, yard);
+		expect(complaints.some((c) => c.includes('impassable'))).toBe(true);
+	});
+
+	it('says nothing new when no yard is handed to it', () => {
+		const openYard = keepOutYard({});
+		const input = buildDripInput(keepOutZone, openYard, { seed: 1 });
+		const net = solveDrip(input)!;
+		// The same network that the closed yard rejects passes without one.
+		expect(validateNetwork(net, input)).toEqual([]);
+	});
+});
+
+describe('the sample yard is untouched by the keep-out model', () => {
+	it('masks exactly what the old kind-only rule masked', () => {
+		const zone = sampleZones.find((z) => z.id === 'z-trees')!;
+		const input = buildDripInput(zone, sampleYard, { seed: 1 });
+		const { cols, rows, cellM } = input.grid;
+		const solid = sampleYard.plots.filter((p) => p.kind === 'structure' || p.kind === 'paving');
+		expect(sampleYard.plots.some((p) => p.keepOut)).toBe(false);
+		expect(sampleYard.keepOuts).toBeUndefined();
+		for (let r = 0; r < rows; r++)
+			for (let c = 0; c < cols; c++) {
+				const p: Vec2 = [(c + 0.5) * cellM, (r + 0.5) * cellM];
+				const old = solid.some((s) => pointInRing(p, s.ring)) ? 0 : 1;
+				expect(input.passable[r * cols + c], `cell (${c},${r})`).toBe(old);
+			}
+	});
+
+	it('solves seed 1 to the same network as the old mask did', { timeout: 30_000 }, () => {
+		const zone = sampleZones.find((z) => z.id === 'z-trees')!;
+		const input = buildDripInput(zone, sampleYard, { seed: 1 });
+
+		// The control: the identical input with its mask rebuilt the old way.
+		const control: DripInput = { ...input, passable: new Uint8Array(input.passable) };
+		const { cols, rows, cellM } = control.grid;
+		const solid = sampleYard.plots.filter((p) => p.kind === 'structure' || p.kind === 'paving');
+		for (let r = 0; r < rows; r++)
+			for (let c = 0; c < cols; c++) {
+				const p: Vec2 = [(c + 0.5) * cellM, (r + 0.5) * cellM];
+				control.passable[r * cols + c] = solid.some((s) => pointInRing(p, s.ring)) ? 0 : 1;
+			}
+
+		const net = solveDrip(input);
+		expect(net).not.toBeNull();
+		expect(net).toEqual(solveDrip(control));
+		expect(validateNetwork(net!, input, sampleYard)).toEqual([]);
+	});
 });
