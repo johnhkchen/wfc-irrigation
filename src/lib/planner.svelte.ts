@@ -245,6 +245,23 @@ export function profileRequested(): boolean {
 	return /[?&]profile(?:[=&]|$)/.test(location.search);
 }
 
+/**
+ * Whether this page was told to lay the plan in ONE go — `?plan=one-shot`.
+ *
+ * The staged path is what ships; this is the control it is measured against.
+ * Same generator, same plan, same order — the only difference is that nothing
+ * hands the thread back between stages, so the page freezes for the length of
+ * the solve the way it used to. It exists so "does staging cost anything?" can
+ * be answered by loading two URLs and timing them, rather than by argument.
+ *
+ * A URL flag for the same reasons `?profile` is one: nothing to build, nothing
+ * to ship, and a link you can send someone.
+ */
+export function oneShotRequested(): boolean {
+	if (typeof location === 'undefined') return false;
+	return /[?&]plan=one-shot(?:&|$)/.test(location.search);
+}
+
 export class Planner {
 	/**
 	 * The ground being planned. Swapped wholesale by `setYard` when a plan is
@@ -455,8 +472,14 @@ export class Planner {
 		// NOT held is a different question being asked of it — flip the mode or
 		// move the scrubber mid-hydration and it redraws at once.
 		const key = `${this.heatmapMode}:${this.frame}`;
-		if (!reached(this.stage, 'water') && this.#lastHeatmap && key === this.#lastHeatmapKey) {
-			return this.#lastHeatmap;
+		if (!reached(this.stage, 'water')) {
+			// Nothing at all on a page that has never had a plan on it: an all-zero
+			// heatmap over freshly painted ground says "nothing lands anywhere",
+			// which is a claim about a yard nobody has planned yet. No url, no layer.
+			if (!this.#lastHeatmap) return { url: '', maxMm: 0 };
+			// Otherwise the picture already on the plan stays up through the re-lay
+			// — unless a different question is being asked of it, which redraws.
+			if (key === this.#lastHeatmapKey) return this.#lastHeatmap;
 		}
 		this.#lastHeatmapKey = key;
 		if (this.heatmapMode === 'moisture') {
@@ -685,11 +708,19 @@ export class Planner {
 	);
 
 	/**
-	 * `profiling` is only ever passed by a test; the app reads the URL. See
-	 * {@link profileRequested}.
+	 * Whether the plan goes up in stages. True everywhere that matters; false
+	 * only under `?plan=one-shot`, which is the control — see
+	 * {@link oneShotRequested}.
 	 */
-	constructor({ profiling }: { profiling?: boolean } = {}) {
+	readonly staged: boolean;
+
+	/**
+	 * `profiling` and `staged` are only ever passed by a test; the app reads the
+	 * URL. See {@link profileRequested} and {@link oneShotRequested}.
+	 */
+	constructor({ profiling, staged }: { profiling?: boolean; staged?: boolean } = {}) {
 		this.profiling = profiling ?? profileRequested();
+		this.staged = staged ?? !oneShotRequested();
 		for (const zone of this.zones) this.colorIndex[zone.id] = this.#nextColor++;
 		this.requestRebuild();
 	}
@@ -931,7 +962,7 @@ export class Planner {
 		// Last of the stages to land: what could grow here is read off the water,
 		// so it waits for the water. Until then the arrangement already on screen
 		// stays, rather than the layer blinking out and back on every re-lay.
-		if (!reached(this.stage, 'plants') && this.#lastPlanting) return this.#lastPlanting;
+		if (!reached(this.stage, 'plants')) return this.#lastPlanting;
 		try {
 			return (this.#lastPlanting = collapseBiomes(
 				buildSuitability(this.series, this.yard),
@@ -1147,6 +1178,9 @@ export class Planner {
 	 * the gap is on screen before the next stage starts.
 	 */
 	#breathe(): Promise<void> {
+		// The control: no thread handed back at all, so the solve runs straight
+		// through and the page is frozen for the length of it.
+		if (!this.staged) return Promise.resolve();
 		if (typeof MessageChannel === 'undefined') {
 			return new Promise<void>((resolve) => setTimeout(resolve, 0));
 		}
