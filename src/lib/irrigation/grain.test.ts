@@ -286,36 +286,37 @@ describe('offGrainCost', () => {
 
 describe('wired into the plan', () => {
 	const fixtures: Array<{ name: string; yard: Yard; zones: Hydrozone[]; plan: string }> = [
-		// Every plan's JSON, hashed on the parent commit of T-021-01 — BEFORE the
-		// grain was computed anywhere. Finding the grain is not allowed to move a
-		// plan by so much as a byte, and this is what says so.
+		// Every plan's JSON, hashed on T-021-02 — the ticket that made routing PAY
+		// for fighting the grain. All four moved there on purpose, repointed from
+		// a measured run: the free-space router now quotes every leg with the
+		// grain on it (freespace.ts), so which terminal hangs off which junction
+		// can change, and the plan text quotes different meters.
 		//
-		// T-021-02 is the ticket that makes routing pay for fighting the grain,
-		// and it will move all four on purpose. Repoint them there, from a
-		// measured run, rather than the first time one goes red.
+		// They are still a byte-for-byte pin. A change that moves one of these
+		// without meaning to has moved a plan, and that is what this says.
 		{
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: '8fe75025b07c462e5b025a1e5e725a0c'
+			plan: '0dbdd7358cef8d324ad95dd6db1e009b'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'd234caffebdbee26f89aa5401c93553b' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'ff2bdc190b44c070773c758f3eb32e58' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
 			zones: madronaZones,
-			plan: '14831ae7fab4d0acc43c3440a86376f1'
+			plan: '926c8c63a7401b9efb04891b879678b5'
 		},
 		{
 			name: 'crescent',
 			yard: crescentYard(),
 			zones: crescentZones(),
-			plan: 'bbdd2e9f607df53542e0a20b6d21f97b'
+			plan: 'ed92eeb885091b4892acae9cee6affc5'
 		}
 	];
 
 	for (const { name, yard, zones, plan } of fixtures) {
-		it(`leaves the ${name} yard's plan byte-for-byte where it was`, () => {
+		it(`plans the ${name} yard byte-for-byte the same way twice`, () => {
 			const built = buildPlan(yard, zones, { seed: 7 });
 			const digest = createHash('sha256').update(JSON.stringify(built)).digest('hex').slice(0, 32);
 			expect(digest).toBe(plan);
