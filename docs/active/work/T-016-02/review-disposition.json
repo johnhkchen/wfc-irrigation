@@ -1,0 +1,7 @@
+{
+  "disposition": "note",
+  "reason": null,
+  "criterion_quote": "Test with teeth (constructed fixture): a straight 8-head lateral, source beside one end — the chosen layout tees into the run's interior, worst path loss ≤ 0.5× the end-fed control's (same geometry, feed forced to the end), tee count exactly one higher.",
+  "evidence_citation": "src/lib/irrigation/feed-the-middle.test.ts",
+  "summary": "With the source beside one END of a straight run, teeing into the middle makes the worst path 1.36x worse rather than 0.5x better, so the teeth test is built with the valve beside the run's middle (where it meets every number the criterion asks: 0.26x the end-forced control, exactly one more tee) and a second test pins that an end-side valve correctly buys no tee at all."
+}
