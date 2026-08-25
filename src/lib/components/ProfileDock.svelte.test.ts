@@ -4,16 +4,28 @@ import { render } from 'vitest-browser-svelte';
 import { Planner } from '../planner.svelte.ts';
 import ProfileDock from './ProfileDock.svelte';
 
-/** Wait for the queued solve — the tree only exists once a plan has been laid. */
-function laid(): Promise<void> {
-	return new Promise((resolve) =>
-		requestAnimationFrame(() => setTimeout(() => setTimeout(resolve, 0), 0))
-	);
+/**
+ * Wait for the queued solve — the tree only exists once a plan has been laid.
+ *
+ * Watches `busy` rather than counting frames: the planner is free to lay the
+ * yard in as many stages as it likes, and this waits for the end of it either
+ * way.
+ */
+function laid(planner: Planner): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const giveUp = Date.now() + 60_000;
+		const tick = (): void => {
+			if (!planner.busy) resolve();
+			else if (Date.now() > giveUp) reject(new Error('the plan never landed'));
+			else setTimeout(tick, 0);
+		};
+		setTimeout(tick, 0);
+	});
 }
 
 async function docked(profiling: boolean): Promise<Planner> {
 	const planner = new Planner({ profiling });
-	await laid();
+	await laid(planner);
 	render(ProfileDock, { planner });
 	return planner;
 }
