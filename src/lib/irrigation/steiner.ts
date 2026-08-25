@@ -1199,18 +1199,23 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 	if (!greedy) return null;
 	const grid = improveSteiner(greedy, input);
 
-	// Planned in the open where the yard is in hand and no portal gate has to be
-	// obeyed — the gate is a rule about which CELL a run crosses on, and a plan
-	// made in continuous space has no way to honour it (see portals.ts), so a
-	// gated run stays on the grid router that can.
+	// Planned in the open wherever the yard is in hand. A portal gate is a rule
+	// about which CELL a run crosses on, and the open plan has no cells — so the
+	// plan chooses the shape and the raster keeps the rule when the run is
+	// traced back onto it (open-tree.ts). A shape no gated chain can follow
+	// simply comes back null and the grid router lays it.
 	//
 	// Both runs are laid and the one that lays less pipe ships. On a yard with
 	// something to sweep round that is the open plan by a wide margin; on a
 	// fence bed, where straight was already optimal, the two agree and the grid
 	// route is kept unchanged.
 	const open =
-		opts.yard && opts.openRoute !== false && !input.portals
-			? routeOpen(input, { yard: opts.yard, maxBands: bandCeiling(input) })
+		opts.yard && opts.openRoute !== false
+			? routeOpen(input, {
+					yard: opts.yard,
+					maxBands: bandCeiling(input),
+					gate: input.portals ?? null
+				})
 			: null;
 	// Judged the way the trencher quotes: meters of ground this run has to OPEN
 	// first, meters of pipe second. With no trench already in the yard the two

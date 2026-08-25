@@ -46,6 +46,8 @@ import {
 import type { FreeSpace } from './freespace';
 import { E, N, S, W } from './types';
 import type { DripCell, DripNetwork, DripRoute, GridSpec, Vec2, Yard } from './types';
+import type { PortalGate } from './portals';
+import { gateAllows } from './portals';
 import type { DripInput } from './wfc';
 
 /** How many delete-and-reroute sweeps the refinement takes. Fixed, so it repeats. */
@@ -406,7 +408,8 @@ function traceLeg(
 	line: readonly Vec2[],
 	grid: GridSpec,
 	passable: Uint8Array,
-	corridorM: number
+	corridorM: number,
+	gate: PortalGate | null
 ): number[] | null {
 	const { cols, rows } = grid;
 	const n = cols * rows;
@@ -448,6 +451,11 @@ function traceLeg(
 			if (!inGrid(nc, nr)) continue;
 			const j = nr * cols + nc;
 			if (done[j] || !allowed(j)) continue;
+			// One way in (portals.ts): the plan was made in the open, where a zone's
+			// edge is not a thing, so the RASTER is where the rule is kept — a step
+			// across the edge of the ground this run waters is taken at that area's
+			// portal and nowhere else, exactly as the grid router takes it.
+			if (gate && !gateAllows(gate, best, j)) continue;
 			const step = 1 + off[j] / grid.cellM;
 			if (cost[best] + step < cost[j] - EPS_M) {
 				cost[j] = cost[best] + step;
@@ -471,10 +479,11 @@ function traceLeg(
 function traceLegWidening(
 	line: readonly Vec2[],
 	grid: GridSpec,
-	passable: Uint8Array
+	passable: Uint8Array,
+	gate: PortalGate | null
 ): number[] | null {
 	for (const cells of TRACE_CORRIDOR_CELLS) {
-		const path = traceLeg(line, grid, passable, cells * grid.cellM);
+		const path = traceLeg(line, grid, passable, cells * grid.cellM, gate);
 		if (path) return path;
 	}
 	return null;
@@ -490,6 +499,12 @@ export interface OpenRouteOptions {
 	yard: Yard;
 	/** The deepest band this run may reach — the caller's `bandCeiling`. */
 	maxBands: number;
+	/**
+	 * Where this run may cross onto the ground its zone waters (portals.ts).
+	 * The open plan cannot read a portal — a zone's edge is a raster fact — so
+	 * the rule is kept where the raster is, when the traced run is laid.
+	 */
+	gate?: PortalGate | null;
 }
 
 /**
@@ -588,7 +603,7 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 	band[srcI] = 0;
 	const routes: DripRoute[] = [];
 	for (const leg of legs) {
-		const chain = traceLegWidening(leg, grid, passable);
+		const chain = traceLegWidening(leg, grid, passable, opts.gate ?? null);
 		if (!chain || !inTree[chain[0]]) return null;
 		let prev = chain[0];
 		for (let k = 1; k < chain.length; k++) {
