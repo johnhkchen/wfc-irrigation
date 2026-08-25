@@ -13,7 +13,8 @@ import {
 	classifyTautCorners,
 	snapRigidPolyline,
 	snapTurnToFittings,
-	sweepFits
+	sweepFits,
+	turnBetweenDeg
 } from './bends';
 import { billOfMaterials } from './bom';
 import { dripDrawing } from './drip-path';
@@ -330,14 +331,24 @@ describe('the crescent yard', () => {
 		const sweeps = drawing.runs.reduce((n, r) => n + (r.d.match(/Q/g) ?? []).length, 0);
 		expect(sweeps).toBeGreaterThan(0);
 
-		// And no staircase survived: a corner with a right angle on both sides
-		// and a leg no longer than a cell is exactly the shape the pass exists
-		// to remove.
+		// And no staircase survived: a corner that turns a RIGHT ANGLE, with a
+		// leg no longer than a cell beside it, is exactly the shape the pass
+		// exists to remove. The turn is half of that test and not a detail — the
+		// bed is laid in contour rows now (strips.ts, curved mode), and a contour
+		// row bends a few degrees every 0.4 m all the way along. That is a curve,
+		// which tape and poly take with no fitting at all (bends.ts), and it is
+		// the opposite of a staircase rather than a small one.
+		const turnAt = (run: (typeof drawing.runs)[number], i: number): number =>
+			turnBetweenDeg(
+				[run.taut[i][0] - run.taut[i - 1][0], run.taut[i][1] - run.taut[i - 1][1]],
+				[run.taut[i + 1][0] - run.taut[i][0], run.taut[i + 1][1] - run.taut[i][1]]
+			);
 		for (const run of drawing.runs) {
 			for (let i = 1; i < run.taut.length - 1; i++) {
+				if (turnAt(run, i) < 60) continue; // a sweep, not a corner
 				const inM = dist(run.taut[i - 1], run.taut[i]);
 				const outM = dist(run.taut[i], run.taut[i + 1]);
-				expect(Math.min(inM, outM), 'a one-cell jog between two corners').toBeGreaterThan(
+				expect(Math.min(inM, outM), 'a one-cell jog between two right angles').toBeGreaterThan(
 					bed.grid.cellM * 0.99
 				);
 			}
