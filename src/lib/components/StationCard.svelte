@@ -118,7 +118,9 @@
 	/**
 	 * What is actually on this valve, in things you can count: heads for a
 	 * sprinkler station, drippers for a drip one. A drip station carries every
-	 * pipe cell it feeds, and only some of those cells host a dripper.
+	 * pipe cell it feeds, and only some of those cells host a dripper. A bed is
+	 * watered by dripline threaded through it, so say that — "3 drippers on the
+	 * pipe" is true of a bed and tells you nothing about what you are looking at.
 	 */
 	const carries = $derived.by(() => {
 		if (station.headIds) {
@@ -130,6 +132,13 @@
 			(net?.cells ?? []).filter((c) => c.emitter).map((c) => `${c.col}:${c.row}`)
 		);
 		const n = (station.emitterCells ?? []).filter((c) => emitters.has(`${c.col}:${c.row}`)).length;
+		const plots = (zone?.plotIds ?? [])
+			.map((id) => planner.yard.plots.find((p) => p.id === id))
+			.filter((p) => p !== undefined);
+		if (n > 0 && plots.length > 0 && plots.every((p) => p.kind === 'bed')) {
+			const where = plots.length === 1 ? 'the bed' : 'the beds';
+			return `dripline through ${where}, ${n} ${n === 1 ? 'dripper' : 'drippers'}`;
+		}
 		return `${n} ${n === 1 ? 'dripper' : 'drippers'} on the pipe`;
 	});
 </script>

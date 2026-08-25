@@ -50,7 +50,6 @@ import type { DripSystem } from './irrigation/components.ts';
 import { DEFAULT_WINDOW, programForPlan } from './irrigation/program.ts';
 import type { Program } from './irrigation/program.ts';
 import { buildStations } from './irrigation/stations.ts';
-import type { TapeLayout } from './irrigation/tape.ts';
 import type { Station } from './irrigation/stations.ts';
 import { mergeZones, suggestZoneMerges } from './irrigation/unify.ts';
 import type { MergeSuggestion } from './irrigation/unify.ts';
@@ -133,8 +132,6 @@ export class Planner {
 	/** Laid-out hardware; swapped wholesale after each rebuild. */
 	sprinklers = $state.raw<SprinklerLayout[]>([]);
 	dripNets = $state.raw<DripNetwork[]>([]);
-	/** Raised beds laid out in tape rows — the plan draws the tape it plans. */
-	tapes = $state.raw<TapeLayout[]>([]);
 
 	/** Palette slot per zone id, by creation order; survives zone removal. */
 	colorIndex = $state<Record<string, number>>({});
@@ -390,7 +387,6 @@ export class Planner {
 		this.#targetRaster = null;
 		this.sprinklers = [];
 		this.dripNets = [];
-		this.tapes = [];
 		this.requestRebuild();
 	}
 
@@ -522,7 +518,6 @@ export class Planner {
 					const plan = buildPlan(this.yard, this.zones, { seed: this.seed });
 					this.sprinklers = plan.sprinklers;
 					this.dripNets = plan.dripNets;
-					this.tapes = plan.tapes ?? [];
 				} finally {
 					this.busy = false;
 				}

@@ -483,52 +483,6 @@
 				</g>
 			{/if}
 
-			<!-- drip tape: a flat band down each row of a raised bed, ticked at its outlets -->
-			{#if !preview && planner.layers.drip}
-				<g pointer-events="stroke">
-					{#each planner.tapes as tape (`${tape.zoneId}:${tape.plotId}`)}
-						{#if tape.rows.length > 1}
-							<PipeRun
-								cls="lateral-13mm"
-								from={tape.header.from}
-								to={tape.header.to}
-								label={pipeRunLabel('lateral-13mm', tape.header.lengthM)}
-							/>
-						{/if}
-						{#each tape.rows as row (row.index)}
-							<PipeRun
-								cls="drip-tape"
-								from={row.start}
-								to={row.end}
-								label={pipeRunLabel('drip-tape', row.lengthM)}
-							/>
-						{/each}
-					{/each}
-				</g>
-				<g pointer-events="none">
-					<!--
-						A tape bed whose zone also has solved tubing is already tagged by that
-						run — one name per zone, not one per piece of hardware.
-					-->
-					{#each planner.tapes.filter((tape) => !planner.dripNets.some((net) => net.zoneId === tape.zoneId)) as tape (`${tape.zoneId}:${tape.plotId}`)}
-						{@const color = planner.zoneColor(tape.zoneId).hex}
-						{@const tapeName = planner.zones.find((z) => z.id === tape.zoneId)?.name ?? 'Zone'}
-						{@const mid = tape.rows[Math.floor(tape.rows.length / 2)]}
-						{@const tagW = tagWidth(tapeName)}
-						<g
-							class="run-tag"
-							transform={tagTransform(
-								[(mid.start[0] + mid.end[0]) / 2, (mid.start[1] + mid.end[1]) / 2],
-								tapeName
-							)}
-						>
-							<rect x={-tagW / 2} y="-0.45" width={tagW} height="0.9" rx="0.45" fill={color} />
-							<text x="0" y="0" text-anchor="middle">{tapeName}</text>
-						</g>
-					{/each}
-				</g>
-			{/if}
-
 			<!-- sprinkler heads: wedge per head, overlaps darken where throws meet -->
 			{#if !preview && planner.layers.heads}
 				<g pointer-events="none">
