@@ -19,9 +19,10 @@
  *
  * Coordinates in meters, y down (see types.ts). North = top of screen.
  */
-import type { Hydrozone, Plot, Ring, Vec2, Yard } from '../types';
+import type { Hydrozone, Plant, Plot, Ring, Vec2, Yard } from '../types';
 import { add, circleRing, len, mul, rectRing, sub } from '../geometry';
 import { makeTerrain } from '../terrain';
+import { PLANT_FLOW_LPH } from '../catalog';
 
 const YARD: Vec2 = [36, 24];
 
@@ -96,6 +97,48 @@ const elevationOf = ([, y]: Vec2): number =>
 const terrain = makeTerrain({ origin: [0, 0], cellM: 0.5, cols: 72, rows: 48 }, elevationOf);
 
 // ---------------------------------------------------------------------------
+// What is planted in the side bed
+// ---------------------------------------------------------------------------
+
+/**
+ * The side bed is the ornamental one — 8 x 4 m of shrubs and flowers along the
+ * east fence, not a vegetable plot — so its plants are named one by one, the
+ * way somebody who planted them would name them.
+ *
+ * Two ranks against the fence: shrubs at the back at about 1.6 m, which is what
+ * they will want when they have filled out, and a front rank of perennials at
+ * roughly a meter, offset half a step so nothing stands directly behind
+ * anything. One small tree anchors the north end. Plan meters, y down; the bed
+ * runs x 27.5..35.5, y 9..13.
+ *
+ * The west bed is deliberately left unplanted: it is the raised vegetable bed,
+ * it is replanted every spring, and it is the control that shows an unplanted
+ * bed still waters as uniform ground.
+ */
+const SIDE_BED_PLANTS: Plant[] = [
+	// The anchor tree, in the bed's north-west corner.
+	{ at: [28.6, 10.0], kind: 'tree', flowLph: PLANT_FLOW_LPH.tree },
+	// Back rank: shrubs along the fence side.
+	{ at: [30.4, 9.9], kind: 'shrub', flowLph: PLANT_FLOW_LPH.shrub },
+	{ at: [32.0, 9.9], kind: 'shrub', flowLph: PLANT_FLOW_LPH.shrub },
+	{ at: [33.6, 9.9], kind: 'shrub', flowLph: PLANT_FLOW_LPH.shrub },
+	{ at: [35.0, 10.1], kind: 'shrub', flowLph: PLANT_FLOW_LPH.shrub },
+	// Middle rank.
+	{ at: [29.6, 11.2], kind: 'shrub', flowLph: PLANT_FLOW_LPH.shrub },
+	{ at: [31.2, 11.2], kind: 'shrub', flowLph: PLANT_FLOW_LPH.shrub },
+	{ at: [32.8, 11.2], kind: 'shrub', flowLph: PLANT_FLOW_LPH.shrub },
+	{ at: [34.4, 11.2], kind: 'shrub', flowLph: PLANT_FLOW_LPH.shrub },
+	// Front rank: flowers along the lawn side, half a step across.
+	{ at: [28.4, 12.4], kind: 'perennial', flowLph: PLANT_FLOW_LPH.perennial },
+	{ at: [29.5, 12.4], kind: 'perennial', flowLph: PLANT_FLOW_LPH.perennial },
+	{ at: [30.6, 12.4], kind: 'perennial', flowLph: PLANT_FLOW_LPH.perennial },
+	{ at: [31.7, 12.4], kind: 'perennial', flowLph: PLANT_FLOW_LPH.perennial },
+	{ at: [32.8, 12.4], kind: 'perennial', flowLph: PLANT_FLOW_LPH.perennial },
+	{ at: [33.9, 12.4], kind: 'perennial', flowLph: PLANT_FLOW_LPH.perennial },
+	{ at: [35.0, 12.4], kind: 'perennial', flowLph: PLANT_FLOW_LPH.perennial }
+];
+
+// ---------------------------------------------------------------------------
 // The property
 // ---------------------------------------------------------------------------
 
@@ -159,7 +202,13 @@ const plots: Plot[] = [
 		ring: rectRing(0.5, 3, 1.7, 16),
 		raisedCm: 40
 	},
-	{ id: 'side-bed', name: 'Side bed', kind: 'bed', ring: rectRing(27.5, 9, 8, 4) },
+	{
+		id: 'side-bed',
+		name: 'Side bed',
+		kind: 'bed',
+		ring: rectRing(27.5, 9, 8, 4),
+		plants: SIDE_BED_PLANTS
+	},
 
 	// Tree wells — the madrona and the plum both stand in grass.
 	{

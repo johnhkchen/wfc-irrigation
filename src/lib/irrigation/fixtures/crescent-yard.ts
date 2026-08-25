@@ -24,8 +24,9 @@
  *
  * Coordinates in meters, y down (see types.ts). North = top of screen.
  */
-import type { Hydrozone, Plot, Ring, Vec2, Yard } from '../types';
+import type { Hydrozone, Plant, Plot, Ring, Vec2, Yard } from '../types';
 import { arcRing, circleRing, degToRad, dist, lerp, rectRing, ribbonRing } from '../geometry';
+import { PLANT_FLOW_LPH } from '../catalog';
 import { makeTerrain } from '../terrain';
 
 const YARD: Vec2 = [30, 22];
@@ -193,6 +194,40 @@ const CRESCENT_RING: Ring = [
 	...arc(BEND_B.center, BED_INNER_R, BED_FROM + BED_SWEEP, -BED_SWEEP)
 ];
 
+/**
+ * What is planted in the crescent, and where — a border, planted the way a
+ * border is planted rather than filled like a vegetable plot.
+ *
+ * Two ranks following the bed's own curve: shrubs along the back, half a meter
+ * in from the outer edge, and a rank of perennials in front of them. Both are
+ * spaced by ARC length, about 1.3 m apart, which is what a spade actually
+ * measures when the bed bends. Written out from the bed's own radii and sweep
+ * so the plants cannot drift out of the ring if the crescent is ever redrawn.
+ */
+const BED_RANKS = [
+	{ inset: 0.45, kind: 'shrub' as const },
+	{ inset: 1.25, kind: 'perennial' as const }
+];
+
+/** How far apart plants stand along the bed's curve, meters. */
+const BED_PLANT_STEP_M = 1.3;
+
+const CRESCENT_PLANTS: Plant[] = BED_RANKS.flatMap(({ inset, kind }) => {
+	const r = BED_OUTER_R - inset;
+	const arcM = Math.abs(degToRad(BED_SWEEP)) * r;
+	const count = Math.max(1, Math.round(arcM / BED_PLANT_STEP_M));
+	// Half a step in from each end of the sweep, so the end plants are not
+	// standing on the bed's corners.
+	return Array.from({ length: count }, (_, i) => {
+		const rad = degToRad(BED_FROM + (BED_SWEEP * (i + 0.5)) / count);
+		return {
+			at: [BEND_B.center[0] + r * Math.cos(rad), BEND_B.center[1] + r * Math.sin(rad)] as Vec2,
+			kind,
+			flowLph: PLANT_FLOW_LPH[kind]
+		};
+	});
+});
+
 // ---------------------------------------------------------------------------
 // The tree wells — three trunks against the wall, tangent, no gap
 // ---------------------------------------------------------------------------
@@ -242,7 +277,13 @@ const plots: Plot[] = [
 
 	// The lawn, and the bed that follows the walk.
 	{ id: 'kidney-lawn', name: 'Kidney lawn', kind: 'lawn', ring: densify(KIDNEY_RING) },
-	{ id: 'crescent-bed', name: 'Crescent bed', kind: 'bed', ring: densify(CRESCENT_RING) },
+	{
+		id: 'crescent-bed',
+		name: 'Crescent bed',
+		kind: 'bed',
+		ring: densify(CRESCENT_RING),
+		plants: CRESCENT_PLANTS
+	},
 
 	// Three wells, each touching the house wall at exactly one point.
 	...WELLS.map((w) => ({
@@ -317,5 +358,7 @@ export const CRESCENT_MARKS = {
 	firepitR: FIREPIT_R,
 	firepitClearR: FIREPIT_CLEAR_R,
 	maxEdgeM: MAX_EDGE_M,
-	vergeY: VERGE_Y
+	vergeY: VERGE_Y,
+	bedPlantStepM: BED_PLANT_STEP_M,
+	bedPlantCount: CRESCENT_PLANTS.length
 } as const;
