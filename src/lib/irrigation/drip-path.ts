@@ -16,6 +16,7 @@
  * Units follow types.ts: meters, plan-local, y down. Pure and framework-free.
  */
 import { PIPE_BEND_POLICY, minBendRadiusM } from './bends';
+import type { PipeClass } from './components';
 import type { DripCell, DripNetwork, Vec2 } from './types';
 import { E, N, S, W } from './types';
 
@@ -28,8 +29,14 @@ import { E, N, S, W } from './types';
  */
 export const SWEEP_RADIUS_M = 0.18;
 
-/** The pipe class a solved network's runs are laid in. */
-const RUN_CLASS = 'lateral-13mm';
+/**
+ * The pipe class a solved network's runs are laid in, unless the caller names
+ * another. Drip is 13 mm poly; a sprinkler lateral (laterals.ts) is the same
+ * solver's network laid in 19 mm poly, and the mainline (manifold.ts) is rigid
+ * PVC that elbows every corner rather than sweeping it — which is exactly what
+ * this constant decides, so it is a parameter rather than a fact.
+ */
+const RUN_CLASS: PipeClass = 'lateral-13mm';
 
 /** What happens to the tubing where a run changes direction. */
 export type TurnKind =
@@ -82,8 +89,15 @@ const pt = (p: Vec2): string => `${round3(p[0])} ${round3(p[1])}`;
  *
  * `radiusM` is how far back from a corner a sweep starts; it is clamped per
  * corner to half of the shorter leg, so a short run cannot round itself away.
+ *
+ * `cls` is what the run is made of — it decides which corners the pipe can
+ * sweep and which have to buy an elbow. Poly sweeps, PVC does not.
  */
-export function dripDrawing(net: DripNetwork, radiusM: number = SWEEP_RADIUS_M): DripDrawing {
+export function dripDrawing(
+	net: DripNetwork,
+	radiusM: number = SWEEP_RADIUS_M,
+	cls: PipeClass = RUN_CLASS
+): DripDrawing {
 	const { cellM, origin } = net.grid;
 	const center = (col: number, row: number): Vec2 => [
 		origin[0] + (col + 0.5) * cellM,
@@ -104,8 +118,7 @@ export function dripDrawing(net: DripNetwork, radiusM: number = SWEEP_RADIUS_M):
 	//    the cell leaves room for its minimum bend radius; two turn cells that
 	//    touch are a staircase, and every turn in one keeps its elbow. The
 	//    source cell hosts the kit, so it is never an elbow.
-	const sweepable =
-		PIPE_BEND_POLICY[RUN_CLASS] === 'sweepable' && cellM >= minBendRadiusM(RUN_CLASS);
+	const sweepable = PIPE_BEND_POLICY[cls] === 'sweepable' && cellM >= minBendRadiusM(cls);
 	const kindOf = new Map<string, TurnKind>();
 	for (const cell of net.cells) {
 		if (cell === root || !isTurn(cell)) continue;

@@ -7,8 +7,20 @@
 	 * emphasis: this station's heads and pipe at full strength in the zone
 	 * color, everything else ghosted so you can still see where you are.
 	 */
-	import { E as CONN_E, S as CONN_S, HEAD_BODY_R_M, headNozzleEnd, pipeRunLabel } from '#lib';
-	import type { PlotKind, Ring, Vec2 } from '#lib';
+	import {
+		E as CONN_E,
+		S as CONN_S,
+		HEAD_BODY_R_M,
+		LATERAL_PIPE_CLASS,
+		MAINLINE_PIPE_CLASS,
+		cellCenter,
+		dripDrawing,
+		headNozzleEnd,
+		pipeRunLabel,
+		polylineLengthM,
+		valveBoxOf
+	} from '#lib';
+	import type { DripDrawing, PlotKind, Ring, Vec2 } from '#lib';
 	import PipeRun from './PipeRun.svelte';
 	import type { Station } from '../irrigation/stations.ts';
 	import { Planner } from '../planner.svelte.ts';
@@ -26,6 +38,9 @@
 
 	/** How faint everything that is not this station goes. */
 	const GHOST = 0.15;
+
+	/** How wide a valve box is drawn, meters — the same lid the big plan draws. */
+	const VALVE_BOX_M = 0.6;
 
 	const yard = $derived(planner.yard);
 	const color = $derived(planner.zoneColor(station.zoneId).hex);
@@ -58,6 +73,61 @@
 	/** A drip station's cells belong to its zone's network, and only that one. */
 	const isMyNet = (zoneId: string): boolean =>
 		station.emitterCells !== undefined && zoneId === station.zoneId;
+
+	/** Every head on the plan, by id — what a lateral's feed cell has to reach. */
+	const headById = $derived(
+		new Map(planner.sprinklers.flatMap((layout) => layout.heads.map((head) => [head.id, head])))
+	);
+
+	/**
+	 * Every station's laterals, this one's marked as its own. Somebody else's run
+	 * is still drawn — stepped back — because a card that showed only its own
+	 * pipe would not say where in the yard's plumbing this valve sits.
+	 */
+	const laterals: Array<{
+		stationId: string;
+		own: boolean;
+		drawing: DripDrawing;
+		risers: Array<{ key: string; from: Vec2; to: Vec2; lengthM: number }>;
+	}> = $derived(
+		planner.laterals
+			.filter((lateral) => lateral.net !== null)
+			.map((lateral) => {
+				const net = lateral.net!;
+				return {
+					stationId: lateral.stationId,
+					own: lateral.stationId === station.id,
+					drawing: dripDrawing(net, undefined, LATERAL_PIPE_CLASS),
+					risers: lateral.heads.flatMap((feed) => {
+						const head = headById.get(feed.headId);
+						if (!head) return [];
+						const at = cellCenter(net.grid, feed.col, feed.row);
+						const lengthM = Math.hypot(head.at[0] - at[0], head.at[1] - at[1]);
+						if (lengthM < 1e-6) return [];
+						return [{ key: feed.headId, from: at, to: head.at, lengthM }];
+					})
+				};
+			})
+	);
+
+	/** The valve box this station's solenoid sits in — where its water arrives. */
+	const myBox = $derived(valveBoxOf(planner.manifold, station.id));
+
+	/**
+	 * The mainline, leg by leg, with this station's takeoff picked out: every leg
+	 * the water crosses to reach its box is its own; a leg that carries on to the
+	 * other box is somebody else's. Legs run in the order the water takes them,
+	 * so "up to and including mine" is a prefix.
+	 */
+	const mainline: Array<{ key: string; own: boolean; drawing: DripDrawing }> = $derived.by(() => {
+		const runs = planner.manifold.runs.filter((run) => run.net !== null);
+		const upto = myBox ? runs.findIndex((run) => run.toId === myBox.id) : -1;
+		return runs.map((run, i) => ({
+			key: `${run.fromId}->${run.toId}`,
+			own: upto >= 0 && i <= upto,
+			drawing: dripDrawing(run.net!, undefined, MAINLINE_PIPE_CLASS)
+		}));
+	});
 </script>
 
 <svg
@@ -122,6 +192,60 @@
 				/>
 			{/if}
 		{/each}
+	{/each}
+
+	<!--
+		The supply side, filtered to this card: the mainline legs the water crosses
+		to reach this valve's box, and the 19 mm poly out to its own sprinklers.
+		Everyone else's pipe stays on the card, stepped back, so the card still
+		reads as a piece of the whole yard rather than a diagram of one valve.
+	-->
+	{#each mainline as leg (leg.key)}
+		{#each leg.drawing.runs as run, i (i)}
+			<PipeRun
+				cls={MAINLINE_PIPE_CLASS}
+				d={run.d}
+				muted={!leg.own}
+				label={pipeRunLabel(MAINLINE_PIPE_CLASS, polylineLengthM(run.points))}
+			/>
+		{/each}
+	{/each}
+
+	{#each laterals as lateral (lateral.stationId)}
+		{#each lateral.drawing.runs as run, i (i)}
+			<PipeRun
+				cls={LATERAL_PIPE_CLASS}
+				d={run.d}
+				muted={!lateral.own}
+				label={pipeRunLabel(LATERAL_PIPE_CLASS, polylineLengthM(run.points))}
+			/>
+		{/each}
+		<!-- the riser: the last handspan from the trench up to the head -->
+		{#each lateral.risers as riser (riser.key)}
+			<PipeRun
+				cls={LATERAL_PIPE_CLASS}
+				from={riser.from}
+				to={riser.to}
+				muted={!lateral.own}
+				label={pipeRunLabel(LATERAL_PIPE_CLASS, riser.lengthM)}
+			/>
+		{/each}
+	{/each}
+
+	<!-- where the valves live: this station's box drawn, the other stepped back -->
+	{#each planner.manifold.boxes as box (box.id)}
+		<rect
+			class={myBox?.id === box.id ? 'own box' : 'ghost box'}
+			x={f(box.at[0] - VALVE_BOX_M / 2)}
+			y={f(box.at[1] - VALVE_BOX_M * 0.35)}
+			width={f(VALVE_BOX_M)}
+			height={f(VALVE_BOX_M * 0.7)}
+			rx="0.08"
+			fill="var(--clay-surface-raised)"
+			stroke="var(--clay-ink)"
+			stroke-width="0.05"
+			opacity={myBox?.id === box.id ? 1 : GHOST}
+		/>
 	{/each}
 
 	<!-- heads: this station's throws drawn, everyone else's ghosted -->
@@ -247,6 +371,20 @@
 		.tap {
 			fill: #fff;
 			stroke: #000;
+		}
+		/*
+		 * A valve box is a lid, not a filled shape — on paper it has to stay an
+		 * outline, or the `.own` rule above would paint it a solid black blob.
+		 */
+		.box {
+			fill: #fff;
+			opacity: 1;
+		}
+		.own.box {
+			stroke: #000;
+		}
+		.ghost.box {
+			stroke: #999;
 		}
 	}
 </style>

@@ -18,8 +18,14 @@
 		{ key: 'moisture', label: 'Soil moisture' }
 	];
 
+	/**
+	 * What the plan can show. "Pipes" is the supply side — the buried mainline
+	 * out to the valves and the laterals from each valve to its sprinklers —
+	 * and it comes on and off as one thing, because they are one trench.
+	 */
 	const LAYERS = [
 		{ key: 'heads', label: 'Heads' },
+		{ key: 'pipes', label: 'Pipes' },
 		{ key: 'drip', label: 'Drip' },
 		{ key: 'water', label: 'Water' },
 		{ key: 'plants', label: 'What could grow here' }
@@ -69,7 +75,7 @@
 		{/if}
 	</div>
 
-	{#if planner.layers.drip}
+	{#if planner.layers.drip || planner.layers.pipes}
 		<div class="row" role="group" aria-label="What the lines are">
 			{#each PIPE_LEGEND_ROWS as line (line.cls)}
 				<span class="clay-chip line-chip">

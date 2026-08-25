@@ -1,14 +1,18 @@
 <script lang="ts">
 	import {
 		HEAD_BODY_R_M,
+		LATERAL_PIPE_CLASS,
+		MAINLINE_PIPE_CLASS,
 		TARGET_MM_PER_WEEK,
+		cellCenter,
 		dripDrawing,
 		headNozzleEnd,
 		pipeRunLabel,
 		pointInRing,
 		polylineLengthM,
 		rectRing,
-		ringCentroid
+		ringCentroid,
+		valveBoxOf
 	} from '#lib';
 	import type {
 		DripDrawing,
@@ -139,24 +143,98 @@
 		system: DripSystem | undefined;
 		/** Where this zone's control-zone kit sits: the band-0 source cell. */
 		kitAt: Vec2;
+		/** Where its water comes from: the valve box holding its solenoid. */
+		feedAt: Vec2;
 		name: string;
 	}> = $derived(
 		preview
 			? []
-			: planner.dripNets.map((net) => ({
-					net,
-					drawing: dripDrawing(net),
-					system: planner.dripSystems.find((s) => s.zoneId === net.zoneId),
-					kitAt: [
-						net.grid.origin[0] + (net.source.col + 0.5) * net.grid.cellM,
-						net.grid.origin[1] + (net.source.row + 0.5) * net.grid.cellM
-					] as Vec2,
-					name: planner.zones.find((z) => z.id === net.zoneId)?.name ?? 'Zone'
-				}))
+			: planner.dripNets.map((net) => {
+					const station = planner.stations.find(
+						(s) => s.zoneId === net.zoneId && s.emitterCells !== undefined
+					);
+					const box = station ? valveBoxOf(planner.manifold, station.id) : null;
+					return {
+						net,
+						drawing: dripDrawing(net),
+						system: planner.dripSystems.find((s) => s.zoneId === net.zoneId),
+						kitAt: [
+							net.grid.origin[0] + (net.source.col + 0.5) * net.grid.cellM,
+							net.grid.origin[1] + (net.source.row + 0.5) * net.grid.cellM
+						] as Vec2,
+						feedAt: box?.at ?? yard.poc,
+						name: planner.zones.find((z) => z.id === net.zoneId)?.name ?? 'Zone'
+					};
+				})
 	);
+
+	/**
+	 * How wide a valve box is drawn, meters. A jumbo box is about 0.6 × 0.4 m of
+	 * lid, which is what this draws — small enough to sit under the headworks
+	 * panel without competing with it.
+	 */
+	const VALVE_BOX_M = 0.6;
 
 	/** Straight-line distance, meters — what a supply run costs as the crow flies. */
 	const spanM = (a: Vec2, b: Vec2): number => Math.hypot(b[0] - a[0], b[1] - a[1]);
+
+	// -----------------------------------------------------------------------
+	// The supply side: mainline out to the valves, laterals out to the heads
+	// -----------------------------------------------------------------------
+
+	/**
+	 * The buried mainline, leg by leg — tap → first valve box, box → box where
+	 * the yard needs two. Drawn from the routed trench (manifold.ts), not from a
+	 * straight line between the ends, and resolved as PVC so its corners keep
+	 * their elbows instead of sweeping the way poly does.
+	 */
+	const mainline: Array<{ key: string; drawing: DripDrawing; lengthM: number }> = $derived(
+		preview
+			? []
+			: planner.manifold.runs
+					.filter((run) => run.net !== null)
+					.map((run) => ({
+						key: `${run.fromId}->${run.toId}`,
+						drawing: dripDrawing(run.net!, undefined, MAINLINE_PIPE_CLASS),
+						lengthM: run.lengthM
+					}))
+	);
+
+	/** Every head on the plan, by id — what a lateral's feed cell has to reach. */
+	const headById = $derived(
+		new Map(planner.sprinklers.flatMap((layout) => layout.heads.map((head) => [head.id, head])))
+	);
+
+	/**
+	 * One station's lateral run: the 19 mm poly tree from its valve, plus the
+	 * short riser stub from each feed cell to the head standing on it. Without
+	 * the stubs a head half a cell off the pipe reads as floating, which is the
+	 * one thing this layer exists to prevent.
+	 */
+	const laterals: Array<{
+		stationId: string;
+		drawing: DripDrawing;
+		risers: Array<{ key: string; from: Vec2; to: Vec2; lengthM: number }>;
+	}> = $derived(
+		preview
+			? []
+			: planner.laterals
+					.filter((lateral) => lateral.net !== null)
+					.map((lateral) => {
+						const net = lateral.net!;
+						return {
+							stationId: lateral.stationId,
+							drawing: dripDrawing(net, undefined, LATERAL_PIPE_CLASS),
+							risers: lateral.heads.flatMap((feed) => {
+								const head = headById.get(feed.headId);
+								if (!head) return [];
+								const at = cellCenter(net.grid, feed.col, feed.row);
+								if (spanM(at, head.at) < 1e-6) return [];
+								return [{ key: feed.headId, from: at, to: head.at, lengthM: spanM(at, head.at) }];
+							})
+						};
+					})
+	);
 
 	/**
 	 * Where a zone's run tag hangs: the middle of its longest run. Every zone's
@@ -706,6 +784,85 @@
 				{/if}
 			</g>
 
+			<!--
+				The supply side: the buried mainline out to the valve boxes, and the
+				19 mm poly laterals from each valve out to its sprinklers. Drawn under
+				the heads on purpose — pipe goes in the ground first, and a head glyph
+				should sit ON its lateral rather than behind it. No zone color comes
+				near any of it; these are materials, and they read as materials.
+			-->
+			{#if !preview && planner.layers.pipes}
+				<g pointer-events={planner.tool === 'select' ? 'stroke' : 'none'}>
+					{#each mainline as leg (leg.key)}
+						{#each leg.drawing.runs as run, i (i)}
+							<PipeRun
+								cls={MAINLINE_PIPE_CLASS}
+								d={run.d}
+								label={pipeRunLabel(MAINLINE_PIPE_CLASS, polylineLengthM(run.points))}
+							/>
+						{/each}
+					{/each}
+					{#each laterals as lateral (lateral.stationId)}
+						{#each lateral.drawing.runs as run, i (i)}
+							<PipeRun
+								cls={LATERAL_PIPE_CLASS}
+								d={run.d}
+								label={pipeRunLabel(LATERAL_PIPE_CLASS, polylineLengthM(run.points))}
+							/>
+						{/each}
+						<!-- the riser: the last handspan from the trench up to the head -->
+						{#each lateral.risers as riser (riser.key)}
+							<PipeRun
+								cls={LATERAL_PIPE_CLASS}
+								from={riser.from}
+								to={riser.to}
+								label={pipeRunLabel(LATERAL_PIPE_CLASS, riser.lengthM)}
+							/>
+						{/each}
+					{/each}
+				</g>
+				<!-- an elbow the mainline really needs: a ring, the way drip draws one -->
+				<g pointer-events="none">
+					{#each mainline as leg (leg.key)}
+						{#each leg.drawing.fittings as at, i (i)}
+							<circle
+								cx={at[0]}
+								cy={at[1]}
+								r="0.11"
+								fill="var(--clay-surface-raised)"
+								stroke="var(--clay-ink)"
+								stroke-width="0.035"
+							/>
+						{/each}
+					{/each}
+					{#each laterals as lateral (lateral.stationId)}
+						{#each lateral.drawing.fittings as at, i (i)}
+							<circle
+								cx={at[0]}
+								cy={at[1]}
+								r="0.11"
+								fill="var(--clay-surface-raised)"
+								stroke="var(--clay-ink)"
+								stroke-width="0.035"
+							/>
+						{/each}
+					{/each}
+					<!-- where the valves live: a box on the ground, drawn as a box -->
+					{#each planner.manifold.boxes as box (box.id)}
+						<rect
+							x={f(box.at[0] - VALVE_BOX_M / 2)}
+							y={f(box.at[1] - VALVE_BOX_M * 0.35)}
+							width={f(VALVE_BOX_M)}
+							height={f(VALVE_BOX_M * 0.7)}
+							rx="0.08"
+							fill="var(--clay-surface-raised)"
+							stroke="var(--clay-ink)"
+							stroke-width="0.05"
+						/>
+					{/each}
+				</g>
+			{/if}
+
 			<!-- pipe: material first, zone identity on the emitters and the run tags -->
 			{#if !preview && planner.layers.drip}
 				<!--
@@ -714,17 +871,19 @@
 					a click meant for the ground must not be caught by the pipe on it.
 				-->
 				<g pointer-events={planner.tool === 'select' ? 'stroke' : 'none'}>
-					{#each drip as { net, drawing, system, kitAt } (net.zoneId)}
+					{#each drip as { net, drawing, system, kitAt, feedAt } (net.zoneId)}
 						<!--
-							Supply to this zone's control-zone kit: 25 mm PVC, buried, and for
-							now a straight line from the tap. T-009-02 routes it down real
-							trenches; the linework it draws in will not change.
+							Supply to this zone's control-zone kit: 25 mm PVC, buried, from the
+							valve box its own solenoid sits in (manifold.ts) rather than from
+							the tap. The trench out to that box is drawn by the pipes layer;
+							this last hop is still a straight line.
 						-->
+
 						<PipeRun
 							cls="mainline"
-							from={yard.poc}
+							from={feedAt}
 							to={kitAt}
-							label={pipeRunLabel('mainline', spanM(yard.poc, kitAt))}
+							label={pipeRunLabel('mainline', spanM(feedAt, kitAt))}
 						/>
 						{#each drawing.runs as run, i (i)}
 							<PipeRun
