@@ -17,6 +17,8 @@ import type { Terrain } from './terrain';
 import type { RegimeFit } from './regime';
 import type { LateralNetwork } from './laterals';
 import type { Manifold } from './manifold';
+import type { Station } from './stations';
+import type { Remediation } from './remediate';
 import type { PipeClass } from './components';
 
 export type Vec2 = readonly [number, number];
@@ -357,5 +359,22 @@ export interface IrrigationPlan {
 	 * length, trench meters, mainline pipe — is answered from here.
 	 */
 	manifold: Manifold;
+	/**
+	 * The valves the yard was actually planned around (stations.ts). Read this
+	 * rather than cutting your own: where the remediation ladder split a zone
+	 * (T-016-03) the cut here is the ladder's, not the banding's, and the
+	 * program, the electrical and the valve boxes are all built off it.
+	 *
+	 * `buildPlan` always sets it; absent on a hand-built plan that never cut
+	 * any, and a reader falls back to `buildStations` exactly as it did before.
+	 */
+	stations?: Station[];
+	/**
+	 * What the remediation ladder did about every run that failed its hydraulic
+	 * audit, in the order it was walked (remediate.ts). Empty on a yard where
+	 * nothing failed, which is the ordinary case, and absent on a hand-built
+	 * plan that was never audited at all.
+	 */
+	remediations?: Remediation[];
 	report: WaterReport;
 }

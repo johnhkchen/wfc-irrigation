@@ -405,13 +405,25 @@ export class Planner {
 	});
 
 	/**
+	 * The valve cuts `buildPlan` made, where the remediation ladder moved one
+	 * (T-016-03). Empty until the first rebuild, and the banding below stands in.
+	 */
+	planStations = $state.raw<Station[]>([]);
+
+	/**
 	 * The valves the yard needs: every zone split into groups small enough for
 	 * the tap to feed one at a time. Same seed, same stations.
+	 *
+	 * The plan's own cut wins where there is one: a zone the ladder split has
+	 * more valves than banding alone would give it, and the program, the
+	 * electrical and the boxes all have to agree with the pipe that was laid.
 	 */
 	stations: Station[] = $derived(
-		this.yard.supplyLpm > 0
-			? buildStations(this.sprinklers, this.dripNets, this.yard.supplyLpm, this.seed)
-			: []
+		this.planStations.length > 0
+			? this.planStations
+			: this.yard.supplyLpm > 0
+				? buildStations(this.sprinklers, this.dripNets, this.yard.supplyLpm, this.seed)
+				: []
 	);
 
 	/** The timer, the valves and the wire that go with those stations. */
@@ -1035,6 +1047,7 @@ export class Planner {
 					this.dripNets = plan.dripNets;
 					this.laterals = plan.laterals;
 					this.manifold = plan.manifold;
+					this.planStations = plan.stations ?? [];
 				} finally {
 					this.busy = false;
 				}

@@ -31,12 +31,16 @@ import type { SupplyRouter } from './steiner';
 import { improveSteiner, routeSteiner, routeSupply } from './steiner';
 import { routeHeaderStrips } from './strips';
 import { analyze } from './analysis';
+import type { Station } from './stations';
 import { buildStations } from './stations';
-import { lateralStations, routeLaterals } from './laterals';
+import type { LateralNetwork } from './laterals';
+import { LATERAL_PIPE_CLASS, buildLateralInput, lateralStations, routeLaterals } from './laterals';
+import type { Remediation } from './remediate';
+import { remediateDrip, remediateLateral } from './remediate';
 import { planManifold, trenchGrid } from './manifold';
 import { openGround, openGroundMask, recordTrench } from './trenches';
 import { crossesOnce, planPortals, withoutGate, zoneAreas } from './portals';
-import { effectiveSupplyLpm } from './supply';
+import { effectiveSupplyLpm, tapPressureKPa } from './supply';
 
 export interface PlanOptions {
 	/** Seed for the drip solver; new seed = new layout ("reshuffle"). */
@@ -74,6 +78,37 @@ export interface PlanOptions {
 const DRIP_PIPE_CLASS = 'lateral-13mm';
 
 /**
+ * How many times the yard is laid, audited and remediated before the ladder
+ * gives up and refuses what is left: **3**.
+ *
+ * Only rung 3 costs a pass — re-feeding and upsizing are settled inside the
+ * pass that found the fault. So this is a cap on how many times one zone's
+ * valves may be cut in two, and three is a zone going from one valve to as
+ * many as four. A yard that still starves after that is not a yard a bigger
+ * budget of passes fixes; it is a yard that needs a second supply line, which
+ * is what the refusal note says.
+ */
+export const REMEDIATION_PASSES = 3;
+
+/**
+ * This zone's valve cut with one station replaced by the two halves the ladder
+ * cut it into — the shape stations.ts reads back as {@link StationSplits}.
+ */
+function valveCutFor(
+	stations: readonly Station[],
+	stationId: string,
+	halves: readonly string[][]
+): string[][] {
+	const cut: string[][] = [];
+	for (const station of stations) {
+		if (station.zoneId !== stations.find((s) => s.id === stationId)?.zoneId) continue;
+		if (station.id === stationId) cut.push(...halves.map((half) => [...half]));
+		else cut.push([...(station.headIds ?? [])]);
+	}
+	return cut;
+}
+
+/**
  * Whether a drip zone's emitters ARE the planting — a bed's in-bed lattice,
  * raised or at grade — rather than a handful of points a spine runs out to.
  *
@@ -103,46 +138,104 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 	// first networks are thrown away below unless the sharing pass would change
 	// the valve cut, which nothing downstream would survive.
 	const coldDrip: DripNetwork[] = [];
+	const coldFixes: Remediation[] = [];
 	for (const zone of dripZones) {
-		const net = routeDripZone(zone, yard, buildDripInput(zone, yard, { seed: opts.seed }), opts);
+		const net = routeDripZone(
+			zone,
+			yard,
+			buildDripInput(zone, yard, { seed: opts.seed }),
+			opts,
+			coldFixes
+		);
 		if (net) coldDrip.push(net);
 		// An unsolvable zone simply produces no network; analyze() notes that it waters nothing.
 	}
 
-	// Laterals need to know which heads share a valve, so the stations are cut
-	// here and routed here. They are cheap and fully determined by the layout —
-	// a caller that wants the stations themselves calls buildStations and gets
-	// the same answer.
-	const stations = buildStations(sprinklers, coldDrip, effectiveSupplyLpm(yard), opts.seed ?? 1);
-
-	// One record of open ground for the whole yard, on the trench raster, filled
-	// in the order the trencher would actually work.
-	const ground = openGround(trenchGrid(yard));
-
-	// The manifold comes before the laterals, not after: a station's run opens
-	// at the valve box its own solenoid sits in, so the boxes have to be placed
-	// and the mainline routed before there is anywhere for a lateral to start.
-	const manifold = planManifold(stations, sprinklers, coldDrip, yard, {
+	// Route, audit, remediate, repeat (T-016-03). Every pass cuts the stations,
+	// places the valves, routes the mainline and lays the laterals; then every
+	// run is audited and, where it fails, walked up the ladder in remediate.ts.
+	// Rungs 1 and 2 fix a run in place and the pass keeps its answer. Rung 3
+	// cuts a valve in two, which moves a valve box and therefore the mainline —
+	// so that answer is a CUT, and the whole yard is laid again around it.
+	const inletKPa = tapPressureKPa(yard);
+	const lateralOpts = {
 		seed: opts.seed,
-		openGround: ground,
-		...(opts.router ? { router: opts.router } : {})
-	});
-	const laterals = routeLaterals(lateralStations(stations, sprinklers), yard, {
-		seed: opts.seed,
-		manifold,
-		openGround: ground,
 		zones,
 		...(opts.portals === false ? { portals: false } : {}),
 		...(opts.feedPoint === false ? { feedPoint: false } : {}),
 		...(opts.router ? { router: opts.router } : {})
-	});
+	};
+	let splits: Map<string, string[][]> = new Map();
+	let stations: Station[] = [];
+	let ground = openGround(trenchGrid(yard));
+	let manifold = planManifold([], sprinklers, coldDrip, yard, { seed: opts.seed });
+	let laterals: LateralNetwork[] = [];
+	let remediations: Remediation[] = [];
+	for (let pass = 0; ; pass++) {
+		// One record of open ground for the whole yard, on the trench raster,
+		// filled in the order the trencher would actually work. A fresh one per
+		// pass: a pass that re-cuts a valve digs a different yard.
+		ground = openGround(trenchGrid(yard));
+
+		// Laterals need to know which heads share a valve, so the stations are
+		// cut here and routed here. They are cheap and fully determined by the
+		// layout, plus whatever the ladder has already decided about this zone's
+		// valves — a caller that wants the stations themselves reads
+		// `IrrigationPlan.stations` rather than cutting its own.
+		stations = buildStations(sprinklers, coldDrip, effectiveSupplyLpm(yard), opts.seed ?? 1, {
+			splits
+		});
+
+		// The manifold comes before the laterals, not after: a station's run
+		// opens at the valve box its own solenoid sits in, so the boxes have to
+		// be placed and the mainline routed before there is anywhere for a
+		// lateral to start.
+		manifold = planManifold(stations, sprinklers, coldDrip, yard, {
+			seed: opts.seed,
+			openGround: ground,
+			...(opts.router ? { router: opts.router } : {})
+		});
+		const resolved = lateralStations(stations, sprinklers);
+		laterals = routeLaterals(resolved, yard, { ...lateralOpts, manifold, openGround: ground });
+
+		const canSplit = pass + 1 < REMEDIATION_PASSES;
+		const next = new Map(splits);
+		let cutAValve = false;
+		remediations = [];
+		for (let k = 0; k < laterals.length; k++) {
+			const lateral = laterals[k];
+			const fix = remediateLateral(lateral, yard, {
+				input: buildLateralInput(resolved[k], yard, {
+					...lateralOpts,
+					manifold,
+					openGround: ground
+				}),
+				inletKPa,
+				route: {
+					tubing: LATERAL_PIPE_CLASS,
+					...(opts.router ? { router: opts.router } : {})
+				},
+				canSplit
+			});
+			remediations.push(fix);
+			if (fix.splitInto) {
+				next.set(lateral.zoneId, valveCutFor(stations, lateral.stationId, fix.splitInto));
+				cutAValve = true;
+				continue;
+			}
+			laterals[k] = { ...lateral, net: fix.net, notes: [...lateral.notes, ...fix.notes] };
+		}
+		if (!cutAValve) break;
+		splits = next;
+	}
 
 	// Now the drip, over ground the pipe crews have already opened.
 	const dripNets: DripNetwork[] = [];
+	const sharedFixes: Remediation[] = [];
 	for (const zone of dripZones) {
 		const input = buildDripInput(zone, yard, { seed: opts.seed });
 		input.openGround = openGroundMask(ground, input.grid);
-		const net = routeDripZone(zone, yard, input, opts);
+		const net = routeDripZone(zone, yard, input, opts, sharedFixes);
 		if (net) {
 			recordTrench(ground, `the ${zone.id} drip line`, net);
 			dripNets.push(net);
@@ -155,10 +248,21 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 	// for valves that no longer exist, and the honest answer is to ship the
 	// cold networks instead. The sharing is worth having; it is not worth a
 	// plan whose parts disagree with each other.
-	const shipped = sameValveCut(sprinklers, coldDrip, dripNets, yard, opts) ? dripNets : coldDrip;
+	const sharing = sameValveCut(sprinklers, coldDrip, dripNets, yard, opts, splits);
+	const shipped = sharing ? dripNets : coldDrip;
 
 	const report = analyze(yard, zones, sprinklers, shipped);
-	return { yard, zones, sprinklers, dripNets: shipped, laterals, manifold, report };
+	return {
+		yard,
+		zones,
+		sprinklers,
+		dripNets: shipped,
+		laterals,
+		manifold,
+		stations,
+		remediations: [...remediations, ...(sharing ? sharedFixes : coldFixes)],
+		report
+	};
 }
 
 /**
@@ -169,6 +273,33 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
  * tubing that took, so a person reading the plan never has to guess.
  */
 function routeDripZone(
+	zone: Hydrozone,
+	yard: Yard,
+	input: DripInput,
+	opts: PlanOptions,
+	into?: Remediation[]
+): DripNetwork | null {
+	const laid = layDripZone(zone, yard, input, opts);
+	if (!laid) return null;
+	// Audit it and, where it fails, walk the ladder (T-016-03). A drip zone has
+	// two rungs rather than three: its valves are cut out of ONE network, so
+	// splitting them changes when the water runs and never how far it travels.
+	const fix = remediateDrip(laid, zone, yard, {
+		input,
+		staticKPa: tapPressureKPa(yard),
+		cls: DRIP_PIPE_CLASS,
+		route: {
+			tubing: `${DRIP_PIPE_CLASS} drip spine`,
+			...(opts.router ? { router: opts.router } : {})
+		}
+	});
+	if (into) into.push(fix);
+	if (fix.rung === 'refused') return null; // the zone ships unwatered, with the note in hand
+	return fix.net;
+}
+
+/** The same zone, laid but not yet audited. */
+function layDripZone(
 	zone: Hydrozone,
 	yard: Yard,
 	input: DripInput,
@@ -278,11 +409,12 @@ function sameValveCut(
 	cold: readonly DripNetwork[],
 	shared: readonly DripNetwork[],
 	yard: Yard,
-	opts: PlanOptions
+	opts: PlanOptions,
+	splits: ReadonlyMap<string, string[][]>
 ): boolean {
 	if (cold.length !== shared.length) return false;
 	const ids = (nets: readonly DripNetwork[]): string =>
-		buildStations([...sprinklers], [...nets], effectiveSupplyLpm(yard), opts.seed ?? 1)
+		buildStations([...sprinklers], [...nets], effectiveSupplyLpm(yard), opts.seed ?? 1, { splits })
 			.map((station) => station.id)
 			.join(' ');
 	return ids(cold) === ids(shared);

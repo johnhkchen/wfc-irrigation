@@ -177,8 +177,22 @@ export {
 	trenchSharingNote
 } from './irrigation/trenches';
 export type { OpenGround, TrenchLedger, TrenchShare } from './irrigation/trenches';
-export { buildPlan } from './irrigation/plan';
+export { REMEDIATION_PASSES, buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
+export {
+	coarserClass,
+	hydraulicMidpoint,
+	remediateDrip,
+	remediateLateral,
+	upsizeCells
+} from './irrigation/remediate';
+export type {
+	DripLadderOptions,
+	LateralLadderOptions,
+	Remediation,
+	RemediationAttempt,
+	Rung
+} from './irrigation/remediate';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';
 export { madronaYard, madronaZones } from './irrigation/fixtures/madrona-yard';
 export { crescentYard, crescentZones } from './irrigation/fixtures/crescent-yard';
