@@ -9,9 +9,11 @@
 	 * disagrees with the timer or the trench. The one thing worked out here is
 	 * the locator phrase, which exists only for reading aloud.
 	 */
+	import { inSentence } from '#lib';
 	import type { Vec2 } from '#lib';
 	import type { Station } from '../irrigation/stations.ts';
 	import { Planner } from '../planner.svelte.ts';
+	import HeadworksStrip from './HeadworksStrip.svelte';
 	import StationMiniPlan from './StationMiniPlan.svelte';
 
 	let {
@@ -78,17 +80,6 @@
 		return LOCATOR[third(centroid[1], h)][third(centroid[0], w)];
 	});
 
-	/**
-	 * Zone names are written like headings ("Front lawn"); inside a sentence
-	 * they read better lowercase. A name that carries its own capitals — a
-	 * street, a person, "BBQ corner" — keeps them.
-	 */
-	function inSentence(name: string): string {
-		const [first, ...rest] = name;
-		if (first === undefined) return name;
-		return rest.some((ch) => ch >= 'A' && ch <= 'Z') ? name : first.toLowerCase() + rest.join('');
-	}
-
 	const where = $derived(
 		[zone ? inSentence(zone.name) : 'this zone', locator].filter(Boolean).join(', ')
 	);
@@ -144,6 +135,23 @@
 </script>
 
 <article class="clay-surface card">
+	{#if planner.headworks.parts.length > 0}
+		<div class="strip-wrap clay-well">
+			<svg
+				class="strip"
+				viewBox="0 0 {planner.headworks.size[0]} {planner.headworks.size[1]}"
+				role="img"
+				aria-label="The gear at the tap — this card’s valve is the ringed one"
+			>
+				<HeadworksStrip
+					works={planner.headworks}
+					highlightStation={number}
+					zoneColor={(zoneId) => planner.zoneColor(zoneId).hex}
+				/>
+			</svg>
+		</div>
+	{/if}
+
 	<div class="mini-wrap clay-well">
 		<StationMiniPlan {planner} {station} />
 	</div>
@@ -188,6 +196,27 @@
 	.mini-wrap {
 		padding: 0.45rem;
 		border-radius: var(--clay-radius-sm);
+	}
+
+	/*
+	 * The same assembly the plan draws, across the top of every page — an
+	 * installer standing at the manifold with one card in hand can see which
+	 * valve is theirs. Full card width, because the words under the glyphs have
+	 * to survive a printer.
+	 */
+	.strip-wrap {
+		grid-column: 1 / -1;
+		padding: 0.5rem 0.6rem;
+		border-radius: var(--clay-radius-sm);
+	}
+
+	.strip {
+		display: block;
+		width: 100%;
+		height: auto;
+		/* Tall enough for the words to survive a printer, short enough that the
+		   card is still about this one valve. */
+		max-height: 10rem;
 	}
 
 	.words {
@@ -271,7 +300,8 @@
 			color: #000;
 			padding: 1rem;
 		}
-		.mini-wrap {
+		.mini-wrap,
+		.strip-wrap {
 			padding: 0;
 			border-radius: 0;
 			background: #fff;

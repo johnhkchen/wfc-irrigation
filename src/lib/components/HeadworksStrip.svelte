@@ -1,0 +1,238 @@
+<script lang="ts">
+	/**
+	 * The headworks, drawn: timer, backflow preventer, the valve manifold, and
+	 * the filter-and-reducer kit hanging off each drip zone's first valve.
+	 *
+	 * Everything here is laid out in strip units by `headworks.ts` — one unit is
+	 * one glyph box — and this draws a bare `<g>` in those units. The caller
+	 * decides where that lands: the plan wraps it in a translate-and-scale at
+	 * the tap, a station card gives it a small svg of its own. One assembly,
+	 * drawn once, so the plan and the printed card can never disagree.
+	 *
+	 * Every mark carries its word (`headworksWordLines`), never the icon alone.
+	 */
+	import { headworksWordLines } from '#lib';
+	import type { HeadworksPart } from '#lib';
+	import type { Headworks } from '#lib';
+
+	let {
+		works,
+		picked = null,
+		highlightStation,
+		zoneColor,
+		onpick
+	}: {
+		works: Headworks;
+		/** The part whose card is open, by id. */
+		picked?: string | null;
+		/** Ring the valve of this timer slot — what a station card points at. */
+		highlightStation?: number;
+		/** The zone palette, when the caller has one; ink otherwise. */
+		zoneColor?: (zoneId: string) => string;
+		/** Click, hover or Enter on a glyph. Absent means the strip is a picture. */
+		onpick?: (part: HeadworksPart | null) => void;
+	} = $props();
+
+	/** Side of a glyph box, strip units — one box is one unit by definition. */
+	const BOX = 1;
+	/** How much of the box the mark itself fills. */
+	const GLYPH = 0.52;
+	/** Type size of the word under a box, strip units. */
+	const WORD = 0.26;
+
+	const f = (n: number): number => Number(n.toFixed(3));
+
+	const valves = $derived(works.parts.filter((p) => p.kind === 'valve'));
+	const timer = $derived(works.parts.find((p) => p.kind === 'timer'));
+	const backflow = $derived(works.parts.find((p) => p.kind === 'backflow'));
+
+	/**
+	 * The manifold: the header the valves all sit on, from the backflow to the
+	 * last valve. It is one pipe, so it is one line.
+	 */
+	const spine = $derived.by(() => {
+		if (!backflow || valves.length === 0) return null;
+		const last = valves[valves.length - 1];
+		return { x1: backflow.at[0], x2: last.at[0], y: backflow.at[1] };
+	});
+
+	const accent = (part: HeadworksPart): string =>
+		part.zoneId && zoneColor ? zoneColor(part.zoneId) : 'var(--clay-ink)';
+
+	function onKeydown(event: KeyboardEvent, part: HeadworksPart): void {
+		if (event.key === 'Enter' || event.key === ' ') {
+			event.preventDefault();
+			onpick?.(picked === part.id ? null : part);
+		}
+	}
+</script>
+
+<g
+	class="headworks"
+	role="group"
+	aria-label="The gear at the tap — timer, backflow preventer and valves"
+>
+	<!-- the manifold the valves sit on, and the wire that runs back to the timer -->
+	{#if spine}
+		<line
+			class="spine"
+			x1={f(spine.x1)}
+			y1={f(spine.y)}
+			x2={f(spine.x2)}
+			y2={f(spine.y)}
+			stroke="var(--clay-ink)"
+			stroke-width="0.09"
+			stroke-linecap="round"
+		/>
+	{/if}
+	{#if timer && spine}
+		<line
+			class="wire"
+			x1={f(timer.at[0])}
+			y1={f(timer.at[1] + BOX / 2)}
+			x2={f(spine.x1)}
+			y2={f(spine.y + BOX / 2)}
+			stroke="var(--clay-ink-soft)"
+			stroke-width="0.05"
+			stroke-dasharray="0.14 0.12"
+		/>
+	{/if}
+
+	<!-- each kit drops off the valve where its zone leaves the manifold -->
+	{#each works.parts.filter((p) => p.kind === 'control-zone') as kit (kit.id)}
+		<line
+			class="drop"
+			x1={f(kit.at[0])}
+			y1={f(kit.at[1] - 1)}
+			x2={f(kit.at[0])}
+			y2={f(kit.at[1])}
+			stroke={accent(kit)}
+			stroke-width="0.07"
+			stroke-linecap="round"
+		/>
+	{/each}
+
+	{#snippet box(part: HeadworksPart, on: boolean, ringed: boolean)}
+		{@const [cx, cy] = part.at}
+		{#if ringed}
+			<!--
+				"This card's valve": a ring round the mark AND its word, so it reads
+				on a black-and-white printer without leaning on color, and never
+				crosses the word it is pointing at.
+			-->
+			<rect
+				class="ring"
+				x={f(cx - BOX / 2 - 0.16)}
+				y={f(cy - BOX / 2 - 0.16)}
+				width={f(BOX + 0.32)}
+				height={f(BOX + 0.16 + 0.46)}
+				rx="0.3"
+				fill="none"
+				stroke="var(--clay-ink)"
+				stroke-width="0.06"
+				stroke-dasharray="0.16 0.12"
+			/>
+		{/if}
+		<rect
+			class="box"
+			x={f(cx - BOX / 2)}
+			y={f(cy - BOX / 2)}
+			width={BOX}
+			height={BOX}
+			rx="0.2"
+			fill="var(--clay-surface-raised)"
+			stroke={accent(part)}
+			stroke-width={on || ringed ? 0.1 : 0.055}
+		/>
+		<text class="mark" x={f(cx)} y={f(cy)} text-anchor="middle" font-size={GLYPH}>
+			{part.glyph}
+		</text>
+		{#each headworksWordLines(part.word) as line, i (i)}
+			<text
+				class="word"
+				x={f(cx)}
+				y={f(cy + BOX / 2 + WORD * (i + 1) + 0.03)}
+				text-anchor="middle"
+				font-size={WORD}>{line}</text
+			>
+		{/each}
+	{/snippet}
+
+	{#each works.parts as part (part.id)}
+		{@const on = picked === part.id}
+		{@const ringed = part.kind === 'valve' && part.station === highlightStation}
+		{#if onpick}
+			<g
+				class="part live"
+				class:on
+				class:ringed
+				role="button"
+				tabindex="0"
+				aria-label={part.label}
+				aria-pressed={on}
+				onclick={() => onpick(part)}
+				onkeydown={(event) => onKeydown(event, part)}
+				onpointerenter={() => onpick(part)}
+				onfocus={() => onpick(part)}
+			>
+				{@render box(part, on, ringed)}
+			</g>
+		{:else}
+			<g class="part" class:ringed>
+				{@render box(part, on, ringed)}
+			</g>
+		{/if}
+	{/each}
+</g>
+
+<style>
+	.mark {
+		font-family: var(--clay-font-body);
+		fill: var(--clay-ink);
+		dominant-baseline: central;
+	}
+
+	.word {
+		font-family: var(--clay-font-body);
+		font-weight: 700;
+		fill: var(--clay-ink);
+	}
+
+	.live {
+		cursor: pointer;
+	}
+
+	/*
+	 * The browser's own focus ring is measured in user units inside a scaled
+	 * SVG, so on this strip it paints a dinner plate over the yard. Turn it off
+	 * for every focus, and draw the indicator on the box instead.
+	 */
+	.part:focus,
+	.part:focus-visible {
+		outline: none;
+	}
+	.part:focus-visible .box {
+		stroke: var(--clay-primary);
+		stroke-width: 0.18px;
+	}
+
+	/* Ink on white: the box outlines and the words are the whole drawing. */
+	@media print {
+		.box {
+			fill: #fff !important;
+			stroke: #000 !important;
+		}
+		.mark,
+		.word {
+			fill: #000;
+		}
+		.spine,
+		.drop,
+		.ring {
+			stroke: #000;
+		}
+		.wire {
+			stroke: #666;
+		}
+	}
+</style>

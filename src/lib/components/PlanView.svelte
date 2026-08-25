@@ -233,6 +233,32 @@
 	let pickedPart: HeadworksPart | null = $state.raw(null);
 
 	/**
+	 * The panel the assembly sits on, plan meters. It is a drawn object rather
+	 * than more ground: eight labelled valves take real room, and a panel says
+	 * "this is the gear, not another bed" at a glance. A leader ties it back to
+	 * the tap it belongs to.
+	 */
+	const panel = $derived.by(() => {
+		const { origin, unitM } = planner.headworksPlacement;
+		const pad = 0.3 * unitM;
+		const [w, h] = yard.size;
+		const x0 = Math.max(0, origin[0] - pad);
+		const y0 = Math.max(0, origin[1] - pad);
+		const x1 = Math.min(w, origin[0] + planner.headworks.size[0] * unitM + pad);
+		const y1 = Math.min(h, origin[1] + planner.headworks.size[1] * unitM + pad);
+		return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, r: 0.3 * unitM };
+	});
+
+	/** Where the leader meets the panel: the point on its border nearest the tap. */
+	const leader = $derived.by((): Vec2 => {
+		const [px, py] = yard.poc;
+		return [
+			Math.min(panel.x + panel.w, Math.max(panel.x, px)),
+			Math.min(panel.y + panel.h, Math.max(panel.y, py))
+		];
+	});
+
+	/**
 	 * What the parts list calls that part — the list itself, looked up, never a
 	 * second copy of the words. A part the list does not buy on its own line
 	 * (the backflow, before any drip zone exists) says so instead.
@@ -583,6 +609,28 @@
 			-->
 			{#if !preview && planner.headworks.parts.length > 0}
 				{@const place = planner.headworksPlacement}
+				<line
+					class="leader"
+					x1={f(yard.poc[0])}
+					y1={f(yard.poc[1])}
+					x2={f(leader[0])}
+					y2={f(leader[1])}
+					stroke="var(--clay-ink)"
+					stroke-width="0.07"
+					stroke-dasharray="0.3 0.22"
+				/>
+				<rect
+					class="panel"
+					x={f(panel.x)}
+					y={f(panel.y)}
+					width={f(panel.w)}
+					height={f(panel.h)}
+					rx={f(panel.r)}
+					fill="var(--clay-surface)"
+					fill-opacity="0.94"
+					stroke="var(--clay-border)"
+					vector-effect="non-scaling-stroke"
+				/>
 				<g transform="translate({f(place.origin[0])} {f(place.origin[1])}) scale({f(place.unitM)})">
 					<HeadworksStrip
 						works={planner.headworks}
