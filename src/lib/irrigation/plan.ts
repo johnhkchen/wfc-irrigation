@@ -159,7 +159,46 @@ function plainName(zone: Hydrozone): string {
 	return name.charAt(0).toLowerCase() + name.slice(1);
 }
 
-export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}): IrrigationPlan {
+/**
+ * A part of the plan that has settled, handed out at the seam where it did.
+ *
+ * Every one of these is a WHOLE snapshot of the thing it names — every head in
+ * the yard, every run of pipe — never a zone halfway through being routed. A
+ * caller painting these as they arrive can hang them straight on the screen.
+ */
+export type PlanCommit =
+	| { kind: 'heads'; sprinklers: SprinklerLayout[] }
+	| { kind: 'pipes'; stations: Station[]; manifold: Manifold; laterals: LateralNetwork[] }
+	| { kind: 'drip'; dripNets: DripNetwork[] }
+	| { kind: 'report'; plan: IrrigationPlan };
+
+/** One seam in the run of the planner, where a caller may take the thread back. */
+export interface PlanStep {
+	/** The stage that just closed, by the name `profile.ts` gives it. */
+	span: string;
+	/** What settled here, or null when the seam only marks a place to breathe. */
+	commit: PlanCommit | null;
+}
+
+/**
+ * The whole plan, laid out as it always was, but stopping at every stage
+ * boundary so a caller can do something between them.
+ *
+ * This is `buildPlan`'s body verbatim, with `yield` written into the seams the
+ * profiler already names — so the two cannot drift and the chunked plan IS the
+ * one-shot plan. Nothing here is async, nothing here reads a clock, and
+ * nothing here decides anything off the yields: drain it in a `while` loop and
+ * you have `buildPlan` back exactly (which is what `buildPlan` does).
+ *
+ * The seams that carry a {@link PlanCommit} are the ones worth painting; the
+ * rest are per-zone breathing room, so a yard of eight zones does not hold the
+ * main thread for the whole of its routing.
+ */
+export function* planSteps(
+	yard: Yard,
+	zones: Hydrozone[],
+	opts: PlanOptions = {}
+): Generator<PlanStep, IrrigationPlan> {
 	const profiler = opts.profiler ?? NOOP_PROFILER;
 	const label = zoneLabels(zones);
 	const sprinklers: SprinklerLayout[] = [];
@@ -171,8 +210,10 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 			const end = profiler.start(`lay heads: ${label(zone)}`);
 			sprinklers.push(layoutSprinklerZone(zone, yard));
 			end();
+			yield { span: `lay heads: ${label(zone)}`, commit: null };
 		}
 	}
+	yield { span: 'the heads', commit: { kind: 'heads', sprinklers: [...sprinklers] } };
 
 	// The drip zones are routed LAST, because a drip line should be the one
 	// following corridors rather than the one choosing them. But the valves
@@ -196,6 +237,7 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 		end();
 		if (net) coldDrip.push(net);
 		// An unsolvable zone simply produces no network; analyze() notes that it waters nothing.
+		yield { span: `route, first look: ${label(zone)}`, commit: null };
 	}
 
 	// Route, audit, remediate, repeat (T-016-03). Every pass cuts the stations,
@@ -255,6 +297,7 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 		const endLaterals = profiler.start('lay the laterals');
 		laterals = routeLaterals(resolved, yard, { ...lateralOpts, manifold, openGround: ground });
 		endLaterals();
+		yield { span: 'lay the laterals', commit: null };
 
 		const canSplit = pass + 1 < REMEDIATION_PASSES;
 		const next = new Map(splits);
@@ -278,6 +321,7 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 				profiler
 			});
 			endLadder();
+			yield { span: `walk the ladder: ${lateral.stationId}`, commit: null };
 			if (fix.rung !== 'as-laid') remediations.push(fix);
 			if (fix.splitInto) {
 				next.set(lateral.zoneId, valveCutFor(stations, lateral.stationId, fix.splitInto));
@@ -289,6 +333,15 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 		if (!cutAValve) break;
 		splits = next;
 	}
+	yield {
+		span: 'the pipes',
+		commit: {
+			kind: 'pipes',
+			stations: [...stations],
+			manifold,
+			laterals: [...laterals]
+		}
+	};
 
 	// Now the drip, over ground the pipe crews have already opened.
 	const dripNets: DripNetwork[] = [];
@@ -303,6 +356,7 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 			recordTrench(ground, `the ${zone.id} drip line`, net);
 			dripNets.push(net);
 		}
+		yield { span: `route: ${label(zone)}`, commit: null };
 	}
 
 	// The valves were cut off the cold networks and the boxes placed for those
@@ -313,11 +367,12 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 	// plan whose parts disagree with each other.
 	const sharing = sameValveCut(sprinklers, coldDrip, dripNets, yard, opts, splits);
 	const shipped = sharing ? dripNets : coldDrip;
+	yield { span: 'the drip', commit: { kind: 'drip', dripNets: [...shipped] } };
 
 	const endGrid = profiler.start('the water report');
 	const report = analyze(yard, zones, sprinklers, shipped);
 	endGrid();
-	return {
+	const plan: IrrigationPlan = {
 		yard,
 		zones,
 		sprinklers,
@@ -328,6 +383,23 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 		remediations: [...remediations, ...(sharing ? sharedFixes : coldFixes)],
 		report
 	};
+	yield { span: 'the water report', commit: { kind: 'report', plan } };
+	return plan;
+}
+
+/**
+ * The plan, in one go: {@link planSteps} drained without stopping anywhere.
+ *
+ * Everything that plans a yard off the main thread — every test, every script —
+ * goes through here. The staged path in the app drives the same generator one
+ * step at a time, so "chunked" and "one-shot" are the same run of the same
+ * code and come back with the same plan.
+ */
+export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}): IrrigationPlan {
+	const steps = planSteps(yard, zones, opts);
+	let step = steps.next();
+	while (!step.done) step = steps.next();
+	return step.value;
 }
 
 /**
