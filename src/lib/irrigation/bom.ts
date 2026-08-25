@@ -3,7 +3,7 @@
  * drip nets materialized into (see materialize.ts) collapse here into a flat,
  * stable parts list: heads by model/nozzle/arc, pipe by class in buyable
  * lengths, fittings and devices by kind, and one control-zone kit per drip
- * system.
+ * valve.
  *
  * Two rules make it a list you can actually shop from:
  * - **Pipe is bought, not measured.** Every class carries a +10% waste
@@ -76,6 +76,27 @@ export function fittingItem(kind: FittingKind, angleDeg?: number): string {
 
 /** The `item` of the line that counts ground opened rather than parts bought. */
 export const TRENCH_ITEM = 'trench';
+
+/**
+ * The `item` of the control-zone line. `headworks.ts` resolves its kit glyphs
+ * against exactly this string, so the plan and the list cannot drift apart.
+ */
+export const CONTROL_ZONE_ITEM = 'control-zone kit';
+
+/**
+ * How many valves a drip zone runs off — what the kit line counts.
+ *
+ * Read off the plan's own station list (`stations.ts`), which is where the
+ * valve cut actually lives. A plan handed over without one (a hand-built
+ * fixture, a caller that only has the materialized systems) still buys the
+ * zone the one kit its system plainly needs, rather than none.
+ */
+function dripValveCount(plan: IrrigationPlan, zoneId: string): number {
+	const valves = (plan.stations ?? []).filter(
+		(station) => station.zoneId === zoneId && station.emitterCells !== undefined
+	).length;
+	return Math.max(1, valves);
+}
 
 /** Waste allowance on every pipe run: cut ends, bends, and the piece you ruin. */
 export const PIPE_WASTE_FACTOR = 1.1;
@@ -367,7 +388,12 @@ export function billOfMaterials(
 		});
 	}
 
-	// --- Control zones: one kit per drip system ------------------------------
+	// --- Control zones: one kit per drip VALVE -------------------------------
+	//     The kit is the assembly the water steps down through on its way from
+	//     line pressure into drip tubing, and it lives AT a valve (T-016-04). A
+	//     drip zone is ordinarily one valve and so one kit; a zone whose flow
+	//     needed two valves is two runs of drip off two solenoids, and honestly
+	//     takes two kits — the line says so rather than quietly buying one.
 	if (systems.length > 0) {
 		const styles = new Set<DripZoneStyle>();
 		const meshes = new Set<number>();
@@ -379,11 +405,21 @@ export function billOfMaterials(
 		}
 		const list = (values: Iterable<string | number>): string =>
 			[...values].map(String).sort().join('/');
+		const split: string[] = [];
+		let kits = 0;
+		for (const system of systems) {
+			const valves = dripValveCount(plan, system.zoneId);
+			kits += valves;
+			if (valves > 1) split.push(`${system.zoneId} runs off ${valves} valves`);
+		}
 		lines.push({
 			category: 'control-zone',
-			item: 'control-zone kit',
-			spec: `${list(styles)}: backflow, valve, ${list(meshes)} mesh filter, ${list(pressures)} kPa regulator, header`,
-			quantity: systems.length,
+			item: CONTROL_ZONE_ITEM,
+			spec:
+				`${list(styles)}: backflow, valve, ${list(meshes)} mesh filter, ` +
+				`${list(pressures)} kPa regulator, header — one per drip valve` +
+				(split.length > 0 ? `, and ${split.join(', ')}` : ''),
+			quantity: kits,
 			unit: 'each'
 		});
 	}

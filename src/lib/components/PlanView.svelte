@@ -1634,6 +1634,35 @@
 						)}
 					</g>
 				{/each}
+
+				<!--
+					The control-zone kit, one per drip valve, drawn where it stands: the
+					zone's one way in, the last point on the plan where the pipe is still
+					at line pressure. Everything past it is drip tubing (T-016-04). It
+					wears the VALVE mark, because one kit is one valve and the two are
+					the same piece of the yard.
+				-->
+				{#each drip as { net, kitAt, name } (net.zoneId)}
+					{@const note = `Ringed below: the filter and pressure reducer for ${name} — where the line pressure steps down to drip.`}
+					<g
+						class="gear"
+						transform="translate({f(kitAt[0])} {f(kitAt[1])})"
+						role="button"
+						tabindex="0"
+						aria-label="Filter and pressure reducer for {name}; open the headworks"
+						onclick={() => showGear([`kit-${net.zoneId}`], note)}
+						onkeydown={(event) => onGearKeydown(event, [`kit-${net.zoneId}`], note)}
+					>
+						{#if !planner.cardOpen}<title>The gear at the tap — open the headworks</title>{/if}
+						{@render gearBox(
+							VALVE_BOX_M,
+							VALVE_BOX_M * 0.7,
+							HEADWORKS_GLYPHS.valve,
+							'Filter + reducer',
+							gearWordDy(`kit-${net.zoneId}`, kitAt, (VALVE_BOX_M * 0.7) / 2 + 0.42)
+						)}
+					</g>
+				{/each}
 			{/if}
 			<!-- the box being dragged out right now -->
 			{#if draw}

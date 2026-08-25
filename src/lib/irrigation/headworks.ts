@@ -24,6 +24,7 @@
  * `Math.random`; the same plan always gives the same assembly.
  */
 import type { BomLine } from './bom';
+import { CONTROL_ZONE_ITEM } from './bom';
 import type { ElectricalPlan } from './electrical';
 import type { Station } from './stations';
 import type { Hydrozone, Vec2 } from './types';
@@ -91,8 +92,12 @@ export const timerItem = (stations: number): string => `sprinkler timer, ${stati
 /** How the parts list names one valve. */
 export const SOLENOID_ITEM = 'valve solenoid';
 
-/** How the parts list names a drip zone's filter-and-regulator kit. */
-export const CONTROL_ZONE_ITEM = 'control-zone kit';
+/**
+ * How the parts list names a drip zone's filter-and-regulator kit — bom.ts's
+ * own constant, re-exported so a caller already holding this module keeps
+ * reading one string rather than two that have to agree.
+ */
+export { CONTROL_ZONE_ITEM } from './bom';
 
 /**
  * Zone names are written like headings ("Fence bed"); inside a sentence they
@@ -142,8 +147,10 @@ export interface HeadworksInput {
 
 /**
  * Lay the assembly out: timer, backflow, then one valve per station in timer
- * order, with each drip zone's control-zone kit hanging off the valve where
- * that zone's supply leaves the manifold — its first station.
+ * order, with a control-zone kit hanging off EVERY drip valve — one kit per
+ * drip station, which is what the parts list buys and what the ground gets
+ * (T-016-04). Most drip zones are one valve and so one kit; a zone that needed
+ * two valves is two runs of drip and takes two.
  *
  * A yard with no valves has no assembly: nothing is controlling anything yet,
  * and a lone timer glyph over empty ground would be a claim the plan cannot
@@ -181,14 +188,16 @@ export function planHeadworks(input: HeadworksInput): Headworks {
 		at: center(1, 0)
 	});
 
-	/** Which column each zone's supply leaves the manifold on — its first valve. */
-	const firstColOfZone = new Map<string, number>();
+	/** Which column each of a zone's valves leaves the manifold on, in timer order. */
+	const colsOfZone = new Map<string, number[]>();
 
 	stations.forEach((station, i) => {
 		const col = i + 2;
 		const number = i + 1;
 		const name = zoneName.get(station.zoneId);
-		if (!firstColOfZone.has(station.zoneId)) firstColOfZone.set(station.zoneId, col);
+		const seen = colsOfZone.get(station.zoneId);
+		if (seen) seen.push(col);
+		else colsOfZone.set(station.zoneId, [col]);
 		parts.push({
 			id: `valve-${number}`,
 			kind: 'valve',
@@ -202,22 +211,29 @@ export function planHeadworks(input: HeadworksInput): Headworks {
 		});
 	});
 
-	/** Zones in board order, so two runs on the same plan lay kits out the same. */
+	// One kit per drip VALVE, not one per drip zone (T-016-04). The kit is the
+	// assembly the water steps down through on its way from line pressure into
+	// drip tubing — valve, filter, regulator, adapter — and it lives AT a valve.
+	// A zone whose flow needed two valves is two separate runs of drip, each
+	// starting at its own solenoid, so each buys its own kit. Zones in board
+	// order and valves in timer order, so two runs on the same plan lay the kits
+	// out the same.
 	let kits = 0;
 	for (const zone of zones) {
 		if (zone.method !== 'drip') continue;
-		const col = firstColOfZone.get(zone.id);
-		if (col === undefined) continue;
-		kits++;
-		parts.push({
-			id: `kit-${zone.id}`,
-			kind: 'control-zone',
-			glyph: HEADWORKS_GLYPHS['control-zone'],
-			word: 'Filter + reducer',
-			label: 'Filter + pressure reducer — protects the drip',
-			bomItem: named(bom, CONTROL_ZONE_ITEM),
-			zoneId: zone.id,
-			at: center(col, 1)
+		const cols = colsOfZone.get(zone.id) ?? [];
+		cols.forEach((col, n) => {
+			kits++;
+			parts.push({
+				id: cols.length === 1 ? `kit-${zone.id}` : `kit-${zone.id}-${n + 1}`,
+				kind: 'control-zone',
+				glyph: HEADWORKS_GLYPHS['control-zone'],
+				word: 'Filter + reducer',
+				label: 'Filter + pressure reducer — protects the drip',
+				bomItem: named(bom, CONTROL_ZONE_ITEM),
+				zoneId: zone.id,
+				at: center(col, 1)
+			});
 		});
 	}
 
