@@ -7,9 +7,11 @@
  * is to put the zone on several valves and let them run one after another.
  * How many is arithmetic — sum the zone's flow, divide by the design capacity,
  * round UP to whole stations (Hunter Step E, docs/knowledge/irrigation-numbers.md
- * §"Sprinkler layout"). Which head goes on which valve is geometry: a station
- * should be a patch of ground, not heads scattered across the lawn, so the
- * pipe that feeds it stays short.
+ * §"Sprinkler layout"). Which head goes on which valve is geometry, and the
+ * geometry a pro uses is a BAND: straight cut lines across the short way of the
+ * plot, so each valve waters one strip of ground end to end. Salt-and-pepper
+ * stations are what makes a lawn look like half of it is being watered; bands
+ * keep the feed pipe short and the wet patch legible.
  *
  * A station always belongs to exactly one zone. Zones are never merged onto a
  * shared valve even when two of them would fit together — a zone is one
@@ -18,13 +20,20 @@
  *
  * Units follow types.ts: head and station flow in liters/minute (Lpm), emitter
  * flow in liters/hour (Lph). Pure and framework-free — no DOM, no `Math.random`
- * (seeded `makeRng` only), same layout for the same seed.
+ * (the banding is not random at all), same layout for the same seed.
  */
 import type { DripNetwork, SprinklerHead, SprinklerLayout, Vec2 } from './types';
-import { makeRng } from './geometry';
 
 /** Liters/hour in one liter/minute — the only unit bridge in this module. */
 const LPH_PER_LPM = 60;
+
+/**
+ * Two heads whose projections onto the long axis sit this close (as a fraction
+ * of the lattice spacing) are on the same cut line. Lattice rows land on the
+ * same tick exactly; perimeter heads on a notched plot land a few centimeters
+ * off, and they still belong to the same band.
+ */
+const CUT_LINE_FRACTION = 0.35;
 
 /** One valve's worth of a zone: what it turns on, and what that draws. */
 export interface Station {
@@ -52,12 +61,6 @@ interface Item {
 	index: number;
 }
 
-const dist2 = (a: Vec2, b: Vec2): number => {
-	const dx = a[0] - b[0];
-	const dy = a[1] - b[1];
-	return dx * dx + dy * dy;
-};
-
 const totalFlow = (items: Item[]): number => items.reduce((sum, it) => sum + it.flowLpm, 0);
 
 /** How many valves this zone needs: Hunter Step E, rounded UP to whole stations. */
@@ -66,84 +69,126 @@ export function stationCount(zoneFlowLpm: number, capacityLpm: number): number {
 }
 
 /**
- * Pick the cluster seeds: one at random from the seeded stream, then the
- * point furthest from everything already picked, repeatedly. Random-only seeds
- * can land on top of each other and hand one cluster the whole lawn; spreading
- * the rest out gives every cluster somewhere of its own to grow from.
+ * Direction of the long axis of a cloud of points, degrees in [0, 180).
+ *
+ * `heads.ts` lays every plot out in its longest-edge frame, so the head lattice
+ * it produces is already aligned to the plot's long axis — the major axis of
+ * the heads themselves recovers that frame without needing the plot ring back.
+ * This is the principal component: the eigenvector of the position covariance
+ * with the larger eigenvalue, which for a symmetric 2×2 is one atan2.
  */
-function pickSeeds(items: Item[], count: number, seed: number): Item[] {
-	const rng = makeRng(seed);
-	const seeds: Item[] = [items[Math.min(items.length - 1, Math.floor(rng() * items.length))]];
-	while (seeds.length < count) {
-		let best: Item | null = null;
-		let bestD = -1;
-		for (const it of items) {
-			if (seeds.includes(it)) continue;
-			let d = Infinity;
-			for (const s of seeds) d = Math.min(d, dist2(it.at, s.at));
-			// Ties by id, so the pick never depends on list order.
-			if (d > bestD || (d === bestD && best !== null && it.id < best.id)) {
-				best = it;
-				bestD = d;
-			}
-		}
-		if (!best) break;
-		seeds.push(best);
+function longAxisDeg(points: Vec2[]): number {
+	if (points.length < 2) return 0;
+	let mx = 0;
+	let my = 0;
+	for (const [x, y] of points) {
+		mx += x;
+		my += y;
 	}
-	return seeds;
+	mx /= points.length;
+	my /= points.length;
+	let sxx = 0;
+	let syy = 0;
+	let sxy = 0;
+	for (const [x, y] of points) {
+		sxx += (x - mx) * (x - mx);
+		syy += (y - my) * (y - my);
+		sxy += (x - mx) * (y - my);
+	}
+	// Perfectly isotropic (one head, or a square with no preference): call it +x.
+	if (Math.abs(sxy) < 1e-12 && Math.abs(sxx - syy) < 1e-12) return 0;
+	const deg = (Math.atan2(2 * sxy, sxx - syy) * 90) / Math.PI;
+	return ((deg % 180) + 180) % 180;
 }
 
 /**
- * Greedy nearest-neighbor clustering: each cluster starts on a seed and keeps
- * absorbing the unassigned item nearest to anything it already holds, until it
- * carries its share of the zone (`zoneFlow / count`). The last cluster takes
- * whatever is left.
+ * Put the items in band order: along the long axis, and within one cut line
+ * across it, alternating direction line by line.
  *
- * Two guards on top of that sketch. A cluster never absorbs an item that would
- * push it past `capacityLpm` — overshooting the share is fine, overshooting the
- * tap is the whole thing we are fixing. And because every earlier cluster
- * reaches at least its share, what falls to the last one is at most one share,
- * which is at most the capacity.
+ * Sorting by the long axis alone is what makes a contiguous run of this list a
+ * BAND — every band is then a strip of ground with straight edges, and no two
+ * bands' projections overlap. The serpentine turn at each cut line is what
+ * keeps the run CONNECTED: the last head of one line sits beside the first head
+ * of the next, one lattice step away, instead of a whole plot width away.
  */
-function cluster(items: Item[], count: number, capacityLpm: number, seed: number): Item[][] {
-	if (count <= 1) return [items.slice()];
-	const share = totalFlow(items) / count;
-	const seeds = pickSeeds(items, count, seed);
-	const assigned = new Set<string>();
-	const clusters: Item[][] = [];
+function bandOrder(items: Item[], axisDeg: number, spacingM: number): Item[] {
+	const rad = (axisDeg * Math.PI) / 180;
+	const ax = Math.cos(rad);
+	const ay = Math.sin(rad);
+	const along = (it: Item): number => it.at[0] * ax + it.at[1] * ay;
+	const across = (it: Item): number => -it.at[0] * ay + it.at[1] * ax;
 
-	for (let i = 0; i < seeds.length - 1; i++) {
-		const members = [seeds[i]];
-		assigned.add(seeds[i].id);
-		let flow = seeds[i].flowLpm;
-		while (flow < share) {
-			let best: Item | null = null;
-			let bestD = Infinity;
-			for (const it of items) {
-				if (assigned.has(it.id)) continue;
-				if (flow + it.flowLpm > capacityLpm) continue;
-				let d = Infinity;
-				for (const m of members) d = Math.min(d, dist2(it.at, m.at));
-				if (d < bestD || (d === bestD && best !== null && it.id < best.id)) {
-					best = it;
-					bestD = d;
-				}
-			}
-			if (!best) break; // Nothing left that fits under the cap.
-			members.push(best);
-			assigned.add(best.id);
-			flow += best.flowLpm;
-		}
-		clusters.push(members);
+	const sorted = items
+		.slice()
+		.sort((a, b) => along(a) - along(b) || across(a) - across(b) || (a.id < b.id ? -1 : 1));
+
+	// Group into cut lines: everything within a fraction of the spacing of the
+	// line's first item is on that line.
+	const tolM = Math.max(1e-9, CUT_LINE_FRACTION * spacingM);
+	const lines: Item[][] = [];
+	for (const it of sorted) {
+		const line = lines[lines.length - 1];
+		if (line && along(it) - along(line[0]) <= tolM) line.push(it);
+		else lines.push([it]);
 	}
-
-	// The remainder — including any seed we never grew — is the last station.
-	const rest = items.filter((it) => !assigned.has(it.id));
-	clusters.push(rest);
-	return clusters;
+	return lines.flatMap((line, i) => (i % 2 === 0 ? line : line.slice().reverse()));
 }
 
-/** Mean position of a cluster — what the west-to-east numbering sorts on. */
+/**
+ * Where to cut the ordered list into `count` contiguous bands.
+ *
+ * Every band has to fit under the tap (`capacityLpm`) — that is the whole
+ * reason stations exist — and among the ways to do that we want the bands as
+ * even as possible, so no valve runs a sliver while its neighbor runs half the
+ * lawn. "As even as possible" here is minimax: push the WORST band's distance
+ * from the even share as low as it will go. Exact, by dynamic programming over
+ * cut positions; the list is a few dozen items, so the cubic loop is free.
+ *
+ * Returns the start index of each band, or null when no contiguous split into
+ * `count` bands keeps every band under the cap.
+ */
+function bandCuts(
+	prefix: number[],
+	count: number,
+	share: number,
+	capacityLpm: number
+): number[] | null {
+	const n = prefix.length - 1;
+	const dp: number[][] = Array.from({ length: count + 1 }, () =>
+		new Array<number>(n + 1).fill(Infinity)
+	);
+	const from: number[][] = Array.from({ length: count + 1 }, () =>
+		new Array<number>(n + 1).fill(-1)
+	);
+	dp[0][0] = 0;
+
+	for (let k = 1; k <= count; k++) {
+		for (let i = k; i <= n - (count - k); i++) {
+			for (let m = k - 1; m < i; m++) {
+				if (dp[k - 1][m] === Infinity) continue;
+				const flow = prefix[i] - prefix[m];
+				if (flow > capacityLpm + 1e-9) continue;
+				const worst = Math.max(dp[k - 1][m], Math.abs(flow - share));
+				// Strictly better only, so ties keep the earliest cut: deterministic.
+				if (worst < dp[k][i] - 1e-12) {
+					dp[k][i] = worst;
+					from[k][i] = m;
+				}
+			}
+		}
+	}
+	if (dp[count][n] === Infinity) return null;
+
+	const starts: number[] = [];
+	let i = n;
+	for (let k = count; k >= 1; k--) {
+		starts.push(from[k][i]);
+		i = from[k][i];
+	}
+	return starts.reverse();
+}
+
+/** Mean position of a band — what the west-to-east numbering sorts on. */
 function centroid(members: Item[]): Vec2 {
 	let x = 0;
 	let y = 0;
@@ -154,22 +199,45 @@ function centroid(members: Item[]): Vec2 {
 	return [x / members.length, y / members.length];
 }
 
-/** Cluster a zone's items and label the results `-s1`, `-s2`, … west to east. */
+/**
+ * Cut a zone's band-ordered items into stations and label them `-s1`, `-s2`, …
+ * west to east.
+ *
+ * The count is Hunter Step E, but arithmetic can promise a split that geometry
+ * cannot deliver: a band has to be contiguous, so a lumpy run of flows may need
+ * one more valve than `ceil(flow / capacity)` to keep every band under the cap.
+ * When that happens we add a station rather than overload one.
+ */
 function stationsForZone(
 	zoneId: string,
-	items: Item[],
-	capacityLpm: number,
-	seed: number
+	ordered: Item[],
+	capacityLpm: number
 ): Array<{ zoneId: string; id: string; members: Item[]; flowLpm: number }> {
-	if (items.length === 0) return [];
+	if (ordered.length === 0) return [];
+	const prefix = [0];
+	for (const it of ordered) prefix.push(prefix[prefix.length - 1] + it.flowLpm);
+	const total = prefix[prefix.length - 1];
+
 	// At least one station: a zone with pipe but no emitters still has to go
 	// somewhere, and `ceil(0 / capacity)` is zero.
-	const count = Math.min(items.length, Math.max(1, stationCount(totalFlow(items), capacityLpm)));
-	const clusters = cluster(items, count, capacityLpm, seed).filter((c) => c.length > 0);
-	const ordered = clusters
+	const wanted = Math.max(1, stationCount(total, capacityLpm));
+	let bands: Item[][] | null = null;
+	for (let count = Math.min(ordered.length, wanted); count <= ordered.length; count++) {
+		const starts = bandCuts(prefix, count, total / count, capacityLpm);
+		if (!starts) continue;
+		bands = starts.map((s, i) =>
+			ordered.slice(s, i + 1 < starts.length ? starts[i + 1] : ordered.length)
+		);
+		break;
+	}
+	// Nothing fits: a single head draws more than the whole tap. One valve each is
+	// the most we can do about it, and hydraulic-audit.ts is where that gets said.
+	if (!bands) bands = ordered.map((it) => [it]);
+
+	const westToEast = bands
 		.map((members) => ({ members, c: centroid(members) }))
 		.sort((a, b) => a.c[0] - b.c[0] || a.c[1] - b.c[1]);
-	return ordered.map(({ members }, i) => ({
+	return westToEast.map(({ members }, i) => ({
 		zoneId,
 		id: `${zoneId}-s${i + 1}`,
 		members: members.slice().sort((a, b) => a.index - b.index),
@@ -185,6 +253,28 @@ const headItem = (head: SprinklerHead, index: number): Item => ({
 });
 
 /**
+ * Band a sprinkler zone plot by plot.
+ *
+ * Each plot has its own long axis, so each plot is banded in its own frame and
+ * the plots are strung together in layout order. A station that runs off the
+ * end of one plot and onto the start of the next is still one strip of ground —
+ * what it must never be is two ends of the same plot with somebody else's heads
+ * in between.
+ */
+function orderSprinklerItems(layout: SprinklerLayout): Item[] {
+	const byPlot = new Map<string, Item[]>();
+	layout.heads.forEach((head, index) => {
+		const list = byPlot.get(head.plotId);
+		if (list) list.push(headItem(head, index));
+		else byPlot.set(head.plotId, [headItem(head, index)]);
+	});
+	const spacingM = layout.spacingM > 0 ? layout.spacingM : 1;
+	return [...byPlot.values()].flatMap((items) =>
+		bandOrder(items, longAxisDeg(items.map((it) => it.at)), spacingM)
+	);
+}
+
+/**
  * Split every zone into as many stations as its flow needs.
  *
  * A sprinkler zone's flow is the sum of its heads; a drip zone's is its
@@ -193,7 +283,8 @@ const headItem = (head: SprinklerHead, index: number): Item => ({
  * but still has to be on a valve), so a zone that fits in one station holds
  * every cell of its network.
  *
- * Same seed, same stations.
+ * `seed` is kept for callers' sake — banding is fully determined by the
+ * geometry, so the same plan gives the same stations under any seed.
  */
 export function buildStations(
 	sprinklers: SprinklerLayout[],
@@ -201,14 +292,14 @@ export function buildStations(
 	capacityLpm: number,
 	seed = 1
 ): Station[] {
+	void seed; // Accepted so callers need not change; the banding never reads it.
 	if (!(capacityLpm > 0)) {
 		throw new Error(`buildStations: capacityLpm must be positive, got ${capacityLpm}`);
 	}
 	const out: Station[] = [];
 
 	for (const layout of sprinklers) {
-		const items = layout.heads.map(headItem);
-		for (const s of stationsForZone(layout.zoneId, items, capacityLpm, seed)) {
+		for (const s of stationsForZone(layout.zoneId, orderSprinklerItems(layout), capacityLpm)) {
 			out.push({
 				id: s.id,
 				zoneId: s.zoneId,
@@ -227,7 +318,8 @@ export function buildStations(
 			flowLpm: cell.emitter ? emitterLpm : 0,
 			index
 		}));
-		for (const s of stationsForZone(net.zoneId, items, capacityLpm, seed)) {
+		const ordered = bandOrder(items, longAxisDeg(items.map((it) => it.at)), cellM);
+		for (const s of stationsForZone(net.zoneId, ordered, capacityLpm)) {
 			out.push({
 				id: s.id,
 				zoneId: s.zoneId,
