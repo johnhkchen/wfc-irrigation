@@ -93,6 +93,21 @@ export {
 	MAX_COLLAPSE_RESTARTS,
 	MIN_PATCH_CELLS
 } from './irrigation/biomes';
+export {
+	LATERAL_CELL_M,
+	LATERAL_MAX_RUN_M,
+	LATERAL_PIPE_CLASS,
+	buildLateralInput,
+	lateralStations,
+	materializeLaterals,
+	routeLaterals
+} from './irrigation/laterals';
+export type {
+	LateralHead,
+	LateralNetwork,
+	LateralOptions,
+	LateralStation
+} from './irrigation/laterals';
 export { buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';

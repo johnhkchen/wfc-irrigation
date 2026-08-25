@@ -71,11 +71,11 @@ export const TAPE_SPEC: Readonly<TapeSpec> = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /**
- * The four pipe classes a drip network is built from, coarsest to finest:
- * the buried poly mainline, the ½″ poly lateral, the ¼″ micro feeder that
- * jumps off it, and inline drip tape for row planting.
+ * The five pipe classes a system is built from, coarsest to finest: the buried
+ * poly mainline, the ¾″ poly sprinkler lateral, the ½″ poly drip lateral, the
+ * ¼″ micro feeder that jumps off it, and inline drip tape for row planting.
  */
-export type PipeClass = 'mainline' | 'lateral-13mm' | 'feeder-6mm' | 'drip-tape';
+export type PipeClass = 'mainline' | 'lateral-19mm' | 'lateral-13mm' | 'feeder-6mm' | 'drip-tape';
 
 /** Hydraulic envelope of one pipe class. */
 export interface PipeSpec {
@@ -94,6 +94,13 @@ export interface PipeSpec {
  * "Hydraulics"). Caps:
  * - `mainline` — 1″ poly, Hunter chart cap 13 GPM ≈ 2950 Lph; run kept to 100 m
  *   so meter-side loss stays inside the ≤10%-of-static budget (Rain Bird Step 4).
+ * - `lateral-19mm` — ¾″ poly sprinkler lateral, the pipe that carries a valve's
+ *   station out to its heads. Hunter's friction chart caps ¾″ poly at **13 GPM
+ *   ≈ 49 Lpm (2950 Lph)**, and the run off one valve is kept to **90 m** so the
+ *   last head still sees its nozzle pressure (irrigation-numbers.md,
+ *   "Hydraulics"). Sprinklers draw litres a minute where drippers draw litres
+ *   an hour, which is the whole reason this class is a size up from the drip
+ *   lateral below.
  * - `lateral-13mm` — ½″ poly drip lateral, 200 GPH ≈ 750 Lph, **max run 60 m**
  *   (the ½″ lateral guidance already encoded as catalog.ts `MAX_RUN_M`).
  * - `feeder-6mm` — ¼″ micro-tubing spur, ~120 Lph and short by design; past
@@ -104,6 +111,7 @@ export interface PipeSpec {
  */
 export const PIPE_CLASSES: Readonly<Record<PipeClass, PipeSpec>> = {
 	mainline: { innerDiameterMm: 25.4, maxFlowLph: 2950, maxRunM: 100, hazenWilliamsC: 140 },
+	'lateral-19mm': { innerDiameterMm: 19.3, maxFlowLph: 2950, maxRunM: 90, hazenWilliamsC: 140 },
 	'lateral-13mm': { innerDiameterMm: 13.6, maxFlowLph: 750, maxRunM: 60, hazenWilliamsC: 140 },
 	'feeder-6mm': { innerDiameterMm: 6, maxFlowLph: 120, maxRunM: 9, hazenWilliamsC: 140 },
 	'drip-tape': {
@@ -117,6 +125,7 @@ export const PIPE_CLASSES: Readonly<Record<PipeClass, PipeSpec>> = {
 /** Every pipe class, in coarsest-to-finest order. */
 export const PIPE_CLASS_ORDER: readonly PipeClass[] = [
 	'mainline',
+	'lateral-19mm',
 	'lateral-13mm',
 	'feeder-6mm',
 	'drip-tape'
@@ -189,7 +198,13 @@ export interface FlowPoint {
 
 /** What actually emits water at the end of a run. */
 export type DeviceKind =
-	'emitter-pc' | 'emitter-basic' | 'flag-emitter' | 'bubbler' | 'micro-spray' | 'inline-tape';
+	| 'emitter-pc'
+	| 'emitter-basic'
+	| 'flag-emitter'
+	| 'bubbler'
+	| 'micro-spray'
+	| 'inline-tape'
+	| 'sprinkler-head';
 
 /** Discharge behaviour and wetted footprint of one device. */
 export interface DeviceSpec {
@@ -221,6 +236,14 @@ export interface DeviceSpec {
  * - `inline-tape` — one tape outlet at **0.3 m spacing, 2.2 Lph at the 8 psi
  *   (55 kPa) nominal**, curve spanning the tape's 4–15 psi window
  *   (irrigation-numbers.md "Drip / tape").
+ * - `sprinkler-head` — where a lateral ends at a riser and a head goes on top.
+ *   The curve is the fixed-spray class at its 30 psi (207 kPa) nominal — a
+ *   full-circle 15 ft spray, 12.5 Lpm = **750 Lph**, rising as √P like every
+ *   other non-compensating nozzle. It is a shape, not a spec sheet: what any
+ *   ONE head really draws is its own nozzle and arc, which catalog.ts works
+ *   out and `SprinklerHead.flowLpm` carries, and which the placed device is
+ *   given instead of this number. No wetted radius here for the same reason —
+ *   the throw is the nozzle's, and it lives on the head.
  */
 export const DEVICE_CATALOG: Readonly<Record<DeviceKind, DeviceSpec>> = {
 	'emitter-pc': {
@@ -293,6 +316,16 @@ export const DEVICE_CATALOG: Readonly<Record<DeviceKind, DeviceSpec>> = {
 		],
 		pressureCompensating: false,
 		wettedRadiusM: 0.25
+	},
+	'sprinkler-head': {
+		flowLphAtPressure: [
+			{ kPa: 100, lph: 521 },
+			{ kPa: 150, lph: 639 },
+			{ kPa: 207, lph: 750 },
+			{ kPa: 275, lph: 864 },
+			{ kPa: 350, lph: 975 }
+		],
+		pressureCompensating: false
 	}
 } as const;
 
@@ -303,7 +336,8 @@ export const DEVICE_KINDS: readonly DeviceKind[] = [
 	'flag-emitter',
 	'bubbler',
 	'micro-spray',
-	'inline-tape'
+	'inline-tape',
+	'sprinkler-head'
 ] as const;
 
 /** Look up a device, loudly. */

@@ -40,6 +40,7 @@ const bom = [
 			zones: sampleZones,
 			sprinklers: plan.sprinklers,
 			dripNets: plan.dripNets,
+			laterals: plan.laterals,
 			report: plan.report
 		},
 		systems

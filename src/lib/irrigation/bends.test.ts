@@ -249,6 +249,7 @@ const emptyPlan = (): IrrigationPlan => ({
 	zones: [stairZone],
 	sprinklers: [],
 	dripNets: [staircase],
+	laterals: [],
 	report: {
 		grid: { origin: [0, 0], cellM: CELL_M, cols: 0, rows: 0, mmPerWeek: new Float32Array(0) },
 		zones: []

@@ -25,7 +25,7 @@ import { layoutSprinklerZone } from './heads';
 
 describe('pipe catalog', () => {
 	it('has a spec for every pipe class, with usable numbers', () => {
-		expect(PIPE_CLASS_ORDER).toHaveLength(4);
+		expect(PIPE_CLASS_ORDER).toHaveLength(5);
 		expect([...PIPE_CLASS_ORDER].sort()).toEqual((Object.keys(PIPE_CLASSES) as PipeClass[]).sort());
 		for (const cls of PIPE_CLASS_ORDER) {
 			const spec = pipeSpec(cls);
@@ -38,6 +38,9 @@ describe('pipe catalog', () => {
 
 	it('keeps the load-bearing caps: 60 m half-inch lateral, 150 m tape', () => {
 		expect(pipeSpec('lateral-13mm').maxRunM).toBe(60);
+		// The sprinkler lateral: ¾″ poly, Hunter's 13 GPM ≈ 49 Lpm chart cap, 90 m run.
+		expect(pipeSpec('lateral-19mm').maxRunM).toBe(90);
+		expect(pipeSpec('lateral-19mm').maxFlowLph / 60).toBeCloseTo(49, 0);
 		expect(pipeSpec('drip-tape').maxRunM).toBe(150);
 	});
 
@@ -82,7 +85,7 @@ describe('fittings', () => {
 
 describe('device catalog', () => {
 	it('has a flow curve for every device kind', () => {
-		expect(DEVICE_KINDS).toHaveLength(6);
+		expect(DEVICE_KINDS).toHaveLength(7);
 		expect([...DEVICE_KINDS].sort()).toEqual((Object.keys(DEVICE_CATALOG) as DeviceKind[]).sort());
 		for (const kind of DEVICE_KINDS) {
 			const spec = deviceSpec(kind);

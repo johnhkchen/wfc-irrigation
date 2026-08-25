@@ -8,6 +8,9 @@
  *
  * - **`mainline`** is rigid. It turns ONLY at a fitting, so every turn keeps
  *   its elbow and a run between two fittings is straight by construction.
+ * - **`lateral-19mm`** is the same poly a size up, and behaves the same way:
+ *   ten diameters is ≈ 0.19 m, still well inside a solver cell, so a lone turn
+ *   in a sprinkler lateral is swept and a staircase still needs its elbows.
  * - **`lateral-13mm`** poly sweeps a gentle corner with no fitting at all: its
  *   minimum bend radius is about ten diameters (≈ 0.14 m), which fits inside a
  *   0.4 m cell with room to spare. One isolated turn is therefore a **swept
@@ -43,6 +46,7 @@ export type BendPolicy =
 /** The bend policy of every pipe class. */
 export const PIPE_BEND_POLICY: Readonly<Record<PipeClass, BendPolicy>> = {
 	mainline: 'rigid',
+	'lateral-19mm': 'sweepable',
 	'lateral-13mm': 'sweepable',
 	'feeder-6mm': 'flexible',
 	'drip-tape': 'flexible'

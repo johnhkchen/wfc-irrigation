@@ -163,6 +163,7 @@ const handPlan = {
 		}
 	],
 	dripNets: [],
+	laterals: [],
 	report: {
 		grid: { origin: at, cellM: 1, cols: 0, rows: 0, mmPerWeek: new Float32Array(0) },
 		zones: []

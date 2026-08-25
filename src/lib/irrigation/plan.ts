@@ -2,13 +2,17 @@
  * The orchestrator: yard + zones in, full irrigation plan out.
  * Sprinkler zones get head-to-head lattices; drip zones get WFC-solved
  * networks — beds included, so the serpentine dripline through a bed is
- * solved rather than templated — and everything then flows through the one
+ * solved rather than templated — the sprinkler valves get laterals run out to
+ * their heads by that same solver, and everything then flows through the one
  * water analysis.
  */
 import type { DripNetwork, Hydrozone, IrrigationPlan, SprinklerLayout, Yard } from './types';
 import { layoutSprinklerZone } from './heads';
 import { buildDripInput, solveDrip } from './wfc';
 import { analyze } from './analysis';
+import { buildStations } from './stations';
+import { lateralStations, routeLaterals } from './laterals';
+import { effectiveSupplyLpm } from './supply';
 
 export interface PlanOptions {
 	/** Seed for the drip solver; new seed = new layout ("reshuffle"). */
@@ -29,6 +33,13 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 			sprinklers.push(layoutSprinklerZone(zone, yard));
 		}
 	}
+	// Laterals need to know which heads share a valve, so the stations are cut
+	// here and routed here. They are cheap and fully determined by the layout —
+	// a caller that wants the stations themselves calls buildStations and gets
+	// the same answer.
+	const stations = buildStations(sprinklers, dripNets, effectiveSupplyLpm(yard), opts.seed ?? 1);
+	const laterals = routeLaterals(lateralStations(stations, sprinklers), yard, { seed: opts.seed });
+
 	const report = analyze(yard, zones, sprinklers, dripNets);
-	return { yard, zones, sprinklers, dripNets, report };
+	return { yard, zones, sprinklers, dripNets, laterals, report };
 }

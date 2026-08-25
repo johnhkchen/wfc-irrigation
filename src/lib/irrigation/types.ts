@@ -15,6 +15,7 @@
 
 import type { Terrain } from './terrain';
 import type { RegimeFit } from './regime';
+import type { LateralNetwork } from './laterals';
 
 export type Vec2 = readonly [number, number];
 
@@ -316,5 +317,11 @@ export interface IrrigationPlan {
 	zones: Hydrozone[];
 	sprinklers: SprinklerLayout[];
 	dripNets: DripNetwork[];
+	/**
+	 * The pipe from each sprinkler valve out to its heads, one entry per
+	 * sprinkler station (laterals.ts). Pipe only — a lateral carries no
+	 * emitters, so the water report never sees these.
+	 */
+	laterals: LateralNetwork[];
 	report: WaterReport;
 }

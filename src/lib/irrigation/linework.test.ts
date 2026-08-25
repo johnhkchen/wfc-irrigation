@@ -53,10 +53,11 @@ describe('width is data', () => {
 });
 
 describe('material linework', () => {
-	it('dashes exactly the buried classes — the mainline, and only it', () => {
+	it('dashes exactly the buried classes — the mainline and the sprinkler lateral', () => {
+		const buried = new Set<PipeClass>(['mainline', 'lateral-19mm']);
 		for (const cls of PIPE_CLASS_ORDER) {
 			const line = PIPE_LINEWORK[cls];
-			expect(line.buried).toBe(cls === 'mainline');
+			expect(line.buried).toBe(buried.has(cls));
 			expect(line.dashArray === undefined).toBe(!line.buried);
 		}
 		expect(PIPE_LINEWORK.mainline.dashArray).toBe(`${BURIED_DASH_M[0]} ${BURIED_DASH_M[1]}`);
@@ -106,8 +107,9 @@ describe('words', () => {
 	it('gives the legend a plain-words row per class, in pipe order', () => {
 		expect(PIPE_LEGEND_ROWS.map((row) => row.cls)).toEqual([...PIPE_CLASS_ORDER]);
 		expect(PIPE_LEGEND_ROWS[0].words).toBe('25 mm PVC, buried (dashed)');
-		expect(PIPE_LEGEND_ROWS[1].words).toBe('13 mm poly, on the surface');
-		expect(PIPE_LEGEND_ROWS[3].words).toBe('16 mm drip tape, on the surface');
+		expect(PIPE_LEGEND_ROWS[1].words).toBe('19 mm poly, buried (dashed)');
+		expect(PIPE_LEGEND_ROWS[2].words).toBe('13 mm poly, on the surface');
+		expect(PIPE_LEGEND_ROWS[4].words).toBe('16 mm drip tape, on the surface');
 	});
 });
 

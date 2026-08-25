@@ -45,6 +45,7 @@ export const PIPE_RENDER_SCALE = 5;
  */
 export const PIPE_NOMINAL_OD_MM: Readonly<Record<PipeClass, number>> = {
 	mainline: 25,
+	'lateral-19mm': 19,
 	'lateral-13mm': 13,
 	'feeder-6mm': 6,
 	'drip-tape': 16
@@ -122,6 +123,9 @@ const dash = ([on, off]: readonly [number, number]): string => `${on} ${off}`;
  * The vocabulary, one entry per class:
  * - `mainline` — 25 mm PVC, white pipe: off-white core in a thin ink casing,
  *   dashed because a mainline is buried by definition.
+ * - `lateral-19mm` — 19 mm poly, the pipe from a valve out to its sprinklers:
+ *   the same round-capped ink line as the drip lateral, drawn thicker because
+ *   it is thicker, and dashed because a sprinkler lateral is trenched in.
  * - `lateral-13mm` — 13 mm poly, black pipe on the surface: a solid,
  *   round-capped ink line (round because poly sweeps its corners).
  * - `feeder-6mm` — the ¼″ stub out to a dripper: a thin warm-gray hair, too
@@ -140,6 +144,17 @@ export const PIPE_LINEWORK: Readonly<Record<PipeClass, PipeLinework>> = {
 		dashArray: dash(BURIED_DASH_M),
 		cap: 'butt',
 		label: '25 mm PVC',
+		where: 'buried (dashed)'
+	},
+	'lateral-19mm': {
+		cls: 'lateral-19mm',
+		material: 'poly',
+		buried: true,
+		widthM: pipeWidthM('lateral-19mm'),
+		stroke: INK,
+		dashArray: dash(BURIED_DASH_M),
+		cap: 'round',
+		label: '19 mm poly',
 		where: 'buried (dashed)'
 	},
 	'lateral-13mm': {

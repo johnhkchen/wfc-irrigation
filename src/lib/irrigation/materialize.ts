@@ -18,6 +18,7 @@
 import type {
 	ControlZoneKit,
 	DeviceKind,
+	PipeClass,
 	DripEdge,
 	DripPartRef,
 	DripSystem,
@@ -76,6 +77,23 @@ function angleGapDeg(a: number, b: number): number {
 	return d > 180 ? 360 - d : d;
 }
 
+/** The two things a network that is not drip decides differently. */
+export interface MaterializeOptions {
+	/**
+	 * Pipe class for the runs. Defaults to the ½″ drip lateral; a sprinkler
+	 * station's laterals are `lateral-19mm` (see laterals.ts). The ¼″ stub out
+	 * to a point emitter is `feeder-6mm` either way — it is not a run.
+	 */
+	runClass?: PipeClass;
+	/**
+	 * What sits at a must-reach cell, when the answer is not a dripper: the
+	 * device kind and the flow it really draws, or `null` to let the plot kinds
+	 * decide as usual. This is how a sprinkler head gets on the end of a
+	 * lateral without materialization having to know what a head is.
+	 */
+	deviceAt?: (cell: DripCell, at: Vec2) => { kind: DeviceKind; flowLph: number } | null;
+}
+
 /**
  * Turn a solved network into the part graph the bill of materials and the flow
  * checks read.
@@ -89,8 +107,10 @@ export function materialize(
 	net: DripNetwork,
 	zone: Hydrozone,
 	yard: Yard,
-	source?: SourceSpec
+	source?: SourceSpec,
+	opts: MaterializeOptions = {}
 ): DripSystem {
+	const runClass: PipeClass = opts.runClass ?? 'lateral-13mm';
 	const { cellM, origin } = net.grid;
 	const center = (col: number, row: number): Vec2 => [
 		origin[0] + (col + 0.5) * cellM,
@@ -175,7 +195,7 @@ export function materialize(
 			}
 
 			const segRef = addSegment(
-				'lateral-13mm',
+				runClass,
 				center(anchor.col, anchor.row),
 				center(cur.col, cur.row),
 				steps * cellM,
@@ -208,17 +228,21 @@ export function materialize(
 		const at = center(cell.col, cell.row);
 		const host = partAtCell.get(key(cell.col, cell.row));
 		if (!host) continue; // unreachable cell — validateNetwork rejects these upstream
+		const override = opts.deviceAt?.(cell, at) ?? null;
 		const plotKind = kindAt(at);
 
 		// The device kind follows the ground; the flow follows the cell, which
 		// carried it from `buildDripInput` — one dripper, one number, whether
-		// the heatmap, the valve or this parts list is the one asking.
+		// the heatmap, the valve or this parts list is the one asking. A caller
+		// that already knows what goes here (a sprinkler head) says so instead.
 		let kind: DeviceKind;
-		if (plotKind === 'tree-well') kind = 'bubbler';
+		if (override) kind = override.kind;
+		else if (plotKind === 'tree-well') kind = 'bubbler';
 		else if (plotKind === 'bed') kind = 'inline-tape';
 		else kind = 'emitter-pc';
-		const flowLph =
-			kind === 'bubbler'
+		const flowLph = override
+			? override.flowLph
+			: kind === 'bubbler'
 				? catalogFlowLph('bubbler', POINT_EMITTER_REGULATOR_KPA)
 				: emitterFlowLph(net, cell);
 

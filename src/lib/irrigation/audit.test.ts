@@ -68,6 +68,7 @@ function makePlan(heads: SprinklerHead[], extraPlots: Plot[] = [], supplyLpm = 6
 		zones: [zone],
 		sprinklers,
 		dripNets: [],
+		laterals: [],
 		report: analyze(yard, [zone], sprinklers, [])
 	};
 }

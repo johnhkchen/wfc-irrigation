@@ -23,17 +23,21 @@ import {
 	sampleZones,
 	simulate,
 	TARGET_MM_PER_WEEK,
+	unroutablePlots,
 	zoneMoisturePct
 } from '#lib';
 import type {
 	BiomeMosaic,
 	DripNetwork,
 	Hydrozone,
+	LateralNetwork,
 	MoistureSeries,
 	PlantingClass,
 	Plot,
 	Regimen,
+	Ring,
 	SprinklerLayout,
+	UnroutablePlot,
 	Vec2,
 	WateringMethod,
 	WaterReport,
@@ -100,6 +104,25 @@ function mergeBom(lines: BomLine[]): BomLine[] {
 	);
 }
 
+/** What the plan's pointer is for: picking plots, or marking ground off limits. */
+export type PlanTool = 'select' | 'keep-out';
+
+/**
+ * The plot's own name as it reads mid-sentence — "The fence bed can't be
+ * reached", not "The Fence bed". Only an ordinary capitalized word is lowered;
+ * a name that starts shouting ("BBQ corner") is left as its owner wrote it.
+ */
+const midSentence = (name: string): string =>
+	/^[A-Z][a-z]/.test(name) ? name[0].toLowerCase() + name.slice(1) : name;
+
+/** Why a watered plot has no pipe coming to it, in one plain sentence. */
+export function blockedNote({ plot, why }: UnroutablePlot): string {
+	const name = midSentence(plot.name);
+	return why === 'blocked'
+		? `The ${name} can't be reached — the keep-out blocks every path from the tap.`
+		: `The ${name} is marked no digging here — no pipe can be laid in it.`;
+}
+
 /** Ground that wants water at all — the only plots a zone will accept. */
 export function plantable(plot: Plot): boolean {
 	return TARGET_MM_PER_WEEK[plot.kind] > 0;
@@ -118,6 +141,13 @@ export class Planner {
 	zones = $state<Hydrozone[]>(structuredClone(sampleZones));
 	seed = $state(1);
 	selectedPlotId = $state<string | null>(null);
+
+	/**
+	 * What a click on the plan does right now. `keep-out` turns the plan into a
+	 * marking surface: click a plot to say never dig here, drag open ground to
+	 * fence off a piece that belongs to no plot.
+	 */
+	tool = $state<PlanTool>('select');
 	layers = $state({ heads: true, drip: true, water: true, plants: false });
 	heatmapMode = $state<HeatmapMode>('depth');
 	busy = $state(false);
@@ -132,6 +162,8 @@ export class Planner {
 	/** Laid-out hardware; swapped wholesale after each rebuild. */
 	sprinklers = $state.raw<SprinklerLayout[]>([]);
 	dripNets = $state.raw<DripNetwork[]>([]);
+	/** The pipe from each sprinkler valve out to its heads (laterals.ts). */
+	laterals = $state.raw<LateralNetwork[]>([]);
 
 	/** Palette slot per zone id, by creation order; survives zone removal. */
 	colorIndex = $state<Record<string, number>>({});
@@ -232,6 +264,7 @@ export class Planner {
 			zones: this.zones,
 			sprinklers: this.sprinklers,
 			dripNets: this.dripNets,
+			laterals: this.laterals,
 			report: this.report
 		};
 		return mergeBom([...billOfMaterials(plan, systems), ...electricalBom(this.electrical)]);
@@ -387,6 +420,7 @@ export class Planner {
 		this.#targetRaster = null;
 		this.sprinklers = [];
 		this.dripNets = [];
+		this.laterals = [];
 		this.requestRebuild();
 	}
 
@@ -502,6 +536,80 @@ export class Planner {
 		this.pickedPatchId = null;
 	}
 
+	// -----------------------------------------------------------------------
+	// Ground that must not be dug up
+	// -----------------------------------------------------------------------
+
+	/** Pick up a tool, or put it down again if it was already in hand. */
+	toggleTool(tool: PlanTool): void {
+		this.tool = this.tool === tool ? 'select' : tool;
+	}
+
+	/** Put every tool down — what Escape does. */
+	exitTool(): void {
+		this.tool = 'select';
+	}
+
+	/**
+	 * Mark this plot never-dig, or let it go again. The kind's own default is
+	 * untouched: taking the flag off the house does not make the house
+	 * diggable, because `plotIsKeepOut` still says no (keep-out.ts).
+	 */
+	togglePlotKeepOut(plotId: string): void {
+		let found = false;
+		const plots = this.yard.plots.map((plot) => {
+			if (plot.id !== plotId) return plot;
+			found = true;
+			const next: Plot = { ...plot };
+			if (next.keepOut) delete next.keepOut;
+			else next.keepOut = true;
+			return next;
+		});
+		if (found) this.#editYard({ ...this.yard, plots });
+	}
+
+	/** Fence off a piece of ground that belongs to no plot. */
+	addKeepOut(ring: Ring): void {
+		this.#editYard({ ...this.yard, keepOuts: [...(this.yard.keepOuts ?? []), ring] });
+	}
+
+	/** Take one of those areas back off the plan. */
+	removeKeepOut(index: number): void {
+		const rings = this.yard.keepOuts ?? [];
+		if (index < 0 || index >= rings.length) return;
+		const kept = rings.filter((_, i) => i !== index);
+		const yard: Yard = { ...this.yard };
+		if (kept.length > 0) yard.keepOuts = kept;
+		else delete yard.keepOuts;
+		this.#editYard(yard);
+	}
+
+	/**
+	 * A yard is never edited in place ($state.raw) — every keep-out edit swaps
+	 * it wholesale, drops the cached target raster with it, and re-lays the
+	 * pipe, so the plan and the routing can never disagree about the ground.
+	 */
+	#editYard(yard: Yard): void {
+		this.yard = yard;
+		this.#targetRaster = null;
+		this.requestRebuild();
+	}
+
+	/**
+	 * Plots a zone waters that no trench can serve — walled off from the tap,
+	 * or marked never-dig themselves. Cheap enough to re-derive on every edit
+	 * (see reach.ts); it floods the yard once.
+	 */
+	blocked: UnroutablePlot[] = $derived.by(() => {
+		const watered = this.yard.plots.filter((plot) =>
+			this.zones.some((zone) => zone.plotIds.includes(plot.id))
+		);
+		return unroutablePlots(this.yard, watered);
+	});
+
+	/** Those same plots, said out loud, one sentence each. */
+	blockedNotes: string[] = $derived(this.blocked.map(blockedNote));
+
 	/**
 	 * Re-lay the hardware off the current paint: show the busy chip now, do
 	 * the slow solve after the next frame so the chip is actually visible.
@@ -518,6 +626,7 @@ export class Planner {
 					const plan = buildPlan(this.yard, this.zones, { seed: this.seed });
 					this.sprinklers = plan.sprinklers;
 					this.dripNets = plan.dripNets;
+					this.laterals = plan.laterals;
 				} finally {
 					this.busy = false;
 				}
