@@ -165,3 +165,16 @@ export function deriveCapacity(m: SupplyMeasurement): DesignCapacity {
 export function effectiveSupplyLpm(yard: Yard): number {
 	return yard.supply ? deriveCapacity(yard.supply).maxFlowLpm : yard.supplyLpm;
 }
+
+/**
+ * Static pressure assumed at a tap nobody has measured, kPa — 70 psi, the
+ * static reading the Hunter handbook's worked example uses
+ * (irrigation-numbers.md §Water supply). A yard carrying a real measurement
+ * uses the working pressure derived from it instead, and never this.
+ */
+export const ASSUMED_STATIC_KPA = 483;
+
+/** What the plan may lean on at the tap: measured where it was measured, assumed otherwise. */
+export function tapPressureKPa(yard: Yard): number {
+	return yard.supply ? deriveCapacity(yard.supply).workingKPa : ASSUMED_STATIC_KPA;
+}

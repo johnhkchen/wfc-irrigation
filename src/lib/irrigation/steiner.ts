@@ -1031,6 +1031,17 @@ export interface SupplyRouteOptions {
 	tubing?: string;
 	/** Which router lays it (default `steiner`). */
 	router?: SupplyRouter;
+	/**
+	 * Lay this run under its portal gate WITHOUT the free-first attempt below.
+	 *
+	 * The free-first shortcut exists because a run that already crosses once
+	 * has nothing to gain from being told where. A caller that has already
+	 * chosen the crossing on purpose — the feed-point pass in feed-choice.ts,
+	 * which picked that cell for the pressure it saves — is not asking that
+	 * question, and letting the free route win would quietly throw its answer
+	 * away.
+	 */
+	forceGate?: boolean;
 }
 
 /**
@@ -1068,6 +1079,11 @@ export function routeSupply(input: DripInput, opts: SupplyRouteOptions = {}): Dr
 	// the run that walked in twice is laid again under the gate.
 	const gate = input.portals ?? null;
 	if (!gate) return layRun(input, opts);
+	if (opts.forceGate) {
+		const pinned = layRun(input, opts);
+		if (pinned) pinned.notes.push(...gate.notes);
+		return pinned;
+	}
 
 	const free = layRun(withoutGate(input), opts);
 	if (free && crossesOnce(free, gate)) {

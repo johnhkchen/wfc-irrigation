@@ -59,6 +59,15 @@ export interface PlanOptions {
 	 * the grass wherever the search liked, has any business turning this off.
 	 */
 	portals?: boolean;
+	/**
+	 * Whether every station's run has its feed point chosen for the pressure it
+	 * saves (feed-choice.ts, default true — the shipping behavior).
+	 *
+	 * Only a test standing up the pre-T-016-02 control, where a run was fed
+	 * wherever the shortest approach happened to land, has any business turning
+	 * this off.
+	 */
+	feedPoint?: boolean;
 }
 
 /** What a drip zone's in-bed dripline is made of — the ½″ lateral. */
@@ -124,6 +133,7 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 		openGround: ground,
 		zones,
 		...(opts.portals === false ? { portals: false } : {}),
+		...(opts.feedPoint === false ? { feedPoint: false } : {}),
 		...(opts.router ? { router: opts.router } : {})
 	});
 

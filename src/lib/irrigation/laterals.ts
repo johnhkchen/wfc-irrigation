@@ -58,6 +58,8 @@ import type { OpenGround } from './trenches';
 import { openGroundMask, recordTrench } from './trenches';
 import { diggableMask } from './keep-out';
 import { portalGateFor } from './portals';
+import { chooseFeedPoint } from './feed-choice';
+import { tapPressureKPa } from './supply';
 import { materialize } from './materialize';
 import { dist } from './geometry';
 import { TRENCH_CELL_M, cellCenter, nearestDiggableCell, trenchGrid, valveBoxOf } from './manifold';
@@ -180,6 +182,22 @@ export interface LateralOptions {
 	 * this off.
 	 */
 	portals?: boolean;
+	/**
+	 * Pressure at the valve, kPa — what the run is fed at, and the number the
+	 * even-watering band is a fraction of. Defaults to what the yard's tap can
+	 * lean on ({@link tapPressureKPa}), which is what the rest of the plan
+	 * prices against.
+	 */
+	inletKPa?: number;
+	/**
+	 * Whether the run's feed point is chosen for the pressure it saves
+	 * (feed-choice.ts, default true — the shipping behavior).
+	 *
+	 * Only a test standing up the pre-T-016-02 control, where a run was fed
+	 * wherever the shortest approach happened to land, has any business turning
+	 * this off.
+	 */
+	feedPoint?: boolean;
 }
 
 /** Resolve `Station.headIds` against the layouts the heads came from. */
@@ -393,16 +411,32 @@ function routeOne(
 	// (portals.ts); routeSupply is what decides whether the run needs holding
 	// to it.
 	const input = buildLateralInput(station, yard, opts);
-	const net = routeSupply(input, {
+	const route = {
 		tubing: LATERAL_PIPE_CLASS,
 		...(opts.router ? { router: opts.router } : {})
-	});
+	};
+	let net = routeSupply(input, route);
 	if (!net)
 		notes.push(
 			`No run from the valve reaches all ${station.heads.length} sprinklers on ${station.id} ` +
 				`within ${maxRunM} m while staying off the ground that may not be dug. Either those ` +
 				`sprinklers need their own supply, or somewhere along the way has to be diggable.`
 		);
+
+	// Feed the middle (T-016-02): the run is laid, so now ask whether bringing
+	// the supply onto this ground somewhere else would cost the last head less
+	// pressure — and whether that is worth what it costs to install.
+	if (net && opts.feedPoint !== false) {
+		const choice = chooseFeedPoint(input, net, {
+			pressure: {
+				cls: LATERAL_PIPE_CLASS,
+				inletKPa: opts.inletKPa ?? tapPressureKPa(yard)
+			},
+			route
+		});
+		net = choice.net;
+		notes.push(...choice.notes);
+	}
 	return { stationId: station.id, zoneId: station.zoneId, heads, net, notes };
 }
 

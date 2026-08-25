@@ -34,7 +34,7 @@ import { SPRAY_MIN_KPA, auditSprinklers } from './hydraulic-audit';
 import { MAINLINE_PIPE_CLASS, mainlineM } from './manifold';
 import type { Manifold } from './manifold';
 import { LATERAL_PIPE_CLASS } from './laterals';
-import { deriveCapacity } from './supply';
+import { tapPressureKPa } from './supply';
 import type { Hydrozone, Ring, SprinklerLayout, Vec2, Yard } from './types';
 
 // ---------------------------------------------------------------------------
@@ -214,17 +214,12 @@ export function placeTimer(yard: Yard): Vec2 {
 // ---------------------------------------------------------------------------
 
 /**
- * Static pressure assumed at a tap nobody has measured, kPa — 70 psi, the
- * static reading the Hunter handbook's worked example uses
- * (irrigation-numbers.md §Water supply). A yard carrying a real measurement
- * uses the working pressure derived from it instead, and never this.
+ * What a tap gives, and what is assumed of one nobody measured — both live in
+ * supply.ts now, because the laterals need the same number to price their own
+ * pressure and tap.ts already reads THEM. Re-exported here, where every caller
+ * has always found them.
  */
-export const ASSUMED_STATIC_KPA = 483;
-
-/** What the plan may lean on at the tap: measured where it was measured, assumed otherwise. */
-export function tapPressureKPa(yard: Yard): number {
-	return yard.supply ? deriveCapacity(yard.supply).workingKPa : ASSUMED_STATIC_KPA;
-}
+export { ASSUMED_STATIC_KPA, tapPressureKPa } from './supply';
 
 /** The head with the least pressure to spare, and how much that is. */
 export interface HeadMargin {
