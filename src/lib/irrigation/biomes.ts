@@ -40,6 +40,7 @@
 import type { GridSpec, SoilTexture, Yard } from './types';
 import type { MoistureSeries } from './soilclock';
 import { DRY_DOWN_REWET_POINTS, DRY_DOWN_TROUGH_PCT } from './regime';
+import { makeRng } from './geometry';
 
 /**
  * The planting classes, in the fixed order the legend and colorway index into
@@ -229,4 +230,332 @@ export function suitabilityAt(field: SuitabilityField, col: number, row: number)
 	}
 	out.sort((a, b) => b.weight - a.weight || classes.indexOf(a.class) - classes.indexOf(b.class));
 	return out;
+}
+
+// ---------------------------------------------------------------------------
+// Part 2 (T-008-02): collapsing the field into a mosaic.
+// ---------------------------------------------------------------------------
+
+/**
+ * A finished planting mosaic: one class per cell, or nothing.
+ *
+ * The suitability field says what *could* live in each cell; the mosaic says
+ * what *does*. Same grid, same class order.
+ */
+export interface BiomeMosaic {
+	grid: GridSpec;
+	/**
+	 * Row-major `grid.cols * grid.rows`: the index of the cell's
+	 * {@link PlantingClass} in {@link PLANTING_CLASSES}, or `-1` outside the
+	 * plantable mask (a cell whose suitability row is all zero).
+	 */
+	cells: Int8Array;
+}
+
+/**
+ * How happily two classes sit side by side, indexed in
+ * {@link PLANTING_CLASSES} order. Symmetric; 1 is the default "fine, no
+ * opinion". A **zero is a hard ban** — the solver never places the pair as
+ * 4-neighbors, so something else has to buffer between them.
+ *
+ * The non-default pairs, each with its reason:
+ *
+ * - `vegetables x vegetables = 2` — a vegetable bed wants to be a *bed*: one
+ *   watering schedule, one set of paths, one thing to net against birds.
+ * - `vegetables x perennials = 2` — perennials are the classic bed border,
+ *   near the same water and worked from the same paths.
+ * - `succulents x vegetables = 0` — vegetable watering (steady, near field
+ *   capacity) is exactly what rots a succulent; they cannot share a wet edge.
+ * - `succulents x lawn = 0` — same reason, plus lawn spray drifts sideways
+ *   onto whatever is next to it. A `perennials` or `natives` cell has to sit
+ *   between them.
+ *
+ * Every other pair, the diagonal included, is 1.
+ */
+export const ADJACENCY: readonly (readonly number[])[] = buildAdjacency();
+
+function buildAdjacency(): number[][] {
+	const k = PLANTING_CLASSES.length;
+	const m: number[][] = Array.from({ length: k }, () => new Array<number>(k).fill(1));
+	const set = (a: PlantingClass, b: PlantingClass, w: number): void => {
+		const i = PLANTING_CLASSES.indexOf(a);
+		const j = PLANTING_CLASSES.indexOf(b);
+		m[i][j] = w;
+		m[j][i] = w;
+	};
+	set('vegetables', 'vegetables', 2);
+	set('vegetables', 'perennials', 2);
+	set('succulents', 'vegetables', 0);
+	set('succulents', 'lawn', 0);
+	return m;
+}
+
+/** Restart budget before {@link collapseBiomes} gives up. */
+export const MAX_COLLAPSE_RESTARTS = 50;
+
+/**
+ * The smallest patch worth calling a planting. Anything under this many
+ * 4-connected cells is confetti and gets folded into its dominant neighbor.
+ */
+export const MIN_PATCH_CELLS = 4;
+
+/**
+ * Collapse a suitability field into a coherent planting mosaic.
+ *
+ * Ordinary observe/propagate wave-function collapse, same discipline as the
+ * drip solver in `wfc.ts`: each cell's domain starts as the classes it has any
+ * suitability for, we repeatedly collapse the least-uncertain undecided cell
+ * (lowest Shannon entropy over its weighted domain, ties by cell index),
+ * sample within it by suitability times how well the pick sits beside its
+ * settled neighbors, and prune the forbidden pairs out of the neighbors'
+ * domains. A cell whose domain empties is a contradiction: throw the whole
+ * attempt away and restart from the next derived seed.
+ *
+ * A last pass sweeps up the confetti — patches under {@link MIN_PATCH_CELLS}
+ * cells merge into whichever class borders them most.
+ *
+ * Deterministic: same field and seed in, bit-identical mosaic out.
+ *
+ * @throws if {@link MAX_COLLAPSE_RESTARTS} restarts all hit contradictions.
+ */
+export function collapseBiomes(field: SuitabilityField, seed: number): BiomeMosaic {
+	const { grid, weights } = field;
+	const k = PLANTING_CLASSES.length;
+	const n = grid.cols * grid.rows;
+
+	// The plantable mask and each cell's starting domain.
+	const base = new Uint8Array(n * k);
+	const plantable = new Uint8Array(n);
+	for (let i = 0; i < n; i++) {
+		let any = 0;
+		for (let c = 0; c < k; c++) {
+			if (weights[i * k + c] > 0) {
+				base[i * k + c] = 1;
+				any = 1;
+			}
+		}
+		plantable[i] = any;
+	}
+
+	const dom = new Uint8Array(n * k);
+	const cells = new Int8Array(n);
+	const entropy = new Float64Array(n);
+	const wbuf = new Float64Array(k);
+
+	/** Shannon entropy of cell `i`'s remaining domain, weighted by suitability. */
+	const entropyOf = (i: number): number => {
+		let total = 0;
+		for (let c = 0; c < k; c++) if (dom[i * k + c]) total += weights[i * k + c];
+		if (total <= 0) return 0;
+		let h = 0;
+		for (let c = 0; c < k; c++) {
+			if (!dom[i * k + c]) continue;
+			const p = weights[i * k + c] / total;
+			if (p > 0) h -= p * Math.log(p);
+		}
+		return h;
+	};
+
+	const domainSize = (i: number): number => {
+		let s = 0;
+		for (let c = 0; c < k; c++) s += dom[i * k + c];
+		return s;
+	};
+
+	for (let attempt = 0; attempt < MAX_COLLAPSE_RESTARTS; attempt++) {
+		// Derived seed per restart: the golden-ratio step keeps successive
+		// attempts far apart in the generator's state, not merely adjacent.
+		const rng = makeRng((seed + attempt * 0x9e3779b1) >>> 0);
+		dom.set(base);
+		cells.fill(-1);
+		for (let i = 0; i < n; i++) entropy[i] = plantable[i] ? entropyOf(i) : 0;
+
+		let ok = true;
+		for (;;) {
+			// -- Observe: the undecided plantable cell with the lowest entropy,
+			// ties broken by ascending cell index so the walk is input-only.
+			let pick = -1;
+			let bestH = Infinity;
+			for (let i = 0; i < n; i++) {
+				if (!plantable[i] || cells[i] >= 0) continue;
+				if (entropy[i] < bestH) {
+					bestH = entropy[i];
+					pick = i;
+				}
+			}
+			if (pick < 0) break; // every plantable cell is settled
+
+			// -- Sample: suitability x how well each candidate sits beside the
+			// neighbors that have already settled.
+			const col = pick % grid.cols;
+			const row = (pick - col) / grid.cols;
+			let total = 0;
+			for (let c = 0; c < k; c++) {
+				let w = dom[pick * k + c] ? weights[pick * k + c] : 0;
+				if (w > 0) {
+					for (const nb of neighbors4(col, row, grid)) {
+						const cls = cells[nb];
+						if (cls >= 0) w *= ADJACENCY[c][cls];
+					}
+				}
+				wbuf[c] = w;
+				total += w;
+			}
+			if (total <= 0) {
+				ok = false;
+				break;
+			}
+			let r = rng() * total;
+			let chosen = -1;
+			for (let c = 0; c < k; c++) {
+				if (wbuf[c] <= 0) continue;
+				r -= wbuf[c];
+				chosen = c;
+				if (r <= 0) break;
+			}
+			cells[pick] = chosen;
+			for (let c = 0; c < k; c++) dom[pick * k + c] = c === chosen ? 1 : 0;
+			entropy[pick] = 0;
+
+			// -- Propagate: undecided neighbors lose whatever the pick forbids.
+			for (const nb of neighbors4(col, row, grid)) {
+				if (!plantable[nb] || cells[nb] >= 0) continue;
+				let changed = false;
+				for (let c = 0; c < k; c++) {
+					if (dom[nb * k + c] && ADJACENCY[chosen][c] === 0) {
+						dom[nb * k + c] = 0;
+						changed = true;
+					}
+				}
+				if (!changed) continue;
+				if (domainSize(nb) === 0) {
+					ok = false;
+					break;
+				}
+				entropy[nb] = entropyOf(nb);
+			}
+			if (!ok) break;
+		}
+
+		if (ok) {
+			mergeSmallPatches(cells, weights, grid, k);
+			return { grid, cells };
+		}
+	}
+
+	throw new Error(
+		`collapseBiomes: no contradiction-free mosaic in ${MAX_COLLAPSE_RESTARTS} restarts (seed ${seed})`
+	);
+}
+
+/** The in-grid 4-neighbors of a cell, as row-major indices, N E S W. */
+function neighbors4(col: number, row: number, grid: GridSpec): number[] {
+	const out: number[] = [];
+	if (row > 0) out.push((row - 1) * grid.cols + col);
+	if (col + 1 < grid.cols) out.push(row * grid.cols + col + 1);
+	if (row + 1 < grid.rows) out.push((row + 1) * grid.cols + col);
+	if (col > 0) out.push(row * grid.cols + col - 1);
+	return out;
+}
+
+/**
+ * Fold confetti away: every 4-connected same-class patch under
+ * {@link MIN_PATCH_CELLS} cells becomes whichever class borders it most,
+ * repeating until nothing moves.
+ *
+ * A merge is only taken when the target class is genuinely plantable in every
+ * cell of the patch and creates no forbidden adjacency on the patch's new
+ * edge; when no candidate clears both, the patch is left as it is (better a
+ * small patch than a banned pair or a plant in soil that will not have it).
+ * Patches are visited in ascending cell index and candidates ranked by border
+ * length then class order, so the sweep is input-only.
+ *
+ * This terminates: a taken merge always joins the patch to at least one
+ * adjacent patch of the target class, so the sum of squared patch sizes
+ * strictly increases and is bounded by `n^2`.
+ */
+function mergeSmallPatches(
+	cells: Int8Array,
+	weights: Float32Array,
+	grid: GridSpec,
+	k: number
+): void {
+	const n = grid.cols * grid.rows;
+	const patch = new Int32Array(n);
+	const stack: number[] = [];
+	const members: number[] = [];
+
+	for (let round = 0; round < n; round++) {
+		patch.fill(-1);
+		let moved = false;
+
+		for (let start = 0; start < n; start++) {
+			if (cells[start] < 0 || patch[start] >= 0) continue;
+			const cls = cells[start];
+
+			// Flood the patch.
+			members.length = 0;
+			stack.length = 0;
+			stack.push(start);
+			patch[start] = start;
+			while (stack.length > 0) {
+				const i = stack.pop() as number;
+				members.push(i);
+				const col = i % grid.cols;
+				const row = (i - col) / grid.cols;
+				for (const nb of neighbors4(col, row, grid)) {
+					if (cells[nb] !== cls || patch[nb] >= 0) continue;
+					patch[nb] = start;
+					stack.push(nb);
+				}
+			}
+			if (members.length >= MIN_PATCH_CELLS) continue;
+
+			// How much of each class the patch borders on.
+			const border = new Array<number>(k).fill(0);
+			for (const i of members) {
+				const col = i % grid.cols;
+				const row = (i - col) / grid.cols;
+				for (const nb of neighbors4(col, row, grid)) {
+					if (patch[nb] === start) continue;
+					const oc = cells[nb];
+					if (oc >= 0 && oc !== cls) border[oc]++;
+				}
+			}
+
+			// Candidates: most-bordering first, class order to break ties.
+			const candidates: number[] = [];
+			for (let c = 0; c < k; c++) if (border[c] > 0) candidates.push(c);
+			candidates.sort((a, b) => border[b] - border[a] || a - b);
+
+			for (const target of candidates) {
+				let fits = true;
+				for (const i of members) {
+					if (weights[i * k + target] <= 0) {
+						fits = false;
+						break;
+					}
+					const col = i % grid.cols;
+					const row = (i - col) / grid.cols;
+					for (const nb of neighbors4(col, row, grid)) {
+						if (patch[nb] === start) continue;
+						const oc = cells[nb];
+						if (oc >= 0 && ADJACENCY[target][oc] === 0) {
+							fits = false;
+							break;
+						}
+					}
+					if (!fits) break;
+				}
+				if (!fits) continue;
+				// The patch keeps its flood mark for the rest of this round (so it
+				// is visited once), and next round re-floods it into its new home.
+				for (const i of members) cells[i] = target;
+				moved = true;
+				break;
+			}
+		}
+
+		if (!moved) return;
+	}
 }

@@ -44,18 +44,22 @@ export {
 	SEARCH_DAYS,
 	SEARCH_STEP_HOURS
 } from './irrigation/recommend';
-export { buildSuitability, suitabilityAt } from './irrigation/biomes';
+export { buildSuitability, suitabilityAt, collapseBiomes } from './irrigation/biomes';
 export type {
 	PlantingClass,
 	ClassMoisture,
 	ClassWeight,
-	SuitabilityField
+	SuitabilityField,
+	BiomeMosaic
 } from './irrigation/biomes';
 export {
 	PLANTING_CLASSES,
 	CLASS_MOISTURE,
 	CLASS_SOIL,
-	BAND_FADE_POINTS
+	BAND_FADE_POINTS,
+	ADJACENCY,
+	MAX_COLLAPSE_RESTARTS,
+	MIN_PATCH_CELLS
 } from './irrigation/biomes';
 export { buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
