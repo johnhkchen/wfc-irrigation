@@ -79,11 +79,21 @@ describe('every supply network says who laid it', () => {
 		}
 	});
 
-	it('leaves the in-bed emitter field to the sampler', () => {
+	it('puts the in-bed emitter field out to all three routers (T-014-03)', () => {
+		// The supply runs ship deterministically and price the sampler for
+		// information. A BED is the one place the shape is genuinely open, so it
+		// is the one place the sampler still competes — against header-and-strips
+		// and refined Steiner, on the installer's bill, and whoever wins ships.
 		const bed = plan.dripNets.find((n) => n.zoneId === 'z-bed')!;
 		const router = bed.notes.find((n) => n.startsWith('router: '));
-		expect(router).toContain('banded WFC, sampled');
 		expect(router).toContain(`${bed.tubingM.toFixed(2)} m`);
+		const priced = bed.notes.find((n) => n.startsWith('in-bed candidates:'));
+		expect(priced).toBeDefined();
+		for (const name of ['header-and-strips', 'banded WFC', 'refined Steiner'])
+			expect(priced, name).toContain(name);
+		expect(router, 'the winner is one of the three').toMatch(
+			/router: (header-and-strips|banded WFC|refined Steiner) /
+		);
 	});
 });
 

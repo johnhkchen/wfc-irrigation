@@ -25,9 +25,10 @@
 import type { DripNetwork, Hydrozone, IrrigationPlan, SprinklerLayout, Yard } from './types';
 import type { DripInput } from './wfc';
 import { layoutSprinklerZone } from './heads';
-import { buildDripInput, solveDrip } from './wfc';
+import { buildDripInput, pricesFor, scoreFor, scoreTerms, solveDrip } from './wfc';
 import type { SupplyRouter } from './steiner';
-import { routeSupply } from './steiner';
+import { improveSteiner, routeSteiner, routeSupply } from './steiner';
+import { routeHeaderStrips } from './strips';
 import { analyze } from './analysis';
 import { buildStations } from './stations';
 import { lateralStations, routeLaterals } from './laterals';
@@ -139,7 +140,7 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 }
 
 /**
- * Lay one drip zone: the sampler for an emitter field, the deterministic
+ * Lay one drip zone: best-of-three for an emitter field, the deterministic
  * router for a spine.
  *
  * Either way the network comes back saying which router laid it and how much
@@ -156,14 +157,62 @@ function routeDripZone(
 			tubing: `${DRIP_PIPE_CLASS} drip spine`,
 			...(opts.router ? { router: opts.router } : {})
 		});
-	const net = solveDrip(input);
-	if (net)
-		net.notes.push(
-			`router: banded WFC, sampled — ${net.tubingM.toFixed(2)} m of ${DRIP_PIPE_CLASS} ` +
-				`dripline. This zone's emitters are the bed itself, so the shape of the field is the ` +
-				`question and is worth sampling for.`
-		);
-	return net;
+	const best = routeEmitterField(input);
+	if (!best) return null;
+	best.net.notes.push(
+		`router: ${best.name} — ${best.net.tubingM.toFixed(2)} m of ${DRIP_PIPE_CLASS} dripline. ` +
+			`This zone's emitters are the bed itself, so the shape of the field is the question, and ` +
+			`three routers answer it before one ships.`
+	);
+	return best.net;
+}
+
+/**
+ * The three layouts a bed can have, priced, and the cheapest one shipped.
+ *
+ * A bed is the one place in this codebase where the shape is genuinely open,
+ * so it is the one place worth asking more than once. Header-and-strips
+ * (strips.ts) generates the layout a person would lay. Banded WFC (wfc.ts)
+ * samples the space and keeps its own best. Refined Steiner (steiner.ts)
+ * optimizes cell by cell from a greedy tree. They answer differently, and
+ * which one is cheapest to install is not something to guess at in advance —
+ * so all three run and {@link scoreFor} settles it.
+ *
+ * Ties go to the first-named, which is header-and-strips: when two layouts
+ * cost the same, the one a person can walk down and count is the better plan.
+ * Every candidate's score is written into the shipped network's notes, so a
+ * reader can see what it beat and by how much.
+ */
+function routeEmitterField(input: DripInput): { name: string; net: DripNetwork } | null {
+	const greedy = routeSteiner(input);
+	const candidates: Array<{ name: string; net: DripNetwork | null }> = [
+		{ name: 'header-and-strips', net: routeHeaderStrips(input) },
+		{ name: 'banded WFC', net: solveDrip(input) },
+		{ name: 'refined Steiner', net: greedy ? improveSteiner(greedy, input) : null }
+	];
+
+	let best: { name: string; net: DripNetwork } | null = null;
+	let bestScore = Infinity;
+	const priced: string[] = [];
+	for (const c of candidates) {
+		if (!c.net) {
+			priced.push(`${c.name} refused the zone`);
+			continue;
+		}
+		const score = scoreFor(input, c.net);
+		priced.push(`${c.name} ${score.toFixed(2)}`);
+		if (score < bestScore - 1e-9) {
+			best = { name: c.name, net: c.net };
+			bestScore = score;
+		}
+	}
+	if (!best) return null;
+
+	best.net.notes.push(
+		`in-bed candidates: ${priced.join(', ')} — ${best.name} ships at ${bestScore.toFixed(2)} ` +
+			`(${scoreTerms(pricesFor(input))})`
+	);
+	return best;
 }
 
 /** Whether two sets of drip networks cut the same valves, by id and in order. */
