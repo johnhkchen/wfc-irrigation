@@ -1,0 +1,336 @@
+/**
+ * Find the grain (T-021-01), on shapes whose grain is not in doubt.
+ *
+ * A rectangle's grain is its own edges. A rectangle turned 30 degrees has a
+ * grain turned 30 degrees with it. A crescent's grain follows the crescent. An
+ * L has two grains and they have to meet without a cliff between them. Those
+ * four are what is pinned here — plus the arithmetic of `offGrainCost`, which
+ * routing will be charged by in T-021-02, and the promise that finding the
+ * grain has not moved a single plan.
+ */
+import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import {
+	GRAIN_EDGE_CELLS,
+	boundaryTangentDeg,
+	fold90,
+	grainAtPoint,
+	grainField,
+	offGrainCost,
+	principalBearingDeg
+} from './grain';
+import { degToRad, pointInRing, rectRing, ringRotated } from './geometry';
+import { buildPlan } from './plan';
+import { makeProfiler } from './profile';
+import { sampleYard, sampleZones } from './fixtures/sample-yard';
+import { hillyYard, hillyZones } from './fixtures/hilly-yard';
+import { madronaYard, madronaZones } from './fixtures/madrona-yard';
+import { crescentYard, crescentZones } from './fixtures/crescent-yard';
+import type { GridSpec, Hydrozone, Ring, Vec2, Yard } from './types';
+
+/**
+ * How far apart two grains are, degrees in [0, 45].
+ *
+ * Both live mod 90, so 1 and 89 are two degrees apart and 0 and 45 are as far
+ * apart as two grains can be. Every tolerance below is measured this way.
+ */
+const apart = (a: number, b: number): number => {
+	const d = Math.abs(a - b) % 90;
+	return Math.min(d, 90 - d);
+};
+
+/** A grid of `cellM` cells covering [0,w] x [0,h]. */
+const gridOver = (w: number, h: number, cellM: number): GridSpec => ({
+	origin: [0, 0],
+	cellM,
+	cols: Math.round(w / cellM),
+	rows: Math.round(h / cellM)
+});
+
+/** The worst any cell of a field is off `target`, degrees. */
+function worstOff(field: Float32Array, target: number): number {
+	let worst = 0;
+	for (const bearing of field) worst = Math.max(worst, apart(bearing, target));
+	return worst;
+}
+
+describe('fold90', () => {
+	it('brings every angle into [0, 90), the two families as one', () => {
+		for (const deg of [0, 90, 180, 270, 360, -90, -360]) expect(fold90(deg)).toBe(0);
+		expect(fold90(30)).toBeCloseTo(30, 9);
+		expect(fold90(120)).toBeCloseTo(30, 9);
+		expect(fold90(-60)).toBeCloseTo(30, 9);
+		expect(fold90(89.5)).toBeCloseTo(89.5, 9);
+	});
+});
+
+describe('principalBearingDeg', () => {
+	it('reads an axis-aligned rectangle as the axes', () => {
+		expect(principalBearingDeg(rectRing(1, 1, 12, 6))).toBeCloseTo(0, 6);
+	});
+
+	it('turns with the shape', () => {
+		for (const deg of [10, 30, 45, 60, 80]) {
+			const rotated = ringRotated(rectRing(1, 1, 12, 6), [7, 4], deg);
+			expect(apart(principalBearingDeg(rotated), deg)).toBeLessThan(1e-6);
+		}
+	});
+
+	it('answers the same for a ring walked the other way round', () => {
+		const ring = ringRotated(rectRing(0, 0, 9, 4), [4.5, 2], 25);
+		const reversed = [...ring].reverse();
+		// The doubled angle is what makes this true: an edge and the same edge
+		// walked backwards land on one bearing instead of cancelling.
+		expect(principalBearingDeg(reversed)).toBeCloseTo(principalBearingDeg(ring), 9);
+	});
+
+	it('is not fooled by how densely the ring is sampled', () => {
+		const plain = rectRing(0, 0, 12, 4);
+		const dense: Ring = [];
+		for (let i = 0; i < plain.length; i++) {
+			const a = plain[i];
+			const b = plain[(i + 1) % plain.length];
+			for (let k = 0; k < 20; k++)
+				dense.push([a[0] + ((b[0] - a[0]) * k) / 20, a[1] + ((b[1] - a[1]) * k) / 20]);
+		}
+		// Edges weighted by their meters, so twenty short steps say what one long
+		// edge said and no more.
+		expect(principalBearingDeg(dense)).toBeCloseTo(principalBearingDeg(plain), 9);
+	});
+
+	it('answers 0 for a ring with no length to it', () => {
+		expect(principalBearingDeg([])).toBe(0);
+		expect(principalBearingDeg([[2, 2]])).toBe(0);
+		expect(
+			principalBearingDeg([
+				[2, 2],
+				[2, 2],
+				[2, 2]
+			])
+		).toBe(0);
+	});
+});
+
+describe('grainField', () => {
+	it('gives an axis-aligned rectangle its own axes, everywhere', () => {
+		const ring = rectRing(1, 1, 12, 6);
+		const field = grainField(ring, gridOver(14, 8, 0.25));
+		expect(worstOff(field, 0)).toBeLessThan(2);
+	});
+
+	it('turns the whole field with a rectangle turned 30 degrees', () => {
+		const ring = ringRotated(rectRing(1, 1, 12, 6), [7, 4], 30);
+		const field = grainField(ring, gridOver(16, 14, 0.25));
+		expect(worstOff(field, 30)).toBeLessThan(2);
+	});
+
+	it('follows the crescent bed round its curve', () => {
+		const bed = crescentYard().plots.find((plot) => plot.id === 'crescent-bed')!;
+		const grid = gridOver(30, 22, 0.25);
+		const field = grainField(bed.ring, grid);
+
+		// Along the bed's spine — every cell center inside it, which for a border
+		// 1.7 m wide is the spine and its shoulders both.
+		let sampled = 0;
+		let worst = 0;
+		for (let r = 0; r < grid.rows; r++) {
+			for (let c = 0; c < grid.cols; c++) {
+				const p: Vec2 = [(c + 0.5) * grid.cellM, (r + 0.5) * grid.cellM];
+				if (!pointInRing(p, bed.ring)) continue;
+				sampled++;
+				worst = Math.max(
+					worst,
+					apart(grainAtPoint(field, grid, p), boundaryTangentDeg(p, bed.ring))
+				);
+			}
+		}
+		expect(sampled).toBeGreaterThan(100);
+		expect(worst).toBeLessThan(10);
+	});
+
+	describe('an L of two arms at different angles', () => {
+		// One arm along the x axis, one leaving it at 40 degrees, both 3 m wide:
+		// two grains that genuinely disagree, unlike a rectilinear L where both
+		// arms fold to the same answer.
+		const ARM_DEG = 40;
+		const WIDTH_M = 3;
+		const u: Vec2 = [Math.cos(degToRad(ARM_DEG)), Math.sin(degToRad(ARM_DEG))];
+		const n: Vec2 = [-Math.sin(degToRad(ARM_DEG)), Math.cos(degToRad(ARM_DEG))];
+		const joint: Vec2 = [12, 0];
+		const outerEnd: Vec2 = [joint[0] + 10 * u[0], joint[1] + 10 * u[1]];
+		const innerEnd: Vec2 = [outerEnd[0] + WIDTH_M * n[0], outerEnd[1] + WIDTH_M * n[1]];
+		const innerStart: Vec2 = [joint[0] + WIDTH_M * n[0], joint[1] + WIDTH_M * n[1]];
+		// Where the bent arm's inner edge meets the straight arm's inner edge.
+		const seamT = (WIDTH_M - innerStart[1]) / u[1];
+		const ring: Ring = [
+			[0, 0],
+			joint,
+			outerEnd,
+			innerEnd,
+			[innerStart[0] + seamT * u[0], WIDTH_M],
+			[0, WIDTH_M]
+		];
+		const grid = gridOver(21, 10, 0.25);
+		const field = grainField(ring, grid);
+
+		it('gives the straight arm the axes', () => {
+			let worst = 0;
+			for (let x = 2; x <= 8; x += 0.5) {
+				for (let y = 0.5; y <= 2.5; y += 0.5) {
+					worst = Math.max(worst, apart(grainAtPoint(field, grid, [x, y]), 0));
+				}
+			}
+			expect(worst).toBeLessThan(10);
+		});
+
+		it('gives the bent arm its own', () => {
+			let worst = 0;
+			for (let along = 3; along <= 8; along += 0.5) {
+				for (let across = 1; across <= 2; across += 0.5) {
+					const p: Vec2 = [
+						joint[0] + along * u[0] + across * n[0],
+						joint[1] + along * u[1] + across * n[1]
+					];
+					worst = Math.max(worst, apart(grainAtPoint(field, grid, p), ARM_DEG));
+				}
+			}
+			expect(worst).toBeLessThan(10);
+		});
+
+		it('joins the two with a seam, not a cliff', () => {
+			let worst = 0;
+			for (let r = 0; r < grid.rows; r++) {
+				for (let c = 0; c < grid.cols; c++) {
+					const here = field[r * grid.cols + c];
+					if (c + 1 < grid.cols) worst = Math.max(worst, apart(here, field[r * grid.cols + c + 1]));
+					if (r + 1 < grid.rows)
+						worst = Math.max(worst, apart(here, field[(r + 1) * grid.cols + c]));
+				}
+			}
+			// The ticket asks for no cell more than 45 degrees from all its
+			// neighbors — the worst two grains can ever be. The field is far
+			// steadier than that, so the assertion is written where it is real.
+			expect(worst).toBeLessThan(45);
+			expect(worst).toBeLessThan(25);
+		});
+	});
+
+	it('takes the boundary tangent within two cells of the edge', () => {
+		const ring = ringRotated(rectRing(2, 2, 10, 5), [7, 4.5], 20);
+		const grid = gridOver(16, 12, 0.25);
+		const field = grainField(ring, grid);
+		// A point one cell in from the long edge reads that edge, not a blend.
+		const edgeMid: Vec2 = [
+			(ring[0][0] + ring[1][0]) / 2 + GRAIN_EDGE_CELLS * grid.cellM * Math.sin(degToRad(20)),
+			(ring[0][1] + ring[1][1]) / 2 + grid.cellM
+		];
+		expect(
+			apart(grainAtPoint(field, grid, edgeMid), boundaryTangentDeg(edgeMid, ring))
+		).toBeLessThan(2);
+	});
+
+	it('is deterministic: two runs are byte-for-byte the same field', () => {
+		const ring = crescentYard().plots.find((plot) => plot.id === 'crescent-bed')!.ring;
+		const grid = gridOver(30, 22, 0.5);
+		const once = grainField(ring, grid);
+		const twice = grainField(ring, grid);
+		expect(Array.from(twice)).toEqual(Array.from(once));
+	});
+
+	it('answers a bearing in [0, 90) for every cell', () => {
+		const field = grainField(crescentYard().plots[0].ring, gridOver(30, 22, 0.5));
+		for (const bearing of field) {
+			expect(bearing).toBeGreaterThanOrEqual(0);
+			expect(bearing).toBeLessThan(90);
+		}
+	});
+
+	it('gives an empty ring a field of zeros rather than a hole', () => {
+		const field = grainField([], gridOver(4, 4, 0.5));
+		expect(field).toHaveLength(64);
+		expect(worstOff(field, 0)).toBe(0);
+	});
+});
+
+describe('offGrainCost', () => {
+	it("is free along either of the grain's two directions", () => {
+		expect(offGrainCost(30, 30)).toBeCloseTo(0, 12);
+		expect(offGrainCost(120, 30)).toBeCloseTo(0, 12);
+		expect(offGrainCost(210, 30)).toBeCloseTo(0, 12);
+		expect(offGrainCost(-60, 30)).toBeCloseTo(0, 12);
+	});
+
+	it('costs the most dead between them, at 45 degrees', () => {
+		expect(offGrainCost(75, 30)).toBeCloseTo(1, 12);
+		expect(offGrainCost(345, 30)).toBeCloseTo(1, 12);
+	});
+
+	it('is sin squared of twice the acute angle, and nothing else', () => {
+		for (const delta of [0, 5, 12.5, 22.5, 37, 45, 60, 75, 90]) {
+			const expected = Math.sin(2 * degToRad(delta)) ** 2;
+			expect(offGrainCost(17 + delta, 17)).toBeCloseTo(expected, 12);
+			expect(offGrainCost(17 - delta, 17)).toBeCloseTo(expected, 12);
+		}
+	});
+
+	it('rises smoothly rather than stepping', () => {
+		let previous = 0;
+		for (let delta = 0; delta <= 45; delta += 1) {
+			const cost = offGrainCost(delta, 0);
+			expect(cost - previous).toBeLessThan(0.05);
+			expect(cost).toBeGreaterThanOrEqual(previous);
+			previous = cost;
+		}
+	});
+});
+
+describe('wired into the plan', () => {
+	const fixtures: Array<{ name: string; yard: Yard; zones: Hydrozone[]; plan: string }> = [
+		// Every plan's JSON, hashed on the parent commit of T-021-01 — BEFORE the
+		// grain was computed anywhere. Finding the grain is not allowed to move a
+		// plan by so much as a byte, and this is what says so.
+		//
+		// T-021-02 is the ticket that makes routing pay for fighting the grain,
+		// and it will move all four on purpose. Repoint them there, from a
+		// measured run, rather than the first time one goes red.
+		{
+			name: 'sample',
+			yard: sampleYard,
+			zones: sampleZones,
+			plan: '8fe75025b07c462e5b025a1e5e725a0c'
+		},
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'd234caffebdbee26f89aa5401c93553b' },
+		{
+			name: 'madrona',
+			yard: madronaYard,
+			zones: madronaZones,
+			plan: '14831ae7fab4d0acc43c3440a86376f1'
+		},
+		{
+			name: 'crescent',
+			yard: crescentYard(),
+			zones: crescentZones(),
+			plan: 'bbdd2e9f607df53542e0a20b6d21f97b'
+		}
+	];
+
+	for (const { name, yard, zones, plan } of fixtures) {
+		it(`leaves the ${name} yard's plan byte-for-byte where it was`, () => {
+			const built = buildPlan(yard, zones, { seed: 7 });
+			const digest = createHash('sha256').update(JSON.stringify(built)).digest('hex').slice(0, 32);
+			expect(digest).toBe(plan);
+		});
+	}
+
+	it('names its own span in the profiler tree', () => {
+		let t = 0;
+		const profiler = makeProfiler(() => (t += 1));
+		buildPlan(sampleYard, sampleZones, { seed: 7, profiler });
+		const root = profiler.tree();
+		const grain = root.children.find((child) => child.name === 'find the grain');
+		expect(grain, 'buildPlan has no "find the grain" span').toBeDefined();
+		expect(grain!.children).toEqual([]);
+		// It is found once, before anything is laid.
+		expect(root.children[0].name).toBe('find the grain');
+	});
+});
