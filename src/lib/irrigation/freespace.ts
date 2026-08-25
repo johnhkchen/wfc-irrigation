@@ -31,6 +31,23 @@
  *   installer digs — cheaper to cut, cheaper to backfill, and invisible when
  *   the garden grows in. It is a preference and nothing more: the meters a
  *   route really lays are always its true length.
+ * - **The grain.** A meter of trench across the grain of the ground costs more
+ *   than a meter along it (T-021-02): every leg of a run is QUOTED at
+ *   `euclideanM * (1 + GRAIN_WEIGHT * offGrain)`, the grain read from the
+ *   yard's own boundaries (grain.ts) and integrated along the leg at
+ *   {@link GRAIN_SAMPLE_M} so a leg through a bend pays what the bend really
+ *   costs it. That quote is {@link FreePath.costM}, which is what open-tree.ts
+ *   chooses topology and junctions by.
+ *
+ *   The SEARCH inside one run still settles on plain meters (discounted along
+ *   a feature line), and deliberately. This graph's nodes are obstacle corners
+ *   packed a quarter-meter apart, so a straight corridor can be spelled a
+ *   hundred ways; hand the grain to Dijkstra and it buys every one of them a
+ *   half-meter dogleg to catch a better bearing, which is a staircase nobody
+ *   would dig and the opposite of what the grain is for. Obstacles choose the
+ *   line; the grain prices which line to want. `grainWeight: 0` is the control
+ *   every comparison against the pre-grain router stands up, and `lengthM` is
+ *   the true meters whatever the weight.
  * - **Weiszfeld.** {@link relaxJunction} slides a three-way junction toward
  *   the point that minimises the sum of the distances to its three arms — the
  *   Fermat point, where the three legs meet at 120 degrees on open ground.
@@ -39,6 +56,8 @@
  * index. Pure and framework-free. Units follow types.ts — meters, y down.
  */
 import { dist, distToSegment, pointInRing } from './geometry';
+import { GRAIN_WEIGHT, grainLegCostM, yardGrainField } from './grain';
+import type { GrainField } from './grain';
 import { isDiggable, plotIsKeepOut } from './keep-out';
 import type { Ring, Vec2, Yard } from './types';
 
@@ -185,7 +204,10 @@ function nearAnEdge(hash: EdgeHash, p: Vec2, withinM: number): boolean {
 interface Sightline {
 	to: number;
 	lengthM: number;
+	/** What the SEARCH prices it at: meters, discounted along a feature line. */
 	costM: number;
+	/** The same, with the grain charged on top — what the run is quoted at. */
+	grainM: number;
 }
 
 /** The open ground of one yard, with the graph a route is planned on. */
@@ -196,6 +218,10 @@ export interface FreeSpace {
 	sampleM: number;
 	clearanceM: number;
 	edgeFollowFactor: number;
+	/** The yard's grain, or null where the caller asked for none. */
+	grain: GrainField | null;
+	/** What fighting it multiplies a meter by at worst — 0 is the pre-grain control. */
+	grainWeight: number;
 	/** Visibility-graph node positions, obstacle corners first. */
 	nodes: Vec2[];
 	/** Which offset curve a node stands on, or -1 for an obstacle corner. */
@@ -229,6 +255,16 @@ export interface FreeSpaceOptions {
 	clearanceM?: number;
 	/** What a meter along a plot boundary costs (default {@link EDGE_FOLLOW_FACTOR}). */
 	edgeFollowFactor?: number;
+	/**
+	 * What a meter across the grain costs on top of itself, overriding
+	 * {@link GRAIN_WEIGHT}. **0** is the pre-T-021-02 control: legs priced in
+	 * plain meters, the grain never read.
+	 *
+	 * Routing preference only — no hard rule reads it, `freeAt` still owns
+	 * which ground is diggable, and `FreePath.lengthM` is the true meters
+	 * whatever this is set to.
+	 */
+	grainWeight?: number;
 }
 
 /**
@@ -354,6 +390,7 @@ function resampleClosed(points: readonly Vec2[], spacingM: number): Vec2[] {
  */
 export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 	const clearanceM = opts.clearanceM ?? TRENCH_CLEARANCE_M;
+	const grainWeight = opts.grainWeight ?? GRAIN_WEIGHT;
 	const obstacles: Obstacle[] = keepOutRings(yard).map((ring) => ({ ring, ...bboxOf(ring) }));
 	const hash = buildEdgeHash(obstacles, Math.max(0.5, clearanceM * 4));
 	const fs: FreeSpace = {
@@ -362,6 +399,8 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 		sampleM: opts.cellM / 2,
 		clearanceM,
 		edgeFollowFactor: opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR,
+		grain: grainWeight === 0 ? null : yardGrainField(yard),
+		grainWeight,
 		nodes: [],
 		curveOf: new Int32Array(0),
 		stepOf: new Int32Array(0),
@@ -435,11 +474,25 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 				fs.curveOf[i] === fs.curveOf[j] &&
 				Math.abs(fs.stepOf[i] - fs.stepOf[j]) === 1;
 			const costM = along ? lengthM * fs.edgeFollowFactor : lengthM;
-			fs.adj[i].push({ to: j, lengthM, costM });
-			fs.adj[j].push({ to: i, lengthM, costM });
+			const grainM = legCostM(fs, nodes[i], nodes[j], along);
+			fs.adj[i].push({ to: j, lengthM, costM, grainM });
+			fs.adj[j].push({ to: i, lengthM, costM, grainM });
 		}
 	}
 	return fs;
+}
+
+/**
+ * What one straight leg costs this free space: its true meters, the grain
+ * charged on top (T-021-02), and the edge-following discount where the leg IS
+ * a step along a plot boundary's offset curve.
+ *
+ * The one place a leg is priced, so the visibility graph and the two loose
+ * ends a search splices onto it can never be on different price lists.
+ */
+function legCostM(fs: FreeSpace, a: Vec2, b: Vec2, along = false): number {
+	const costM = grainLegCostM(fs.grain, a, b, fs.grainWeight);
+	return along ? costM * fs.edgeFollowFactor : costM;
 }
 
 /** One free space per yard and raster, cut once and handed out. */
@@ -452,7 +505,7 @@ export function freeSpaceFor(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 		byKey = new Map();
 		CACHE.set(yard, byKey);
 	}
-	const key = `${opts.cellM}|${opts.clearanceM ?? TRENCH_CLEARANCE_M}|${opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR}`;
+	const key = `${opts.cellM}|${opts.clearanceM ?? TRENCH_CLEARANCE_M}|${opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR}|${opts.grainWeight ?? GRAIN_WEIGHT}`;
 	const found = byKey.get(key);
 	if (found) return found;
 	const fs = buildFreeSpace(yard, opts);
@@ -519,6 +572,7 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 	const GOAL = n + 1;
 	const cost = new Float64Array(n + 2).fill(Infinity);
 	const laid = new Float64Array(n + 2).fill(Infinity);
+	const grainM = new Float64Array(n + 2).fill(Infinity);
 	const from = new Int32Array(n + 2).fill(-1);
 	const done = new Uint8Array(n + 2);
 
@@ -528,15 +582,18 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 
 	cost[START] = 0;
 	laid[START] = 0;
+	grainM[START] = 0;
 	if (Number.isFinite(straight)) {
 		cost[GOAL] = straight;
 		laid[GOAL] = straight;
+		grainM[GOAL] = legCostM(fs, a, b);
 		from[GOAL] = START;
 	}
 	for (const i of fromStart) {
 		const d = dist(a, fs.nodes[i]);
 		cost[i] = d;
 		laid[i] = d;
+		grainM[i] = legCostM(fs, a, fs.nodes[i]);
 		from[i] = START;
 	}
 
@@ -554,6 +611,7 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 			if (c < cost[e.to] - EPS_M) {
 				cost[e.to] = c;
 				laid[e.to] = laid[best] + e.lengthM;
+				grainM[e.to] = grainM[best] + e.grainM;
 				from[e.to] = best;
 			}
 		}
@@ -563,6 +621,7 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 			if (c < cost[GOAL] - EPS_M) {
 				cost[GOAL] = c;
 				laid[GOAL] = laid[best] + d;
+				grainM[GOAL] = grainM[best] + legCostM(fs, fs.nodes[best], b);
 				from[GOAL] = best;
 			}
 		}
@@ -573,7 +632,7 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 	for (let i = from[GOAL]; i >= 0 && i !== START; i = from[i]) points.push(fs.nodes[i]);
 	points.push(a);
 	points.reverse();
-	return { points, lengthM: laid[GOAL], costM: cost[GOAL] };
+	return { points, lengthM: laid[GOAL], costM: grainM[GOAL] };
 }
 
 // ---------------------------------------------------------------------------

@@ -40,7 +40,7 @@ import type { Remediation } from './remediate';
 import { remediateDrip, remediateLateral } from './remediate';
 import type { Manifold } from './manifold';
 import { planManifold, trenchGrid } from './manifold';
-import { grainFieldFor } from './grain';
+import { yardGrainField } from './grain';
 import { rectRing } from './geometry';
 import type { OpenGround } from './trenches';
 import { openGround, openGroundMask, recordTrench } from './trenches';
@@ -148,27 +148,6 @@ function isEmitterField(zone: Hydrozone, yard: Yard): boolean {
 }
 
 /**
- * The grain of the whole yard: the principal directions its boundaries imply,
- * cell by cell over the trench raster (grain.ts, T-021-01).
- *
- * Read from the yard's own outline together with every plot ring, because a
- * rectangular lot's grain IS its axes and what bends the field away from them
- * is a curved bed or a curving path, not the fence.
- *
- * NOTHING READS THE ANSWER YET. It is computed here, inside the span tree, so
- * that what the field costs is on the record before T-021-02 starts charging
- * legs for fighting it — and so wiring it up later moves no plan, because the
- * plan is already built with this call in it.
- */
-function yardGrain(yard: Yard): Float32Array {
-	const rings = [
-		rectRing(0, 0, yard.size[0], yard.size[1]),
-		...yard.plots.map((plot) => plot.ring)
-	];
-	return grainFieldFor(rings, trenchGrid(yard));
-}
-
-/**
  * A plain-English name per zone for span names — "fence bed", not "z-bed".
  *
  * Two zones that answer to the same name would share one span node and add
@@ -235,9 +214,12 @@ export function* planSteps(
 ): Generator<PlanStep, IrrigationPlan> {
 	const profiler = opts.profiler ?? NOOP_PROFILER;
 	const label = zoneLabels(zones);
-	// Find the grain before anything is laid. Discarded for now — see yardGrain.
+	// Find the grain before anything is laid (grain.ts). Found once here, inside
+	// the span tree so what it costs is on the record, and memoized per yard —
+	// every free space cut below and every bed input built reads this same
+	// field rather than computing its own (T-021-02).
 	const endGrain = profiler.start('find the grain');
-	void yardGrain(yard);
+	yardGrainField(yard);
 	endGrain();
 	const sprinklers: SprinklerLayout[] = [];
 	const dripZones: Hydrozone[] = [];

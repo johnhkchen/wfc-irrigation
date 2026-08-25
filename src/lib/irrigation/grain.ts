@@ -22,11 +22,14 @@
  * Nothing in here reads a clock or an rng: the same ring and grid give the same
  * field, every run. Pure and framework-free TS.
  *
- * NOT YET READ BY ROUTING. This ticket computes the field and prices being off
- * it; T-021-02 is what makes a leg pay.
+ * Since T-021-02 routing PAYS for fighting it. The second half of this file is
+ * that price: {@link GRAIN_WEIGHT} on every free-space leg (freespace.ts), and
+ * {@link excessTurnDeg} — the turning a run does that the ground did not ask
+ * for — charged by `installerScore` (wfc.ts).
  */
+import { turnBetweenDeg } from './bends';
 import { distToSegment, radToDeg } from './geometry';
-import type { GridSpec, Ring, Vec2 } from './types';
+import type { GridSpec, Ring, Vec2, Yard } from './types';
 
 /**
  * How far from the boundary a cell still takes the boundary's own tangent
@@ -321,4 +324,243 @@ export function boundaryTangentDeg(p: Vec2, ring: Ring): number {
 		}
 	}
 	return bearing;
+}
+
+// ---------------------------------------------------------------------------
+// What the grain costs a route (T-021-02)
+// ---------------------------------------------------------------------------
+
+/**
+ * What fighting the grain multiplies a meter by, at its worst: **0.35**.
+ *
+ * A free-space leg is quoted `euclideanM * (1 + GRAIN_WEIGHT * offGrain)`, so
+ * a leg dead between the two families (`offGrainCost` = 1) bills 1.35 times
+ * what it lays and a leg along either family bills exactly what it lays.
+ *
+ * **What 0.35 buys.** An on-grain way round wins whenever it lays less than
+ * 1.35x the direct leg's meters — a third further for nothing but a better
+ * bearing, which is a real preference between two runs that both exist.
+ *
+ * **What it deliberately does not buy: the square dogleg.** Walk a leg `theta`
+ * off the grain out along one family and back along the other and it lays
+ * `cos(theta) + sin(theta) = sqrt(1 + sin 2theta)` times the direct leg, while
+ * the direct leg is quoted `1 + 0.35 * sin^2(2 theta)`. Writing `s` for
+ * `sin 2theta`, the dogleg wins only where `sqrt(1 + s) < 1 + 0.35 s^2`, and
+ * that has no solution in [0, 1]: the worst case is a leg at 45 degrees, where
+ * the dogleg lays 1.4142 and the direct leg is quoted 1.35 — the shortcut
+ * survives, by 4.7%. Turning every diagonal in a yard into a staircase would
+ * take a weight past `sqrt(2) - 1 = 0.4142`, and 0.35 is under that on
+ * purpose: the two right-angle fittings a square dogleg buys cost more than
+ * the pipe it saves, and the router has no term for them.
+ *
+ * **Why it is weak enough round a keep-out.** A keep-out detour is not a
+ * preference — the ground round it is not diggable, and `freeAt` refuses it
+ * whatever it costs; the only alternative to a legal detour is no path at all,
+ * which is `Infinity`. Where two legal detours compete, the worst this can do
+ * is prefer the on-grain one while it stays inside 1.35x the other's meters.
+ *
+ * One number, exported, so routing and the tests that hold routing to it read
+ * the same allowance.
+ */
+export const GRAIN_WEIGHT = 0.35;
+
+/**
+ * How finely a leg reads the field along its length, meters: **2**.
+ *
+ * A leg crossing a curving field is off the grain by a different amount at
+ * each end, and pricing the whole of it by its midpoint would let a long leg
+ * through a bend bill as though the bend were not there. So a leg is cut into
+ * pieces no longer than this, each priced by the grain at ITS own midpoint,
+ * and the pieces add. Two meters is a quarter of the shortest side of any bed
+ * in the fixtures and four cells of the trench raster — fine enough that the
+ * field cannot turn appreciably inside one piece.
+ */
+export const GRAIN_SAMPLE_M = 2;
+
+/**
+ * What a degree of EXCESS turning costs, in meters of tubing: **0.04**.
+ *
+ * Excess, not total: the degrees a run turns that the ground did not ask it to
+ * ({@link excessTurnDeg}). A contour row bending with a curved bed and a
+ * wandering line following the same curve turn a great many degrees and owe
+ * nothing for any of them, because the local grain turned with them. A zigzag
+ * across a straight yard turns the same degrees against a field that never
+ * moved, and pays for every one.
+ *
+ * Priced at tiebreak scale, deliberately. A right-angle jog the grain did not
+ * want costs 90 x 0.04 = 3.6 m — more than the 2.5 m elbow it already buys and
+ * comfortably less than the 8 m tee, so it can turn a run that was nearly
+ * straight anyway and it can never buy a junction. A staircase of eight such
+ * jogs costs about 29 m, which is when a layout deserves to lose.
+ *
+ * Charged by `installerScore` (wfc.ts). It lives here, beside
+ * {@link GRAIN_WEIGHT} and {@link excessTurnDeg}, because the two prices are
+ * one idea about one field; wfc.ts re-exports it so the score's own readers
+ * find it where the rest of the price list is.
+ */
+export const TWIST_COST = 0.04;
+
+/**
+ * The cell a yard's grain is found on, meters. The same 0.5 m raster every
+ * trench in the yard is laid on (`TRENCH_CELL_M`, manifold.ts) — written out
+ * here rather than imported, because manifold reaches the routers and the
+ * routers reach this, and a grain module that imports one of them closes a
+ * cycle. A test pins the two together.
+ */
+export const GRAIN_CELL_M = 0.5;
+
+/** A grain field with the raster it was found on — the pair every reader needs. */
+export interface GrainField {
+	/** One bearing in [0, 90) per cell, row-major. */
+	field: Float32Array;
+	grid: GridSpec;
+}
+
+/** One grain field per yard, found once and handed out. */
+const YARD_GRAIN = new WeakMap<Yard, GrainField>();
+
+/**
+ * The grain of a whole yard: what its own outline and every plot ring in it
+ * say, blended into one field over the trench raster.
+ *
+ * Read from the outline TOGETHER with the plots, because a rectangular lot's
+ * grain IS its axes and what bends the field away from them is a curved bed or
+ * a curving path, not the fence.
+ *
+ * Memoized per yard: the field costs a pass over every cell against every
+ * boundary sample, and one yard has one grain.
+ */
+export function yardGrainField(yard: Yard): GrainField {
+	const found = YARD_GRAIN.get(yard);
+	if (found) return found;
+	const grid: GridSpec = {
+		origin: [0, 0],
+		cellM: GRAIN_CELL_M,
+		cols: Math.max(1, Math.round(yard.size[0] / GRAIN_CELL_M)),
+		rows: Math.max(1, Math.round(yard.size[1] / GRAIN_CELL_M))
+	};
+	const rings: Ring[] = [
+		[
+			[0, 0],
+			[yard.size[0], 0],
+			[yard.size[0], yard.size[1]],
+			[0, yard.size[1]]
+		],
+		...yard.plots.map((plot) => plot.ring)
+	];
+	const made: GrainField = { field: grainFieldFor(rings, grid), grid };
+	YARD_GRAIN.set(yard, made);
+	return made;
+}
+
+/** The bearing a grain field holds at a point, degrees in [0, 90). */
+export function grainOf(g: GrainField, p: Vec2): number {
+	return grainAtPoint(g.field, g.grid, p);
+}
+
+/**
+ * A straight leg cut into pieces no longer than {@link GRAIN_SAMPLE_M}, each
+ * given as the point at its middle and the meters it stands for.
+ *
+ * THE one place anything in here samples a field along a run, so the leg cost
+ * and the twist term can never disagree about where they read it.
+ */
+export function sampleAlong(
+	a: Vec2,
+	b: Vec2,
+	stepM: number = GRAIN_SAMPLE_M
+): Array<[Vec2, number]> {
+	const legM = Math.hypot(b[0] - a[0], b[1] - a[1]);
+	if (legM < EPS) return [];
+	const pieces = Math.max(1, Math.ceil(legM / Math.max(stepM, EPS)));
+	const out: Array<[Vec2, number]> = [];
+	for (let k = 0; k < pieces; k++) {
+		const t = (k + 0.5) / pieces;
+		out.push([[a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], legM / pieces]);
+	}
+	return out;
+}
+
+/**
+ * How far off the grain a straight leg runs, averaged over its own meters —
+ * `offGrainCost` integrated along it and divided by its length, so the answer
+ * is in the same [0, 1] the pointwise cost is.
+ *
+ * A short leg is one piece and this IS `offGrainCost(bearing, field at the
+ * midpoint)`. A long one is the honest integral of the same thing.
+ */
+export function legOffGrain(g: GrainField, a: Vec2, b: Vec2): number {
+	const pieces = sampleAlong(a, b);
+	if (pieces.length === 0) return 0;
+	const bearing = radToDeg(Math.atan2(b[1] - a[1], b[0] - a[0]));
+	let cost = 0;
+	let total = 0;
+	for (const [at, m] of pieces) {
+		cost += m * offGrainCost(bearing, grainOf(g, at));
+		total += m;
+	}
+	return total < EPS ? 0 : cost / total;
+}
+
+/**
+ * What a straight leg costs once the grain is charged:
+ * `euclideanM * (1 + weight * offGrain)`, integrated piece by piece.
+ *
+ * With no field in hand — or at `weight` 0, which is the control every test
+ * comparing against the pre-grain router stands up — this is plain meters.
+ */
+export function grainLegCostM(
+	g: GrainField | null,
+	a: Vec2,
+	b: Vec2,
+	weight: number = GRAIN_WEIGHT
+): number {
+	const legM = Math.hypot(b[0] - a[0], b[1] - a[1]);
+	if (!g || weight === 0 || legM < EPS) return legM;
+	return legM * (1 + weight * legOffGrain(g, a, b));
+}
+
+/**
+ * The turning the GRAIN itself does along a polyline, degrees.
+ *
+ * Walked with the same {@link sampleAlong} the leg cost reads the field with,
+ * end to end across the whole line: consecutive samples' grains differ by an
+ * acute angle in [0, 45] (both live mod 90), and those add up.
+ *
+ * This is what a run following a curved bed is NOT charged for: the curve was
+ * the ground's idea, not the router's.
+ */
+export function grainTurnDeg(g: GrainField, line: readonly Vec2[]): number {
+	let previous: number | null = null;
+	let turned = 0;
+	for (let i = 1; i < line.length; i++) {
+		for (const [at] of sampleAlong(line[i - 1], line[i])) {
+			const here = grainOf(g, at);
+			if (previous !== null) {
+				const d = Math.abs(here - previous) % 90;
+				turned += Math.min(d, 90 - d);
+			}
+			previous = here;
+		}
+	}
+	return turned;
+}
+
+/**
+ * The turning a polyline does that the grain did not ask for, degrees: every
+ * degree it really turns, less the degrees the local grain turned under it,
+ * never below zero.
+ *
+ * A contour row through a curving bed turns with the field and owes nothing. A
+ * zigzag through a straight field owes every degree of it. A straight run
+ * through a curving field earns no credit — the floor at zero is what says so.
+ */
+export function excessTurnDeg(g: GrainField, line: readonly Vec2[]): number {
+	let turned = 0;
+	for (let i = 1; i + 1 < line.length; i++)
+		turned += turnBetweenDeg(
+			[line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]],
+			[line[i + 1][0] - line[i][0], line[i + 1][1] - line[i][1]]
+		);
+	return Math.max(0, turned - grainTurnDeg(g, line));
 }
