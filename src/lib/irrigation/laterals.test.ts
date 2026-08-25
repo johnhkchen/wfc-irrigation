@@ -13,6 +13,7 @@ import { buildPlan } from './plan';
 import { buildStations } from './stations';
 import { validateNetwork } from './wfc';
 import { isDiggable } from './keep-out';
+import { valveBoxOf } from './manifold';
 import { rectRing } from './geometry';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import type { IrrigationPlan, Vec2, Yard } from './types';
@@ -66,7 +67,13 @@ describe('buildLateralInput', () => {
 		}
 	});
 
-	it('opens the run at the diggable cell nearest the tap', () => {
+	it('opens the run at the valve box when a manifold is in hand', () => {
+		const withBoxes = buildLateralInput(station, sampleYard, { manifold: plan.manifold });
+		const box = valveBoxOf(plan.manifold, station.id)!;
+		expect(withBoxes.source).toEqual(box.cell);
+	});
+
+	it('opens the run at the diggable cell nearest the tap without one', () => {
 		const { col, row } = input.source;
 		expect(input.passable[row * input.grid.cols + col]).toBe(1);
 		const here = Math.hypot(

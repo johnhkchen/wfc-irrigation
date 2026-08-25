@@ -10,10 +10,11 @@
  * §"Stations & electrical").
  *
  * Wire is laid in the same trench as the pipe — beside it or a few inches
- * under, never above — so this module measures wire the way it measures pipe:
- * from the point of connection out to the valve, plus a couple of meters of
- * slack for the splice. This prototype routes the mainline straight, so the
- * wire run is a straight line too; a real trench would be longer.
+ * under, never above — so this module measures wire the way the trench
+ * measures: along the routed mainline from the tap out to the valve box the
+ * solenoid sits in (manifold.ts), plus a couple of meters of slack for the
+ * splice. Crow-flies was the old answer and it was always short; T-009-02
+ * replaced it with the ground the trencher actually opens.
  *
  * Units follow types.ts: meters, liters/minute. Current is amps, voltage VAC.
  * Pure and framework-free — no DOM, no `Math.random`; the same stations always
@@ -21,7 +22,9 @@
  */
 import type { Station } from './stations';
 import type { BomLine } from './bom';
-import type { DripNetwork, SprinklerHead, SprinklerLayout, Vec2, Yard } from './types';
+import type { Manifold } from './manifold';
+import { planManifold, trenchPathM, valveBoxOf } from './manifold';
+import type { DripNetwork, SprinklerLayout, Vec2, Yard } from './types';
 
 /**
  * Controller sizes you can actually buy: a 4-station base plus 3-station
@@ -62,7 +65,11 @@ export type WireGauge = '18 AWG' | '16 AWG';
 /** One valve's wire: where the valve sits and how much wire reaches it. */
 export interface WireRun {
 	stationId: string;
+	/** The valve box this solenoid sits in, plan meters. */
 	valveAt: Vec2;
+	/** Ground between the tap and that box, meters — the trench, not the crow. */
+	trenchM: number;
+	/** What to buy: the trench plus {@link WIRE_SLACK_M} of slack. */
 	lengthM: number;
 	gauge: WireGauge;
 }
@@ -87,35 +94,6 @@ export function wireGauge(lengthM: number): WireGauge {
 	return lengthM <= MAX_18_AWG_M ? '18 AWG' : '16 AWG';
 }
 
-const distance = (a: Vec2, b: Vec2): number => Math.hypot(a[0] - b[0], a[1] - b[1]);
-
-/** Where a drip network's valve goes: the center of its band-0 source cell. */
-function sourceCellCenter(net: DripNetwork): Vec2 {
-	const { origin, cellM } = net.grid;
-	return [origin[0] + (net.source.col + 0.5) * cellM, origin[1] + (net.source.row + 0.5) * cellM];
-}
-
-/**
- * Where a sprinkler station's valve goes: at the head closest to the point of
- * connection, so the valve sits at the near end of the run it feeds. Ties go
- * to the lower id, so the answer never depends on list order.
- */
-function nearestHead(headIds: string[], heads: Map<string, SprinklerHead>, poc: Vec2): Vec2 {
-	let best: SprinklerHead | null = null;
-	let bestD = Infinity;
-	for (const id of headIds) {
-		const head = heads.get(id);
-		if (!head) continue;
-		const d = distance(head.at, poc);
-		if (d < bestD || (d === bestD && best !== null && head.id < best.id)) {
-			best = head;
-			bestD = d;
-		}
-	}
-	if (!best) throw new Error(`planElectrical: no known heads for station wiring: ${headIds[0]}`);
-	return best.at;
-}
-
 /** Smallest buyable controller that has a slot for every station. */
 function controllerFor(stationCount: number): number {
 	for (const size of CONTROLLER_SIZES) if (size >= stationCount) return size;
@@ -135,15 +113,15 @@ export function planElectrical(
 	sprinklers: SprinklerLayout[],
 	dripNets: DripNetwork[],
 	yard: Yard,
-	opts: { concurrency?: number } = {}
+	opts: { concurrency?: number; manifold?: Manifold } = {}
 ): ElectricalPlan {
 	const concurrency = opts.concurrency ?? 1;
 	const notes: string[] = [];
 
-	const heads = new Map<string, SprinklerHead>();
-	for (const layout of sprinklers) for (const head of layout.heads) heads.set(head.id, head);
-	const netByZone = new Map<string, DripNetwork>();
-	for (const net of dripNets) netByZone.set(net.zoneId, net);
+	// A caller holding a plan already has the manifold and should pass it; one
+	// that does not gets it placed here rather than being quietly handed
+	// straight-line wire lengths that no trench would ever measure.
+	const manifold = opts.manifold ?? planManifold(stations, sprinklers, dripNets, yard);
 
 	const controllerStations = controllerFor(stations.length);
 	if (stations.length > controllerStations) {
@@ -154,25 +132,19 @@ export function planElectrical(
 
 	const wireRuns: WireRun[] = [];
 	for (const station of stations) {
-		let valveAt: Vec2;
-		if (station.headIds && station.headIds.length > 0) {
-			valveAt = nearestHead(station.headIds, heads, yard.poc);
-		} else {
-			const net = netByZone.get(station.zoneId);
-			if (!net) {
-				throw new Error(`planElectrical: no heads or drip network for station ${station.id}`);
-			}
-			valveAt = sourceCellCenter(net);
-		}
-		// Wire follows the mainline trench, which this prototype routes straight.
-		const lengthM = distance(yard.poc, valveAt) + WIRE_SLACK_M;
+		const box = valveBoxOf(manifold, station.id);
+		const valveAt: Vec2 = box ? box.at : manifold.tapAt;
+		// Wire follows the pipe: the routed mainline trench from the tap to the
+		// box, and two meters of slack for the splice inside it.
+		const trenchM = trenchPathM(manifold, station.id);
+		const lengthM = trenchM + WIRE_SLACK_M;
 		const gauge = wireGauge(lengthM);
 		if (gauge === '16 AWG') {
 			notes.push(
 				`${station.id}: that run is past ${MAX_18_AWG_M} m — use thicker wire (16 AWG) so the valve still gets enough power.`
 			);
 		}
-		wireRuns.push({ stationId: station.id, valveAt, lengthM, gauge });
+		wireRuns.push({ stationId: station.id, valveAt, trenchM, lengthM, gauge });
 	}
 
 	// One solenoid holds at 0.21 A; the one that is just opening pulls 0.37 A.

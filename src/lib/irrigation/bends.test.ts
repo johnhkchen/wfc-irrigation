@@ -14,6 +14,7 @@ import type {
 import { controlZoneKit } from './components';
 import type { DripCell, DripNetwork, Hydrozone, IrrigationPlan, Vec2, Yard } from './types';
 import { E, N, S, W } from './types';
+import { emptyManifold } from './manifold';
 
 /** The grid every fixture here is built on — the sample yard's cell size. */
 const CELL_M = 0.4;
@@ -250,6 +251,7 @@ const emptyPlan = (): IrrigationPlan => ({
 	sprinklers: [],
 	dripNets: [staircase],
 	laterals: [],
+	manifold: emptyManifold(bareYard),
 	report: {
 		grid: { origin: [0, 0], cellM: CELL_M, cols: 0, rows: 0, mmPerWeek: new Float32Array(0) },
 		zones: []

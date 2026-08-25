@@ -15,6 +15,7 @@ import { analyze } from './analysis';
 import { headModel } from './catalog';
 import { rectRing } from './geometry';
 import type { Hydrozone, IrrigationPlan, Plot, SprinklerHead, Vec2, Yard } from './types';
+import { emptyManifold } from './manifold';
 
 /**
  * Four hand-built yards, each engineered to trip exactly one finding.
@@ -68,6 +69,7 @@ function makePlan(heads: SprinklerHead[], extraPlots: Plot[] = [], supplyLpm = 6
 		zones: [zone],
 		sprinklers,
 		dripNets: [],
+		manifold: emptyManifold(yard),
 		laterals: [],
 		report: analyze(yard, [zone], sprinklers, [])
 	};

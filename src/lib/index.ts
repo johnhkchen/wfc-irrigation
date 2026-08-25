@@ -108,6 +108,28 @@ export type {
 	LateralOptions,
 	LateralStation
 } from './irrigation/laterals';
+export {
+	MAINLINE_PIPE_CLASS,
+	MANIFOLD_MIN_TAP_M,
+	MANIFOLD_NEAR_TAP_M,
+	MAX_VALVE_BOXES,
+	TRENCH_CELL_M,
+	TRENCH_SHARED_NOTE,
+	VALVES_PER_BOX,
+	buildMainlineInput,
+	cellCenter,
+	emptyManifold,
+	mainlineM,
+	nearestDiggableCell,
+	planManifold,
+	sharedTrenchM,
+	stationCentroid,
+	trenchGrid,
+	trenchPathM,
+	valveBoxCount,
+	valveBoxOf
+} from './irrigation/manifold';
+export type { Manifold, ManifoldOptions, MainlineRun, ValveBox } from './irrigation/manifold';
 export { buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';

@@ -12,6 +12,10 @@
  * - **Swept bends are counted, not bought.** A turn 13 mm poly sweeps without
  *   a fitting has no elbow line; it shows up once as an informational count so
  *   the list still says how many corners the run makes.
+ * - **Supply is listed the way it is dug.** The 19 mm laterals and the 25 mm
+ *   mainline are broken out per station, and the trench itself is counted ONCE
+ *   even where pipe and wire and two runs all share it — that is the number
+ *   the person with the trencher is quoting from.
  * - **The order never moves.** Category in the fixed union order, then `item`
  *   ascending — so two calls on the same plan are deeply equal and a diff of
  *   two lists reads as real changes, not reshuffling.
@@ -21,6 +25,15 @@
  */
 import type { DeviceKind, DripSystem, FittingKind, PipeClass, DripZoneStyle } from './components';
 import { DEVICE_CATALOG, FITTING_PORTS, PIPE_CLASSES } from './components';
+import type { Manifold } from './manifold';
+import {
+	MAINLINE_PIPE_CLASS,
+	TRENCH_SHARED_NOTE,
+	mainlineM,
+	sharedTrenchM,
+	trenchPathM
+} from './manifold';
+import { LATERAL_PIPE_CLASS } from './laterals';
 import type { IrrigationPlan, SprinklerHead } from './types';
 
 /** One line of the parts list: what to buy, how it is specified, how much. */
@@ -49,6 +62,9 @@ const CATEGORY_ORDER: readonly BomLine['category'][] = [
  * so it reads next to the elbows it replaced, and costs nothing.
  */
 export const SWEPT_BEND_ITEM = 'swept bends in poly';
+
+/** The `item` of the line that counts ground opened rather than parts bought. */
+export const TRENCH_ITEM = 'trench';
 
 /** Waste allowance on every pipe run: cut ends, bends, and the piece you ruin. */
 export const PIPE_WASTE_FACTOR = 1.1;
@@ -83,6 +99,75 @@ export function pipeQuantityM(totalM: number): number {
 	return Math.ceil((totalM * PIPE_WASTE_FACTOR) / PIPE_ROLL_INCREMENT_M) * PIPE_ROLL_INCREMENT_M;
 }
 
+/**
+ * The supply half of the plan, for a list that wants to price it: the routed
+ * sprinkler laterals as parts (`materializeLaterals`, one per station) and the
+ * manifold whose mainline feeds them.
+ *
+ * Kept apart from `systems` on purpose. A lateral system's devices are
+ * sprinkler heads, and the heads are already counted off the layouts they were
+ * placed in — counting them a second time here would buy every head twice.
+ * Its pipe and its fittings are real and unlisted, so those do get counted.
+ */
+export interface SupplyParts {
+	/** One materialized lateral per sprinkler station; `zoneId` carries the station id. */
+	lateralSystems?: DripSystem[];
+	/** The valve boxes and the mainline out to them. */
+	manifold?: Manifold;
+}
+
+/** What one valve's own pipe comes to. */
+export interface StationPipe {
+	/** The station id — `${zoneId}-s1`, `-s2`, … */
+	stationId: string;
+	/** 19 mm lateral laid from this valve out to its heads, meters. */
+	lateralM: number;
+	/**
+	 * Mainline between the tap and the box this valve sits in, meters. Valves
+	 * sharing a box share these meters: the total buys each one once.
+	 */
+	mainlineM: number;
+}
+
+/**
+ * Pipe per station: the lateral each valve lays, and the mainline it leans on
+ * to get water. Stations appear in the order their laterals were materialized,
+ * then any station that has only a mainline (a drip valve in the same box), in
+ * manifold order — so two calls on the same plan read identically.
+ */
+export function stationPipeMeters(supply: SupplyParts): StationPipe[] {
+	const { lateralSystems = [], manifold } = supply;
+	const byStation = new Map<string, StationPipe>();
+	const add = (stationId: string): StationPipe => {
+		let row = byStation.get(stationId);
+		if (!row) {
+			row = {
+				stationId,
+				lateralM: 0,
+				mainlineM: manifold ? trenchPathM(manifold, stationId) : 0
+			};
+			byStation.set(stationId, row);
+		}
+		return row;
+	};
+
+	for (const system of lateralSystems) {
+		const row = add(system.zoneId);
+		for (const segment of system.segments) {
+			if (segment.class === LATERAL_PIPE_CLASS) row.lateralM += segment.lengthM;
+		}
+	}
+	for (const box of manifold?.boxes ?? []) for (const id of box.stationIds) add(id);
+	return [...byStation.values()];
+}
+
+/** The per-station figures, said in one line for a `spec` column. */
+const perStation = (rows: readonly StationPipe[], pick: (row: StationPipe) => number): string =>
+	rows
+		.filter((row) => pick(row) > 0)
+		.map((row) => `${row.stationId} ${pick(row).toFixed(1)}`)
+		.join(', ');
+
 /** Nozzles are dialed, but bought by the 0.1 m mark on the chart. */
 const nozzleM = (head: SprinklerHead): number => Math.round(head.radiusM * 10) / 10;
 
@@ -95,8 +180,16 @@ const byItem = (a: BomLine, b: BomLine): number => (a.item < b.item ? -1 : a.ite
  * `systems` are the `DripSystem`s the plan's `dripNets` materialized into —
  * pipe, fittings and devices are counted off those, not off the raw networks,
  * because that is where the parts actually exist.
+ *
+ * `supply` is the other half of the plumbing: the routed sprinkler laterals and
+ * the mainline out to the valve boxes. Leave it out and the list is the drip
+ * side alone, exactly as it was before T-009-02.
  */
-export function billOfMaterials(plan: IrrigationPlan, systems: DripSystem[]): BomLine[] {
+export function billOfMaterials(
+	plan: IrrigationPlan,
+	systems: DripSystem[],
+	supply: SupplyParts = {}
+): BomLine[] {
 	const lines: BomLine[] = [];
 
 	// --- Heads: one line per model / set nozzle / arc band ------------------
@@ -121,25 +214,65 @@ export function billOfMaterials(plan: IrrigationPlan, systems: DripSystem[]): Bo
 	}
 
 	// --- Pipe: one line per class, in lengths you can buy -------------------
+	const stationPipe = stationPipeMeters(supply);
 	const pipeM = new Map<PipeClass, number>();
+	const pipeDetail = new Map<PipeClass, string>();
 	for (const system of systems) {
 		for (const segment of system.segments) {
 			pipeM.set(segment.class, (pipeM.get(segment.class) ?? 0) + segment.lengthM);
 		}
 	}
+
+	const lateralM = stationPipe.reduce((sum, row) => sum + row.lateralM, 0);
+	if (lateralM > 0) {
+		pipeM.set(LATERAL_PIPE_CLASS, (pipeM.get(LATERAL_PIPE_CLASS) ?? 0) + lateralM);
+		pipeDetail.set(LATERAL_PIPE_CLASS, `per valve: ${perStation(stationPipe, (r) => r.lateralM)}`);
+	}
+	// The mainline is shared: every valve leans on the legs between the tap and
+	// its box, so the per-station figures overlap and the total buys each meter
+	// once. That is what the two halves of this line are saying.
+	const mainM = supply.manifold ? mainlineM(supply.manifold) : 0;
+	if (mainM > 0) {
+		pipeM.set(MAINLINE_PIPE_CLASS, (pipeM.get(MAINLINE_PIPE_CLASS) ?? 0) + mainM);
+		pipeDetail.set(
+			MAINLINE_PIPE_CLASS,
+			`to each valve: ${perStation(stationPipe, (r) => r.mainlineM)} (valves in one box share these meters)`
+		);
+	}
+
 	for (const [cls, totalM] of pipeM) {
+		const detail = pipeDetail.get(cls);
 		lines.push({
 			category: 'pipe',
 			item: cls,
-			spec: `${PIPE_CLASSES[cls].innerDiameterMm} mm inside, ${totalM.toFixed(1)} m laid plus 10% waste`,
+			spec:
+				`${PIPE_CLASSES[cls].innerDiameterMm} mm inside, ${totalM.toFixed(1)} m laid plus 10% waste` +
+				(detail ? ` — ${detail}` : ''),
 			quantity: pipeQuantityM(totalM),
 			unit: 'm'
 		});
 	}
 
+	// --- Trench: ground opened, counted once ---------------------------------
+	if (supply.manifold) {
+		const trenchM = sharedTrenchM(supply.manifold.grid, [
+			...supply.manifold.runs.map((run) => run.net),
+			...plan.laterals.map((lateral) => lateral.net)
+		]);
+		if (trenchM > 0) {
+			lines.push({
+				category: 'pipe',
+				item: TRENCH_ITEM,
+				spec: `${trenchM.toFixed(1)} m of ground to open — ${TRENCH_SHARED_NOTE}, and a meter two runs both follow is dug once`,
+				quantity: Math.ceil(trenchM),
+				unit: 'm'
+			});
+		}
+	}
+
 	// --- Fittings: one line per kind ----------------------------------------
 	const fittings = new Map<FittingKind, number>();
-	for (const system of systems) {
+	for (const system of [...systems, ...(supply.lateralSystems ?? [])]) {
 		for (const fitting of system.fittings) {
 			fittings.set(fitting.kind, (fittings.get(fitting.kind) ?? 0) + 1);
 		}
@@ -156,7 +289,10 @@ export function billOfMaterials(plan: IrrigationPlan, systems: DripSystem[]): Bo
 	}
 
 	// --- Swept bends: informational, nothing to buy --------------------------
-	const bends = systems.reduce((n, system) => n + system.bends, 0);
+	const bends = [...systems, ...(supply.lateralSystems ?? [])].reduce(
+		(n, system) => n + system.bends,
+		0
+	);
 	if (bends > 0) {
 		lines.push({
 			category: 'fitting',

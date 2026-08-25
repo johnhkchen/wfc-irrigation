@@ -8,8 +8,9 @@
  * are allowed to dig, without staircasing. Reading the solver's words for a
  * sprinkler station:
  *
- * - **source** — the station's valve. Until T-009-02 places a real manifold,
- *   that is the diggable cell nearest the tap, and every station shares it.
+ * - **source** — the station's valve, which sits in one of the manifold's
+ *   valve boxes (manifold.ts). Without a manifold in hand it falls back to the
+ *   diggable cell nearest the tap, and every station shares it.
  * - **must-reach cell** (the solver calls it an emitter) — the cell a head
  *   stands in. Two heads in one cell is fine; that is one tee with two risers.
  * - **passable** — `isDiggable` (keep-out.ts), the one place that decides where
@@ -38,26 +39,26 @@ import type {
 	GridSpec,
 	SprinklerHead,
 	SprinklerLayout,
-	Vec2,
 	Yard
 } from './types';
 import type { DripSystem, PipeClass } from './components';
 import type { DripInput } from './wfc';
 import type { Station } from './stations';
+import type { Manifold } from './manifold';
 import { solveDrip } from './wfc';
 import { diggableMask } from './keep-out';
 import { materialize } from './materialize';
 import { dist } from './geometry';
+import { TRENCH_CELL_M, cellCenter, nearestDiggableCell, trenchGrid, valveBoxOf } from './manifold';
 
 /** Liters/hour in one liter/minute — heads are labeled Lpm, the solver reads Lph. */
 const LPH_PER_LPM = 60;
 
 /**
- * Lateral grid resolution, meters. Half a meter is the trencher's own
- * granularity: fine enough that a route can thread the gap beside a house, and
- * coarse enough that a whole yard is a few thousand cells.
+ * Lateral grid resolution, meters — the trench raster itself (manifold.ts), so
+ * a meter of ground a lateral opens is the same meter the mainline opened.
  */
-export const LATERAL_CELL_M = 0.5;
+export const LATERAL_CELL_M = TRENCH_CELL_M;
 
 /**
  * Longest run of lateral from one valve, meters — the `lateral-19mm` cap in
@@ -127,6 +128,13 @@ export interface LateralOptions {
 	maxRunM?: number;
 	/** Solver seed; a new seed is a new layout ("reshuffle"). */
 	seed?: number;
+	/**
+	 * The manifold the valves live in (manifold.ts). Each station's run opens
+	 * at the box its own solenoid sits in. Absent, every station falls back to
+	 * the diggable cell nearest the tap — the pre-manifold behavior, kept so a
+	 * caller holding only a station list can still route it.
+	 */
+	manifold?: Manifold;
 }
 
 /** Resolve `Station.headIds` against the layouts the heads came from. */
@@ -149,49 +157,26 @@ export function lateralStations(
 	return out;
 }
 
-/** The grid every station of one yard is routed on. */
-function lateralGrid(yard: Yard, cellM: number): GridSpec {
-	return {
-		origin: [0, 0],
-		cellM,
-		cols: Math.max(1, Math.round(yard.size[0] / cellM)),
-		rows: Math.max(1, Math.round(yard.size[1] / cellM))
-	};
-}
-
-const cellCenter = (grid: GridSpec, col: number, row: number): Vec2 => [
-	grid.origin[0] + (col + 0.5) * grid.cellM,
-	grid.origin[1] + (row + 0.5) * grid.cellM
-];
+/** The grid every station of one yard is routed on — the yard's trench raster. */
+const lateralGrid = trenchGrid;
 
 /**
- * The diggable cell nearest a point, or -1 when the whole yard is off limits.
- * Ties go to the lowest index, so the answer never depends on scan order.
- */
-function nearestDiggable(grid: GridSpec, passable: Uint8Array, p: Vec2): number {
-	let best = -1;
-	let bestD = Infinity;
-	for (let i = 0; i < passable.length; i++) {
-		if (!passable[i]) continue;
-		const d = dist(cellCenter(grid, i % grid.cols, (i / grid.cols) | 0), p);
-		if (d < bestD - 1e-12) {
-			bestD = d;
-			best = i;
-		}
-	}
-	return best;
-}
-
-/**
- * The valve this station is fed from, as a cell.
+ * The valve this station is fed from, as a cell: the box its solenoid sits in.
  *
- * One manifold at the tap, for now: every station opens off the same point of
- * connection, which is what a hose-bib retrofit really looks like before
- * anybody digs a valve box. T-009-02 is where the manifold gets placed
- * properly, and this is the single line that changes when it does.
+ * Without a manifold — or for a station no box claims — the run opens at the
+ * diggable cell nearest the tap, which is where every station opened before
+ * T-009-02 put the valves in boxes.
  */
-function valveCell(grid: GridSpec, passable: Uint8Array, yard: Yard): { col: number; row: number } {
-	const i = nearestDiggable(grid, passable, yard.poc);
+function valveCell(
+	grid: GridSpec,
+	passable: Uint8Array,
+	yard: Yard,
+	stationId: string,
+	manifold?: Manifold
+): { col: number; row: number } {
+	const box = manifold ? valveBoxOf(manifold, stationId) : null;
+	if (box && passable[box.cell.row * grid.cols + box.cell.col]) return box.cell;
+	const i = nearestDiggableCell(grid, passable, yard.poc);
 	if (i < 0) return { col: 0, row: 0 }; // no diggable ground at all; solveDrip refuses it
 	return { col: i % grid.cols, row: (i / grid.cols) | 0 };
 }
@@ -205,7 +190,7 @@ function feedCells(station: LateralStation, grid: GridSpec, passable: Uint8Array
 		let i = row * cols + col;
 		let snapped = false;
 		if (!passable[i]) {
-			const near = nearestDiggable(grid, passable, head.at);
+			const near = nearestDiggableCell(grid, passable, head.at);
 			if (near >= 0) {
 				i = near;
 				snapped = true;
@@ -252,7 +237,7 @@ export function buildLateralInput(
 		zoneId: station.id,
 		grid,
 		passable,
-		source: valveCell(grid, passable, yard),
+		source: valveCell(grid, passable, yard, station.id, opts.manifold),
 		emitters: [...lphAt.keys()]
 			.sort((a, b) => a - b)
 			.map((i) => ({ col: i % grid.cols, row: (i / grid.cols) | 0, lph: lphAt.get(i)! })),

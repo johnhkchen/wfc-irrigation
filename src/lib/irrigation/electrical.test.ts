@@ -4,10 +4,13 @@ import {
 	electricalBom,
 	planElectrical,
 	wireGauge,
-	MAX_18_AWG_M
+	MAX_18_AWG_M,
+	WIRE_SLACK_M
 } from './electrical';
 import { buildStations } from './stations';
 import { buildPlan } from './plan';
+import { trenchPathM, valveBoxOf } from './manifold';
+import { dist } from './geometry';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 
 /** The sample yard's tap: what T-003-01 says this house can safely give. */
@@ -15,7 +18,10 @@ const CAPACITY_LPM = 30;
 
 const plan = buildPlan(sampleYard, sampleZones, { seed: 1 });
 const stations = buildStations(plan.sprinklers, plan.dripNets, CAPACITY_LPM);
-const electrical = planElectrical(stations, plan.sprinklers, plan.dripNets, sampleYard);
+const manifold = plan.manifold;
+const electrical = planElectrical(stations, plan.sprinklers, plan.dripNets, sampleYard, {
+	manifold
+});
 
 describe('planElectrical', () => {
 	it('buys the smallest timer with a slot for every station', () => {
@@ -42,19 +48,58 @@ describe('planElectrical', () => {
 		}
 	});
 
-	it('puts a drip station’s valve at its network source cell', () => {
+	it('puts every valve in the box the manifold dug for it', () => {
+		for (const run of electrical.wireRuns) {
+			const box = valveBoxOf(manifold, run.stationId)!;
+			expect(box, run.stationId).not.toBeNull();
+			expect(run.valveAt, run.stationId).toEqual(box.at);
+		}
+		// A drip valve is in a box beside the tap like any other, NOT out at its
+		// network's source cell where it used to be measured from.
 		const net = plan.dripNets[0];
 		const station = stations.find((s) => s.zoneId === net.zoneId)!;
-		const run = electrical.wireRuns.find((r) => r.stationId === station.id)!;
+		const drip = electrical.wireRuns.find((r) => r.stationId === station.id)!;
 		const { origin, cellM } = net.grid;
-		expect(run.valveAt[0]).toBeCloseTo(origin[0] + (net.source.col + 0.5) * cellM, 9);
-		expect(run.valveAt[1]).toBeCloseTo(origin[1] + (net.source.row + 0.5) * cellM, 9);
+		const sourceAt: [number, number] = [
+			origin[0] + (net.source.col + 0.5) * cellM,
+			origin[1] + (net.source.row + 0.5) * cellM
+		];
+		expect(dist(drip.valveAt, sourceAt)).toBeGreaterThan(0);
+	});
+
+	it('measures wire along the trench, not across the lawn', () => {
+		expect(electrical.wireRuns.length).toBeGreaterThan(0);
+		let longerThanTheCrow = 0;
+		for (const run of electrical.wireRuns) {
+			// THE RULE: the routed mainline path from the tap to this valve's box,
+			// plus the slack for the splice. Nothing here is a straight line.
+			expect(run.trenchM, run.stationId).toBeCloseTo(trenchPathM(manifold, run.stationId), 9);
+			expect(run.lengthM, run.stationId).toBeCloseTo(run.trenchM + WIRE_SLACK_M, 9);
+
+			// A trench is never shorter than the crow flies, and on a real yard it
+			// is usually longer — the pipe has to go around things.
+			const crow = dist(sampleYard.poc, run.valveAt);
+			expect(run.trenchM, run.stationId).toBeGreaterThanOrEqual(crow - 1e-9);
+			if (run.trenchM > crow + 1e-9) longerThanTheCrow++;
+		}
+		expect(longerThanTheCrow).toBeGreaterThan(0);
+	});
+
+	it('places the manifold itself when a caller has not got one', () => {
+		const onItsOwn = planElectrical(stations, plan.sprinklers, plan.dripNets, sampleYard);
+		// No caller ever gets crow-flies wire back by forgetting an argument.
+		for (const run of onItsOwn.wireRuns) {
+			expect(run.lengthM, run.stationId).toBeCloseTo(run.trenchM + WIRE_SLACK_M, 9);
+			expect(run.trenchM, run.stationId).toBeGreaterThan(0);
+		}
 	});
 
 	it('sizes the transformer against how many valves open at once', () => {
 		const at = (concurrency: number) =>
-			planElectrical(stations, plan.sprinklers, plan.dripNets, sampleYard, { concurrency })
-				.transformerOk;
+			planElectrical(stations, plan.sprinklers, plan.dripNets, sampleYard, {
+				concurrency,
+				manifold
+			}).transformerOk;
 		expect(at(1)).toBe(true);
 		expect(at(2)).toBe(true);
 		expect(at(3)).toBe(false);

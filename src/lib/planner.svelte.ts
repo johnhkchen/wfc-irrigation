@@ -19,6 +19,7 @@ import {
 	buildSuitability,
 	collapseBiomes,
 	MAD_PCT,
+	materializeLaterals,
 	sampleYard,
 	sampleZones,
 	simulate,
@@ -31,6 +32,7 @@ import type {
 	DripNetwork,
 	Hydrozone,
 	LateralNetwork,
+	Manifold,
 	MoistureSeries,
 	PlantingClass,
 	Plot,
@@ -47,6 +49,7 @@ import { billOfMaterials } from './irrigation/bom.ts';
 import type { BomLine } from './irrigation/bom.ts';
 import { electricalBom, planElectrical } from './irrigation/electrical.ts';
 import type { ElectricalPlan } from './irrigation/electrical.ts';
+import { emptyManifold } from './irrigation/manifold.ts';
 import { placeHeadworks, planHeadworks } from './irrigation/headworks.ts';
 import type { Headworks, HeadworksPlacement } from './irrigation/headworks.ts';
 import { materialize } from './irrigation/materialize.ts';
@@ -148,7 +151,14 @@ export class Planner {
 	 * fence off a piece that belongs to no plot.
 	 */
 	tool = $state<PlanTool>('select');
-	layers = $state({ heads: true, drip: true, water: true, plants: false });
+	/**
+	 * What the plan is showing. `pipes` is the supply side — the buried mainline
+	 * out to the valve boxes and the 19 mm laterals from each valve to its
+	 * sprinklers; `drip` is the tubing inside a drip zone. They come apart
+	 * because they answer different questions: one is "where do I dig", the
+	 * other is "where does the water land".
+	 */
+	layers = $state({ heads: true, pipes: true, drip: true, water: true, plants: false });
 	heatmapMode = $state<HeatmapMode>('depth');
 	busy = $state(false);
 
@@ -164,6 +174,8 @@ export class Planner {
 	dripNets = $state.raw<DripNetwork[]>([]);
 	/** The pipe from each sprinkler valve out to its heads (laterals.ts). */
 	laterals = $state.raw<LateralNetwork[]>([]);
+	/** Where the valves sit and the mainline out to them (manifold.ts). */
+	manifold = $state.raw<Manifold>(emptyManifold(sampleYard));
 
 	/** Palette slot per zone id, by creation order; survives zone removal. */
 	colorIndex = $state<Record<string, number>>({});
@@ -226,7 +238,9 @@ export class Planner {
 
 	/** The timer, the valves and the wire that go with those stations. */
 	electrical: ElectricalPlan = $derived(
-		planElectrical(this.stations, this.sprinklers, this.dripNets, this.yard)
+		planElectrical(this.stations, this.sprinklers, this.dripNets, this.yard, {
+			manifold: this.manifold
+		})
 	);
 
 	/** One morning's worth of turns — where each station's minutes come from. */
@@ -256,6 +270,16 @@ export class Planner {
 			.filter((s) => s !== null)
 	);
 
+	/**
+	 * The routed sprinkler laterals as parts. Same reason as `dripSystems`: the
+	 * meters on the shopping list and the pipe on the plan come from one place.
+	 */
+	lateralSystems: DripSystem[] = $derived(
+		this.laterals
+			.filter((lateral) => lateral.net !== null)
+			.map((lateral) => materializeLaterals(lateral, this.yard))
+	);
+
 	/** The parts list: everything the plan asks you to buy, electrics included. */
 	bom: BomLine[] = $derived.by(() => {
 		const systems = this.dripSystems;
@@ -265,9 +289,16 @@ export class Planner {
 			sprinklers: this.sprinklers,
 			dripNets: this.dripNets,
 			laterals: this.laterals,
+			manifold: this.manifold,
 			report: this.report
 		};
-		return mergeBom([...billOfMaterials(plan, systems), ...electricalBom(this.electrical)]);
+		return mergeBom([
+			...billOfMaterials(plan, systems, {
+				lateralSystems: this.lateralSystems,
+				manifold: this.manifold
+			}),
+			...electricalBom(this.electrical)
+		]);
 	});
 
 	/**
@@ -421,6 +452,7 @@ export class Planner {
 		this.sprinklers = [];
 		this.dripNets = [];
 		this.laterals = [];
+		this.manifold = emptyManifold(this.yard);
 		this.requestRebuild();
 	}
 
@@ -453,7 +485,7 @@ export class Planner {
 		this.setFrame(this.frame + delta);
 	}
 
-	toggleLayer(key: 'heads' | 'drip' | 'water' | 'plants'): void {
+	toggleLayer(key: 'heads' | 'pipes' | 'drip' | 'water' | 'plants'): void {
 		this.layers[key] = !this.layers[key];
 		if (key === 'plants' && !this.layers.plants) this.pickedPatchId = null;
 	}
@@ -627,6 +659,7 @@ export class Planner {
 					this.sprinklers = plan.sprinklers;
 					this.dripNets = plan.dripNets;
 					this.laterals = plan.laterals;
+					this.manifold = plan.manifold;
 				} finally {
 					this.busy = false;
 				}

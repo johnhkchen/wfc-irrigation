@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { SWEPT_BEND_ITEM, arcBand, billOfMaterials, pipeQuantityM } from './bom';
-import type { BomLine } from './bom';
+import { SWEPT_BEND_ITEM, arcBand, billOfMaterials, pipeQuantityM, stationPipeMeters } from './bom';
+import type { BomLine, SupplyParts } from './bom';
 import { materialize } from './materialize';
 import type { DripSystem, PipeClass, PipeSegment } from './components';
 import { controlZoneKit } from './components';
 import { buildPlan } from './plan';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import type { IrrigationPlan, SprinklerHead, Vec2 } from './types';
+import { emptyManifold } from './manifold';
 
 const roll = (totalM: number) => Math.ceil((totalM * 1.1) / 5) * 5;
 
@@ -164,6 +165,7 @@ const handPlan = {
 	],
 	dripNets: [],
 	laterals: [],
+	manifold: emptyManifold(sampleYard),
 	report: {
 		grid: { origin: at, cellM: 1, cols: 0, rows: 0, mmPerWeek: new Float32Array(0) },
 		zones: []
@@ -224,5 +226,82 @@ describe('arc bands and pipe rounding', () => {
 		expect(kit).toHaveLength(1);
 		expect(kit[0].quantity).toBe(2);
 		expect(kit[0].unit).toBe('each');
+	});
+});
+
+// ---------------------------------------------------------------------------
+// The supply half (T-009-02): laterals per station, mainline, and the trench.
+// ---------------------------------------------------------------------------
+
+describe('stationPipeMeters', () => {
+	const supply: SupplyParts = {
+		lateralSystems: [
+			{ ...handSystem, zoneId: 'z-a-s1', segments: [segment('s1', 'lateral-19mm', 20)] },
+			{ ...handSystem, zoneId: 'z-a-s2', segments: [segment('s2', 'lateral-19mm', 30)] }
+		]
+	};
+
+	it('gives each valve its own lateral meters', () => {
+		const rows = stationPipeMeters(supply);
+		expect(rows.map((r) => [r.stationId, r.lateralM])).toEqual([
+			['z-a-s1', 20],
+			['z-a-s2', 30]
+		]);
+		// No manifold in hand: nothing to say about mainline, and it says zero.
+		expect(rows.every((r) => r.mainlineM === 0)).toBe(true);
+	});
+
+	it('counts only 19 mm lateral, not whatever else a system carries', () => {
+		const mixed: SupplyParts = {
+			lateralSystems: [
+				{
+					...handSystem,
+					zoneId: 'z-b-s1',
+					segments: [segment('s1', 'lateral-19mm', 12), segment('s2', 'feeder-6mm', 0.3)]
+				}
+			]
+		};
+		expect(stationPipeMeters(mixed)[0].lateralM).toBe(12);
+	});
+
+	it('has nothing to say about a plan with no supply at all', () => {
+		expect(stationPipeMeters({})).toEqual([]);
+	});
+});
+
+describe('the parts list with the supply half in hand', () => {
+	const lateralSystems = [
+		{ ...handSystem, zoneId: 'z-a-s1', segments: [segment('s1', 'lateral-19mm', 20)] },
+		{ ...handSystem, zoneId: 'z-a-s2', segments: [segment('s2', 'lateral-19mm', 30)] }
+	];
+
+	it('breaks the 19 mm lateral out per station on the line that buys it', () => {
+		const bom = billOfMaterials(handPlan, [handSystem], { lateralSystems });
+		const line = bom.find((l) => l.item === 'lateral-19mm')!;
+		expect(line.category).toBe('pipe');
+		// 50 m laid → 55 m with waste → eleven 5 m increments.
+		expect(line.quantity).toBe(roll(50));
+		expect(line.spec).toContain('z-a-s1 20.0');
+		expect(line.spec).toContain('z-a-s2 30.0');
+	});
+
+	it('leaves the list exactly as it was when no supply is handed in', () => {
+		expect(billOfMaterials(handPlan, [handSystem], {})).toEqual(
+			billOfMaterials(handPlan, [handSystem])
+		);
+	});
+
+	it('does not buy the heads on a lateral twice', () => {
+		// A lateral's devices ARE the heads, already counted off the layouts.
+		const withHead = [
+			{
+				...lateralSystems[0],
+				devices: [{ id: 'dev-1', kind: 'sprinkler-head' as const, at, flowLph: 600 }]
+			}
+		];
+		const bom = billOfMaterials(handPlan, [handSystem], { lateralSystems: withHead });
+		expect(bom.filter((l) => l.item === 'sprinkler-head')).toHaveLength(0);
+		const headCount = bom.filter((l) => l.category === 'head').reduce((n, l) => n + l.quantity, 0);
+		expect(headCount).toBe(4);
 	});
 });

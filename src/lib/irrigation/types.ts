@@ -16,6 +16,7 @@
 import type { Terrain } from './terrain';
 import type { RegimeFit } from './regime';
 import type { LateralNetwork } from './laterals';
+import type { Manifold } from './manifold';
 
 export type Vec2 = readonly [number, number];
 
@@ -323,5 +324,11 @@ export interface IrrigationPlan {
 	 * emitters, so the water report never sees these.
 	 */
 	laterals: LateralNetwork[];
+	/**
+	 * Where the valves sit and the buried mainline that feeds them
+	 * (manifold.ts). Every "how far along the ground is it?" question — wire
+	 * length, trench meters, mainline pipe — is answered from here.
+	 */
+	manifold: Manifold;
 	report: WaterReport;
 }

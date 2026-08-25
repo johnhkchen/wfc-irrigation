@@ -41,6 +41,7 @@ const bom = [
 			sprinklers: plan.sprinklers,
 			dripNets: plan.dripNets,
 			laterals: plan.laterals,
+			manifold: plan.manifold,
 			report: plan.report
 		},
 		systems

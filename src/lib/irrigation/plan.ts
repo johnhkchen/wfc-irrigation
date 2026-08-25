@@ -12,6 +12,7 @@ import { buildDripInput, solveDrip } from './wfc';
 import { analyze } from './analysis';
 import { buildStations } from './stations';
 import { lateralStations, routeLaterals } from './laterals';
+import { planManifold } from './manifold';
 import { effectiveSupplyLpm } from './supply';
 
 export interface PlanOptions {
@@ -38,8 +39,15 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 	// a caller that wants the stations themselves calls buildStations and gets
 	// the same answer.
 	const stations = buildStations(sprinklers, dripNets, effectiveSupplyLpm(yard), opts.seed ?? 1);
-	const laterals = routeLaterals(lateralStations(stations, sprinklers), yard, { seed: opts.seed });
+	// The manifold comes before the laterals, not after: a station's run opens
+	// at the valve box its own solenoid sits in, so the boxes have to be placed
+	// and the mainline routed before there is anywhere for a lateral to start.
+	const manifold = planManifold(stations, sprinklers, dripNets, yard, { seed: opts.seed });
+	const laterals = routeLaterals(lateralStations(stations, sprinklers), yard, {
+		seed: opts.seed,
+		manifold
+	});
 
 	const report = analyze(yard, zones, sprinklers, dripNets);
-	return { yard, zones, sprinklers, dripNets, laterals, report };
+	return { yard, zones, sprinklers, dripNets, laterals, manifold, report };
 }
