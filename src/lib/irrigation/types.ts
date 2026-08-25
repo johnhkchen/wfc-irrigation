@@ -260,8 +260,16 @@ export interface DripNetwork {
 	cells: DripCell[];
 	/** Flow of each emitter, liters/hour. */
 	emitterLph: number;
-	/** Total tubing length, meters. */
+	/** Total tubing length walked cell to cell on the grid, meters. */
 	tubingM: number;
+	/**
+	 * What the same network really lays once each run is pulled taut inside
+	 * its own corridor, meters — the honest Euclidean figure the parts list
+	 * and the installer's score price (see taut.ts). Absent on a hand-built
+	 * network that was never measured, and every reader falls back to
+	 * `tubingM` when it is.
+	 */
+	tautM?: number;
 	fittings: { elbows: number; tees: number; crosses: number };
 	/** Solver attempts consumed (restarts + samples). */
 	attempts: number;

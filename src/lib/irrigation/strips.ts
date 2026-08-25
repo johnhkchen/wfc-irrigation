@@ -46,6 +46,7 @@
  * Pure, framework-free, and rng-free: one input, one network, byte for byte.
  * Meters and y-down like everything else here.
  */
+import { withTautMeters } from './taut';
 import type { DripCell, DripNetwork } from './types';
 import { E, N, S, W } from './types';
 import type { DripInput } from './wfc';
@@ -540,7 +541,7 @@ export function routeHeaderStrips(input: DripInput): DripNetwork | null {
 				`${s.c1 - s.c0 + 1}x${s.r1 - s.r0 + 1} (${s.strips} ${s.axis === 'col' ? 'down' : 'across'})`
 		)
 		.join(', ');
-	return {
+	return withTautMeters({
 		zoneId: input.zoneId,
 		grid,
 		source: { col: source.col, row: source.row },
@@ -558,5 +559,5 @@ export function routeHeaderStrips(input: DripInput): DripNetwork | null {
 				'tees, and the far end turns the corner into the last strip',
 			'deterministic: no rng, no sampling, no restarts — one input, one network'
 		]
-	};
+	});
 }

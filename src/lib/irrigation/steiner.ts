@@ -52,6 +52,7 @@
  *
  * Pure and framework-free, meters and y-down like everything in this folder.
  */
+import { withTautMeters } from './taut';
 import type { DripCell, DripNetwork } from './types';
 import { E, N, S, W } from './types';
 import type { DripInput } from './wfc';
@@ -585,7 +586,10 @@ function emitNetwork(
 	}
 
 	const tubingM = (bits / 2) * cellM;
-	return {
+	// Measured the way it is laid: each run pulled taut inside its own corridor
+	// (taut.ts), which is the figure the parts list and the installer's score
+	// price. `tubingM` stays the grid's own cell-to-cell count.
+	return withTautMeters({
 		zoneId: input.zoneId,
 		grid: input.grid,
 		source: { col: input.source.col, row: input.source.row },
@@ -595,7 +599,7 @@ function emitNetwork(
 		fittings: { elbows, tees, crosses },
 		attempts: 1,
 		notes: notes(deepest, tubingM, cells.length)
-	};
+	});
 }
 
 /**

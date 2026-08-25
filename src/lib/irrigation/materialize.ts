@@ -5,11 +5,16 @@
  *
  * The whole pass is one walk of the network's tree, rooted at the band-0 source:
  * - the source cell hosts the control-zone kit;
- * - a cell where the pipe turns is an `elbow`, three connections a `tee`,
- *   four a `cross` — and bends.ts then decides which of those turns the pipe
- *   can simply sweep through instead of buying an elbow for;
- * - everything between two of those is interior to a straight run, and a
- *   maximal straight run collapses to one `lateral-13mm` segment;
+ * - a cell with three connections is a `tee`, four a `cross`, and those are
+ *   where one run ends and the next begins;
+ * - everything between two of them is ONE run, turns and all. The run is
+ *   pulled taut inside its own corridor (taut.ts) and then laid as one
+ *   segment per taut leg, so a solver staircase is billed and drawn as the
+ *   diagonal it always was rather than as 41% more pipe;
+ * - a corner that survives the pull is an `elbow`, and bends.ts then decides
+ *   which of those the pipe can simply sweep through instead of buying — in
+ *   rigid PVC, which sweeps nothing, the corner snaps to a real fitting angle
+ *   instead and the parts list says which;
  * - an emitter cell hangs a device off whatever part covers it.
  *
  * Units follow types.ts: meters, y-down, degrees clockwise-on-screen from +x,
@@ -31,8 +36,10 @@ import { DEVICE_CATALOG, POINT_EMITTER_REGULATOR_KPA, controlZoneKit } from './c
 import type { SourceSpec } from './components';
 import type { DripCell, DripNetwork, Hydrozone, PlotKind, Vec2, Yard } from './types';
 import { E, emitterFlowLph, N, S, W } from './types';
-import { angleOfDeg, normDeg, pointInRing } from './geometry';
-import { applyBendRules } from './bends';
+import { angleOfDeg, dist, normDeg, pointInRing } from './geometry';
+import { PIPE_BEND_POLICY, applyBendRules, snapRigidPolyline } from './bends';
+import type { SnappedTurn } from './bends';
+import { corridorOf, pullTautIndices } from './taut';
 
 /** The id the control-zone kit is referenced by in `DripSystem.edges`. */
 export const KIT_NODE_ID = 'kit';
@@ -55,9 +62,6 @@ const OPP = [2, 3, 0, 1] as const;
 const key = (col: number, row: number): string => `${col},${row}`;
 
 const popc4 = (m: number): number => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1);
-
-/** Two connections facing each other — the pipe runs straight through. */
-const isStraight = (mask: number): boolean => mask === (N | S) || mask === (E | W);
 
 /**
  * Catalog discharge at (or nearest to) a working pressure. The curves here are
@@ -134,17 +138,6 @@ export function materialize(
 		return -1;
 	};
 
-	// An anchor is a cell that gets its own part: the source (the kit) or a
-	// fitting. Everything else is either interior to a run or a leaf end.
-	const fittingKindOf = (c: DripCell): FittingKind | null => {
-		if (c === root) return null;
-		const deg = popc4(c.connections);
-		if (deg === 4) return 'cross';
-		if (deg === 3) return 'tee';
-		if (deg === 2 && !isStraight(c.connections)) return 'elbow';
-		return null;
-	};
-
 	const segments: PipeSegment[] = [];
 	const fittings: Fitting[] = [];
 	const devices: PlacedDevice[] = [];
@@ -171,50 +164,113 @@ export function materialize(
 		return ref;
 	};
 
-	// Walk the tree from the source, collapsing straight runs as we go. Anchors
-	// are visited in discovery order and their child directions in N,E,S,W order,
-	// so ids are stable for a given network.
+	// Walk the tree from the source, one junction-to-junction run at a time.
+	// A run is followed THROUGH its turns — turns are what the taut pass has to
+	// pull against — and stops only at a tee, a cross or a dead end. Anchors are
+	// visited in discovery order and their child directions in N,E,S,W order, so
+	// ids are stable for a given network.
+	const rigidRun = PIPE_BEND_POLICY[runClass] === 'rigid';
 	const queue: Array<{ cell: DripCell; ref: DripPartRef }> = [{ cell: root, ref: kitRef }];
 	while (queue.length > 0) {
 		const { cell: anchor, ref: anchorRef } = queue.shift()!;
 		const anchorParentDir = anchor === root ? -1 : parentDirOf(anchor);
 		for (let d = 0; d < 4; d++) {
 			if (!(anchor.connections & DIR_BITS[d]) || d === anchorParentDir) continue;
-
-			// Follow the run downstream until it turns, splits, or dead-ends.
 			let cur = byCell.get(key(anchor.col + DC[d], anchor.row + DR[d]));
 			if (!cur) continue;
-			const covered: DripCell[] = [];
-			let steps = 1;
-			let kind = fittingKindOf(cur);
-			while (kind === null && popc4(cur.connections) === 2) {
-				covered.push(cur);
-				const next = byCell.get(key(cur.col + DC[d], cur.row + DR[d]));
-				if (!next) break;
-				cur = next;
-				steps++;
-				kind = fittingKindOf(cur);
+
+			// -- The run as the grid laid it: every cell it covers, and the
+			//    corners its straight stretches collapse to.
+			const cells: DripCell[] = [anchor];
+			const corners: Vec2[] = [center(anchor.col, anchor.row)];
+			const cornerOfCell: number[] = [0];
+			let dir = d;
+			let terminalKind: FittingKind | null = null;
+			for (;;) {
+				const deg = popc4(cur.connections);
+				let nd = -1;
+				if (deg < 3) {
+					for (let k = 0; k < 4 && nd < 0; k++) {
+						if (!(cur.connections & DIR_BITS[k]) || k === OPP[dir]) continue;
+						if (byCell.get(key(cur.col + DC[k], cur.row + DR[k]))) nd = k;
+					}
+				}
+				cells.push(cur);
+				if (deg >= 3 || nd < 0 || nd !== dir) corners.push(center(cur.col, cur.row));
+				cornerOfCell.push(corners.length - 1);
+				if (deg >= 3) {
+					terminalKind = deg === 4 ? 'cross' : 'tee';
+					break;
+				}
+				if (nd < 0) break; // a dead end: the run simply stops here
+				dir = nd;
+				cur = byCell.get(key(cur.col + DC[nd], cur.row + DR[nd]))!;
 			}
 
-			const segRef = addSegment(
-				runClass,
-				center(anchor.col, anchor.row),
-				center(cur.col, cur.row),
-				steps * cellM,
-				anchorRef
-			);
-			if (anchor === root) fromKit.add(segRef.id);
-			for (const c of covered) partAtCell.set(key(c.col, c.row), segRef);
+			// -- Pull it taut inside its own corridor, then (for pipe that turns
+			//    only at a fitting) snap what is left to angles that exist.
+			const corridor = corridorOf(net.grid, cells, yard);
+			let kept = pullTautIndices(corners, corridor);
+			let points = kept.map((i) => corners[i]);
+			let turns: SnappedTurn[] | null = null;
+			if (rigidRun) {
+				const snapped = snapRigidPolyline(points, corridor);
+				points = snapped.points;
+				turns = snapped.turns;
+				kept = snapped.keep.map((k) => kept[k]);
+			}
 
-			if (kind !== null) {
+			// -- Emit it: one segment per taut leg, a fitting at every corner
+			//    that survived, and the junction (if any) it arrives at.
+			const legs: DripPartRef[] = [];
+			let parentRef = anchorRef;
+			for (let leg = 0; leg + 1 < points.length; leg++) {
+				const segRef = addSegment(
+					runClass,
+					points[leg],
+					points[leg + 1],
+					dist(points[leg], points[leg + 1]),
+					parentRef
+				);
+				legs.push(segRef);
+				if (anchor === root && leg === 0) fromKit.add(segRef.id);
+				parentRef = segRef;
+
+				const vertex = leg + 1;
+				if (vertex >= points.length - 1) continue;
+				const angles = turns ? turns[vertex - 1].fittings : [undefined];
+				for (const angleDeg of angles) {
+					const ref: DripPartRef = { kind: 'fitting', id: `fit-${fittings.length + 1}` };
+					fittings.push({
+						id: ref.id,
+						kind: 'elbow',
+						at: points[vertex],
+						...(angleDeg === undefined ? {} : { angleDeg })
+					});
+					edges.push({ child: ref, parent: parentRef });
+					parentRef = ref;
+				}
+			}
+
+			// -- Which leg covers which cell, so a device knows what it hangs off.
+			const lastLeg = Math.max(0, legs.length - 1);
+			const legOfCorner = (v: number): number => {
+				let leg = 0;
+				for (let i = 1; i < kept.length - 1; i++) if (kept[i] <= v) leg = i;
+				return Math.min(leg, lastLeg);
+			};
+			for (let i = 1; i < cells.length; i++) {
+				if (i === cells.length - 1 && terminalKind !== null) continue;
+				const c = cells[i];
+				if (legs.length > 0) partAtCell.set(key(c.col, c.row), legs[legOfCorner(cornerOfCell[i])]);
+			}
+
+			if (terminalKind !== null) {
 				const ref: DripPartRef = { kind: 'fitting', id: `fit-${fittings.length + 1}` };
-				fittings.push({ id: ref.id, kind, at: center(cur.col, cur.row) });
-				edges.push({ child: ref, parent: segRef });
+				fittings.push({ id: ref.id, kind: terminalKind, at: points[points.length - 1] });
+				edges.push({ child: ref, parent: parentRef });
 				partAtCell.set(key(cur.col, cur.row), ref);
 				queue.push({ cell: cur, ref });
-			} else {
-				// A leaf end: the run simply stops here, nothing to join.
-				partAtCell.set(key(cur.col, cur.row), segRef);
 			}
 		}
 	}

@@ -475,6 +475,14 @@ export interface Fitting {
 	id: string;
 	kind: FittingKind;
 	at: Vec2;
+	/**
+	 * The turn this fitting is bought in, degrees — set only where the angle is
+	 * part of the part number. Rigid PVC turns at a moulded fitting and nowhere
+	 * else, so its elbows are 22.5°, 45° or 90° and the parts list says which
+	 * (see bends.ts `PVC_FITTING_ANGLES`). Poly sweeps its corners, so a poly
+	 * elbow leaves this unset and lists as a plain elbow, exactly as before.
+	 */
+	angleDeg?: number;
 }
 
 /** One placed device, with the flow it is planned at (liters/hour). */

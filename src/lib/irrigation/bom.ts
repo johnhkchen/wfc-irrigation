@@ -66,6 +66,14 @@ const CATEGORY_ORDER: readonly BomLine['category'][] = [
  */
 export const SWEPT_BEND_ITEM = 'swept bends in poly';
 
+/**
+ * How a fitting is named on the list: its kind, plus the angle where the angle
+ * is part of what you ask for at the counter.
+ */
+export function fittingItem(kind: FittingKind, angleDeg?: number): string {
+	return angleDeg === undefined ? kind : `${kind} ${angleDeg}°`;
+}
+
 /** The `item` of the line that counts ground opened rather than parts bought. */
 export const TRENCH_ITEM = 'trench';
 
@@ -298,19 +306,27 @@ export function billOfMaterials(
 		}
 	}
 
-	// --- Fittings: one line per kind ----------------------------------------
-	const fittings = new Map<FittingKind, number>();
+	// --- Fittings: one line per kind, and per angle where the angle is the part.
+	//     A poly elbow is just an elbow — the tubing decides how far it turns.
+	//     A PVC elbow is 22.5°, 45° or 90° and you buy the one you need, so the
+	//     line says which (see bends.ts `PVC_FITTING_ANGLES`).
+	const fittings = new Map<string, { kind: FittingKind; angleDeg?: number; count: number }>();
 	for (const system of [...systems, ...(supply.lateralSystems ?? [])]) {
 		for (const fitting of system.fittings) {
-			fittings.set(fitting.kind, (fittings.get(fitting.kind) ?? 0) + 1);
+			const item = fittingItem(fitting.kind, fitting.angleDeg);
+			const seen = fittings.get(item);
+			if (seen) seen.count++;
+			else fittings.set(item, { kind: fitting.kind, angleDeg: fitting.angleDeg, count: 1 });
 		}
 	}
-	for (const [kind, count] of fittings) {
+	for (const [item, { kind, angleDeg, count }] of fittings) {
 		const ports = FITTING_PORTS[kind];
 		lines.push({
 			category: 'fitting',
-			item: kind,
-			spec: `${ports} pipe ${ports === 1 ? 'port' : 'ports'}`,
+			item,
+			spec:
+				`${ports} pipe ${ports === 1 ? 'port' : 'ports'}` +
+				(angleDeg === undefined ? '' : `, turns ${angleDeg}°`),
 			quantity: count,
 			unit: 'each'
 		});

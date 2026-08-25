@@ -28,6 +28,7 @@ import { TAPE_SPEC } from './components';
 import { dist, makeRng, pointInRing, ringCentroid } from './geometry';
 import { diggableMask, isDiggable } from './keep-out';
 import { elevationAt } from './terrain';
+import { tautNote, withTautMeters } from './taut';
 import { improveSteiner, routeSteiner } from './steiner';
 
 export interface DripInput {
@@ -441,7 +442,7 @@ function pricedScore(
 ): number {
 	const t = tallyNetwork(net, openGround);
 	return (
-		net.tubingM -
+		laidM(net) -
 		t.sharedM +
 		prices.elbow * t.elbows +
 		prices.tee * t.tees +
@@ -452,6 +453,16 @@ function pricedScore(
 		parallelPenalty * parallelRunPairs(net)
 	);
 }
+
+/**
+ * The meters a network really lays: taut where it has been measured taut
+ * (taut.ts), the grid's own cell-to-cell count where it has not.
+ *
+ * A staircase on a 4-connected grid bills 41% long as a diagonal, and nothing
+ * that prices pipe should be reading that number. Every network this module
+ * emits carries `tautM`; a hand-built one in a test may not, and falls back.
+ */
+export const laidM = (net: DripNetwork): number => net.tautM ?? net.tubingM;
 
 /**
  * What a tee costs, in meters of tubing: **8**.
@@ -1171,6 +1182,8 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 			attempts: 0,
 			notes: pruned > 0 ? [`pruned ${pruned} dead-end cells`] : []
 		};
+		// Priced as it is laid, not as the grid stepped it out.
+		withTautMeters(net);
 		return { score: scoreFor(input, net), net };
 	};
 
@@ -1190,12 +1203,12 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	// one axis the greedy tree is authoritative on, so it stays the yardstick.
 	const baselineM = baseline
 		? greedy
-			? Math.min(greedy.tubingM, baseline.tubingM)
-			: baseline.tubingM
+			? Math.min(laidM(greedy), laidM(baseline))
+			: laidM(baseline)
 		: null;
 	const boundM = baselineM !== null ? (input.tubingBound ?? TUBING_BOUND) * baselineM : Infinity;
 	const withinBound = (): boolean => {
-		for (const sol of solutions) if (sol.net.tubingM <= boundM + 1e-9) return true;
+		for (const sol of solutions) if (laidM(sol.net) <= boundM + 1e-9) return true;
 		return false;
 	};
 	let attempts = 0;
@@ -1253,7 +1266,7 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	// inside the rail on its own. Pricing junctions honestly parted them: a
 	// sample can now win on fittings while spending more pipe than the greedy
 	// tree ever needed, and that sample must not ship over one that did both.)
-	const eligible = solutions.filter((s) => s.net.tubingM <= boundM + 1e-9);
+	const eligible = solutions.filter((s) => laidM(s.net) <= boundM + 1e-9);
 	const pool = eligible.length > 0 ? eligible : solutions;
 	let best = pool[0],
 		worst = solutions[0];
@@ -1270,7 +1283,7 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	const held = eligible.length > 0;
 	let net = best.net;
 	let fellBack = false;
-	if (!held && baseline && baseline.tubingM < net.tubingM - 1e-9) {
+	if (!held && baseline && laidM(baseline) < laidM(net) - 1e-9) {
 		net = baseline;
 		fellBack = true;
 	}
@@ -1288,7 +1301,7 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 		}
 	}
 	const shippedScore = scoreFor(input, net);
-	const ratio = baseline && baseline.tubingM > 0 ? net.tubingM / baseline.tubingM : null;
+	const ratio = baseline && laidM(baseline) > 0 ? laidM(net) / laidM(baseline) : null;
 	const baselineNotes = fellBack ? net.notes : [];
 	net.attempts = attempts;
 	net.notes = [
@@ -1298,11 +1311,12 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 		`heuristics: bands limited to [bfs, bfs+${OFFS - 1}]; forced-pipe cells collapse first (farthest from source first, so chains grow emitter->source), then free cells by min-domain with ascending-BFS tie-break; shape weights blank 20 / end 4 / straight 7 / elbow 0.5 / tee 0.5 / cross 0.1, uniform over parent+band within a shape`,
 		...baselineNotes
 	];
+	if (laidM(net) < net.tubingM - 1e-9) net.notes.push(tautNote(laidM(net), net.tubingM));
 	if (baseline)
 		net.notes.push(
 			`trunk bias on: the ${baseline.cells.length} cells of the greedy Steiner tree (${baseline.tubingM.toFixed(2)} m) sample at ${TRUNK_WEIGHT}x their flat weight`,
-			`tubing bound ${input.tubingBound ?? TUBING_BOUND}x the greedy tree = ${boundM.toFixed(2)} m; ` +
-				`shipped ${net.tubingM.toFixed(2)} m at ratio ${ratio === null ? 'n/a' : ratio.toFixed(3)} ` +
+			`tubing bound ${input.tubingBound ?? TUBING_BOUND}x the greedy tree = ${boundM.toFixed(2)} m of taut pipe; ` +
+				`shipped ${laidM(net).toFixed(2)} m at ratio ${ratio === null ? 'n/a' : ratio.toFixed(3)} ` +
 				`after ${solutions.length} samples in ${attempts}/${maxAttempts} attempts — ` +
 				(held
 					? 'inside the bound'
