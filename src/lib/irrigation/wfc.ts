@@ -33,7 +33,6 @@ import { improveSteiner, routeSteiner } from './steiner';
 import type { PortalGate } from './portals';
 import type { PipeClass } from './components';
 import { bandExcessKPa } from './feed-point';
-import { POINT_EMITTER_MIN_KPA } from './hydraulic-audit';
 import { tapPressureKPa } from './supply';
 
 export interface DripInput {
@@ -838,16 +837,18 @@ export function buildDripInput(
 	};
 	if (opts?.seed !== undefined) input.seed = opts.seed;
 
-	// The hard rail (T-016-03): a path that has already eaten this zone's whole
-	// pressure budget before the water arrives is not a layout anybody would
-	// lay, so the router never grows one — the same kind of ceiling as
-	// `maxBands`. Priced at the zone's WHOLE draw, which is the most any one
-	// length of its pipe could be carrying, against what a point emitter needs
-	// to work off what the tap can lean on.
-	const zoneLph = emitters.reduce((sum, e) => sum + (e.lph ?? EMITTER_LPH), 0);
-	const budgetKPa = tapPressureKPa(yard) - POINT_EMITTER_MIN_KPA;
-	if (zoneLph > 0 && budgetKPa > 0)
-		input.lossRail = { cls: DRIP_RUN_CLASS, flowLph: zoneLph, budgetKPa };
+	// The hard rail (T-016-03): a path that would eat this zone's WHOLE pressure
+	// budget before the water gets there is not a layout, it is a fantasy —
+	// there is nothing left at the end of it — so the router never grows one,
+	// the same kind of ceiling as `maxBands`. Priced at the SMALLEST draw in
+	// the zone, which makes it a genuine lower bound: every meter of pipe
+	// carries at least what the emitter on the end of it takes. See the note in
+	// laterals.ts for why pricing the whole zone's draw here would be arithmetic
+	// about a pipe that does not exist.
+	const leastLph = emitters.length > 0 ? Math.min(...emitters.map((e) => e.lph ?? EMITTER_LPH)) : 0;
+	const budgetKPa = tapPressureKPa(yard);
+	if (leastLph > 0 && budgetKPa > 0)
+		input.lossRail = { cls: DRIP_RUN_CLASS, flowLph: leastLph, budgetKPa };
 
 	// Slope shaping: sample the ground under every cell center, then depress
 	// every direction that would run the pipe up or down a bank instead of

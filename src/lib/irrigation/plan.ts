@@ -37,7 +37,9 @@ import type { LateralNetwork } from './laterals';
 import { LATERAL_PIPE_CLASS, buildLateralInput, lateralStations, routeLaterals } from './laterals';
 import type { Remediation } from './remediate';
 import { remediateDrip, remediateLateral } from './remediate';
+import type { Manifold } from './manifold';
 import { planManifold, trenchGrid } from './manifold';
+import type { OpenGround } from './trenches';
 import { openGround, openGroundMask, recordTrench } from './trenches';
 import { crossesOnce, planPortals, withoutGate, zoneAreas } from './portals';
 import { effectiveSupplyLpm, tapPressureKPa } from './supply';
@@ -79,16 +81,16 @@ const DRIP_PIPE_CLASS = 'lateral-13mm';
 
 /**
  * How many times the yard is laid, audited and remediated before the ladder
- * gives up and refuses what is left: **3**.
+ * gives up and refuses what is left: **6**.
  *
  * Only rung 3 costs a pass — re-feeding and upsizing are settled inside the
- * pass that found the fault. So this is a cap on how many times one zone's
- * valves may be cut in two, and three is a zone going from one valve to as
- * many as four. A yard that still starves after that is not a yard a bigger
- * budget of passes fixes; it is a yard that needs a second supply line, which
- * is what the refusal note says.
+ * pass that found the fault. So this is a cap on how many times a zone's valves
+ * may be cut, and every cut costs one full re-lay of the yard, which is why
+ * there is a cap at all. A yard still starving after five cuts is not a yard a
+ * bigger budget fixes; it is a yard that needs a second supply line, which is
+ * what the refusal note says.
  */
-export const REMEDIATION_PASSES = 3;
+export const REMEDIATION_PASSES = 6;
 
 /**
  * This zone's valve cut with one station replaced by the two halves the ladder
@@ -166,11 +168,16 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 		...(opts.router ? { router: opts.router } : {})
 	};
 	let splits: Map<string, string[][]> = new Map();
-	let stations: Station[] = [];
-	let ground = openGround(trenchGrid(yard));
-	let manifold = planManifold([], sprinklers, coldDrip, yard, { seed: opts.seed });
-	let laterals: LateralNetwork[] = [];
-	let remediations: Remediation[] = [];
+	// Written by every pass and read after the last one. The loop below always
+	// runs at least once, which is what the definite-assignment marks say.
+	let stations!: Station[];
+	let ground!: OpenGround;
+	let manifold!: Manifold;
+	let laterals!: LateralNetwork[];
+	// Every rung the ladder actually climbed, over every pass — a station that
+	// passed its audit leaves nothing behind, and a station that was split
+	// leaves the split and then whatever its two halves needed next pass.
+	const remediations: Remediation[] = [];
 	for (let pass = 0; ; pass++) {
 		// One record of open ground for the whole yard, on the trench raster,
 		// filled in the order the trencher would actually work. A fresh one per
@@ -201,7 +208,6 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 		const canSplit = pass + 1 < REMEDIATION_PASSES;
 		const next = new Map(splits);
 		let cutAValve = false;
-		remediations = [];
 		for (let k = 0; k < laterals.length; k++) {
 			const lateral = laterals[k];
 			const fix = remediateLateral(lateral, yard, {
@@ -215,9 +221,10 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 					tubing: LATERAL_PIPE_CLASS,
 					...(opts.router ? { router: opts.router } : {})
 				},
-				canSplit
+				canSplit,
+				pass
 			});
-			remediations.push(fix);
+			if (fix.rung !== 'as-laid') remediations.push(fix);
 			if (fix.splitInto) {
 				next.set(lateral.zoneId, valveCutFor(stations, lateral.stationId, fix.splitInto));
 				cutAValve = true;

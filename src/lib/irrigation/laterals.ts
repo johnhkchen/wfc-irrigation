@@ -60,7 +60,6 @@ import { diggableMask } from './keep-out';
 import { portalGateFor } from './portals';
 import { chooseFeedPoint } from './feed-choice';
 import { tapPressureKPa } from './supply';
-import { SPRAY_MIN_KPA } from './hydraulic-audit';
 import { materialize } from './materialize';
 import { dist } from './geometry';
 import { TRENCH_CELL_M, cellCenter, nearestDiggableCell, trenchGrid, valveBoxOf } from './manifold';
@@ -309,20 +308,24 @@ export function buildLateralInput(
 		emitterLph: 0
 	};
 	if (opts.seed !== undefined) input.seed = opts.seed;
-	// The hard rail (T-016-03): a path that has already spent the zone's whole
-	// pressure budget before it arrives is not a run anybody would lay, so the
-	// router refuses to grow one — the same kind of ceiling as `maxBands`, and
-	// enforced in the same place. The budget is what the valve is fed at less
-	// the pressure a spray head needs to throw; the flow is the WHOLE station,
-	// which is the most any one segment of the run could be carrying.
+	// The hard rail (T-016-03): a path that would eat the zone's WHOLE pressure
+	// budget before the water gets there is not a run, it is a fantasy — there
+	// is nothing left at the end of it — so the router refuses to grow one, the
+	// same kind of ceiling as `maxBands` and enforced in the same place.
+	//
+	// Priced at the SMALLEST draw on the run, which makes the rail a genuine
+	// lower bound: every meter of pipe carries at least what the one device on
+	// the end of it takes, so a path the rail refuses is a path no honest
+	// accounting of the flow could have saved. Pricing at the station's whole
+	// flow would be arithmetic about a pipe that does not exist — only the
+	// first meter carries the whole station — and it refuses runs that audit
+	// green. This is a rail, not the audit: it exists so the remediation ladder
+	// starts from trees that could plausibly hold water, and hydraulic-audit.ts,
+	// walking the real flow down the real pipe, is what decides whether they do.
 	const inletKPa = opts.inletKPa ?? tapPressureKPa(yard);
-	const budgetKPa = inletKPa - SPRAY_MIN_KPA;
-	if (budgetKPa > 0)
-		input.lossRail = {
-			cls: LATERAL_PIPE_CLASS,
-			flowLph: stationFlowLpm(station) * LPH_PER_LPM,
-			budgetKPa
-		};
+	const leastLph = Math.min(...input.emitters.map((e) => e.lph ?? input.emitterLph));
+	if (inletKPa > 0 && leastLph > 0)
+		input.lossRail = { cls: LATERAL_PIPE_CLASS, flowLph: leastLph, budgetKPa: inletKPa };
 	// Ground the mainline and the earlier stations already opened, as of right
 	// now: the mask is read fresh per station, because the station before this
 	// one has just added its own trench to it.

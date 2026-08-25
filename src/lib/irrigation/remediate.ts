@@ -39,7 +39,7 @@ import type { DripCell, DripNetwork, Hydrozone, Vec2, Yard } from './types';
 import type { PipeClass } from './components';
 import { PIPE_CLASS_ORDER } from './components';
 import type { HydraulicViolation } from './hydraulic-audit';
-import { SPRAY_MIN_KPA, auditDrip, auditLateral } from './hydraulic-audit';
+import { SPRAY_MIN_KPA, auditDrip, auditLateral, elevationHeadKPa } from './hydraulic-audit';
 import type { NetworkFlows } from './feed-point';
 import { pipePressure, trunkSpine, worstPathLossKPa } from './feed-point';
 import { chooseFeedPoint } from './feed-choice';
@@ -65,6 +65,14 @@ export interface Remediation {
 	/** The station (a lateral) or zone (a drip network) this is about. */
 	id: string;
 	zoneId: string;
+	/**
+	 * Which lap of route-audit-remediate this was, counting from 0.
+	 *
+	 * It matters because rung 3 re-cuts a zone's valves and the station ids are
+	 * renumbered west-to-east, so `${zoneId}-s2` in one pass and the next are
+	 * two different valves. Only the LAST pass describes what shipped.
+	 */
+	pass: number;
 	rung: Rung;
 	/** The run that ships. Null where the ladder ran out: the zone goes unwatered. */
 	net: DripNetwork | null;
@@ -121,17 +129,27 @@ export function upsizeCells(
 }
 
 /**
- * Where to cut a run in two: the first cell on the trunk spine that has already
- * spent half the friction the worst device pays, and everything hanging below
- * it.
+ * Where to cut a run in two: a cell on the trunk spine, and everything hanging
+ * below it.
  *
- * Half the FRICTION rather than half the pipe, because friction is what the
- * split is being asked to halve — on a run whose far end is skinny and thirsty,
- * the hydraulic midpoint sits much nearer the valve than the geometric one.
+ * The cut wanted is the HYDRAULIC midpoint — the cell by which half the
+ * friction the worst device pays has already been spent — because friction is
+ * what the split is being asked to halve. On a run whose far end is long and
+ * thirsty that sits much nearer the valve than the geometric middle, which is
+ * the whole point.
+ *
+ * `usable` is what keeps it from being a cut that changes nothing. Half a run's
+ * friction is often spent on the approach, before the pipe reaches the first
+ * head at all, and cutting there would put every head on one valve and none on
+ * the other. So every cell of the spine is a candidate, the ones that leave
+ * both sides with something on them are kept, and the nearest to the halfway
+ * mark of those wins. Ties go to the shallower cell, which is the one that
+ * leaves less pipe on the far valve.
  */
 export function hydraulicMidpoint(
 	net: DripNetwork,
-	flows: NetworkFlows
+	flows: NetworkFlows,
+	usable: (below: ReadonlySet<number>) => boolean = () => true
 ): { mid: number; below: Set<number> } | null {
 	const spine = trunkSpine(net, flows);
 	if (spine.length < 2) return null;
@@ -139,24 +157,26 @@ export function hydraulicMidpoint(
 	const worst = walk.lossKPa.get(spine[spine.length - 1]) ?? 0;
 	if (!(worst > 0)) return null;
 
-	let mid = -1;
+	/** Everything the water reaches only by passing through `mid`. */
+	const belowOf = (mid: number): Set<number> => {
+		const below = new Set<number>([mid]);
+		for (const i of walk.lossKPa.keys()) {
+			let at: number | undefined = i;
+			while (at !== undefined && at !== mid) at = walk.parentOf.get(at);
+			if (at === mid) below.add(i);
+		}
+		return below;
+	};
+
+	let best: { mid: number; below: Set<number>; off: number } | null = null;
 	for (const i of spine) {
 		if (i === spine[0]) continue; // the source itself is not a cut
-		if ((walk.lossKPa.get(i) ?? 0) >= worst / 2) {
-			mid = i;
-			break;
-		}
+		const below = belowOf(i);
+		if (!usable(below)) continue;
+		const off = Math.abs((walk.lossKPa.get(i) ?? 0) - worst / 2);
+		if (best === null || off < best.off - 1e-9) best = { mid: i, below, off };
 	}
-	if (mid < 0) return null;
-
-	// Everything the water reaches only by passing through `mid`.
-	const below = new Set<number>([mid]);
-	for (const i of walk.lossKPa.keys()) {
-		let at: number | undefined = i;
-		while (at !== undefined && at !== mid) at = walk.parentOf.get(at);
-		if (at === mid) below.add(i);
-	}
-	return { mid, below };
+	return best ? { mid: best.mid, below: best.below } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -177,6 +197,8 @@ export interface LateralLadderOptions {
 	 * forever.
 	 */
 	canSplit: boolean;
+	/** Which lap of route-audit-remediate this is, for the record. */
+	pass?: number;
 }
 
 /** The audit's complaints about one candidate run for this station. */
@@ -212,6 +234,7 @@ export function remediateLateral(
 	const base: Remediation = {
 		id: lateral.stationId,
 		zoneId: lateral.zoneId,
+		pass: opts.pass ?? 0,
 		rung: 'as-laid',
 		net: lateral.net,
 		attempts: [],
@@ -229,6 +252,24 @@ export function remediateLateral(
 		`Valve ${lateral.stationId} fails its pressure check as laid: ` +
 			`${first.violations.map((v) => v.message).join(' ')}`
 	);
+
+	// Before spending a rung: is there a rung that could possibly work? Every
+	// one of them takes friction OUT of the run, and friction is already the
+	// only thing between the valve and the head. A head that would still starve
+	// with no pipe in the way at all is a head no layout reaches, so say so now
+	// rather than cutting the zone into pieces that all fail the same way.
+	const dry = dryPressureKPa(lateral, lateral.net, yard, opts.inletKPa);
+	if (dry !== null && dry < SPRAY_MIN_KPA) {
+		const note =
+			`Valve ${lateral.stationId} on ${lateral.zoneId} ships unwatered. Even with no pipe in ` +
+			`the way at all its far sprinkler would see ${round(dry)} kPa, and a spray head needs ` +
+			`${SPRAY_MIN_KPA} kPa to throw as far as this layout assumes — so no run, no fitting ` +
+			`and no extra valve can fix it. This zone needs more pressure at the tap than the ` +
+			`house is giving it: a booster pump, or a larger service line from the meter.`;
+		base.notes.push(note);
+		base.attempts.push({ rung: 'refused', cleared: false, note });
+		return { ...base, rung: 'refused', net: null, attempts: base.attempts };
+	}
 
 	// --- Rung 1: re-feed, with the starving head's path weighed heavier -----
 	const refed = chooseFeedPoint(opts.input, lateral.net, {
@@ -288,6 +329,14 @@ export function remediateLateral(
 
 	// --- Rung 3: split the valve at the run's hydraulic midpoint ------------
 	const cut = opts.canSplit ? splitHeads(lateral, standing, flows) : null;
+	if (!cut)
+		base.attempts.push({
+			rung: 'split',
+			cleared: false,
+			note: opts.canSplit
+				? `there is no cut of ${lateral.stationId} that puts sprinklers on both valves`
+				: `${lateral.stationId} has already been cut as far as this plan will cut a zone`
+		});
 	if (cut) {
 		base.attempts.push({
 			rung: 'split',
@@ -300,10 +349,36 @@ export function remediateLateral(
 	}
 
 	// --- Out of rungs: refuse, and say what the yard actually needs ---------
-	const note = refusalNote(lateral, standing, flows, opts.inletKPa);
+	const note = refusalNote(lateral, standing, flows, opts.inletKPa, base.attempts);
 	base.notes.push(note);
 	base.attempts.push({ rung: 'refused', cleared: false, note });
 	return { ...base, rung: 'refused', net: null, attempts: base.attempts };
+}
+
+/**
+ * What the run's worst head would see with NO friction at all — the valve's own
+ * pressure, plus whatever the hill between them gives or takes.
+ *
+ * Null for a run with no heads to ask about.
+ */
+function dryPressureKPa(
+	lateral: LateralNetwork,
+	net: DripNetwork,
+	yard: Yard,
+	inletKPa: number
+): number | null {
+	const { cellM, origin } = net.grid;
+	const at = (col: number, row: number): Vec2 => [
+		origin[0] + (col + 0.5) * cellM,
+		origin[1] + (row + 0.5) * cellM
+	];
+	const valve = at(net.source.col, net.source.row);
+	let worst: number | null = null;
+	for (const head of lateral.heads) {
+		const kPa = inletKPa + elevationHeadKPa(yard, valve, at(head.col, head.row));
+		if (worst === null || kPa < worst) worst = kPa;
+	}
+	return worst;
 }
 
 /**
@@ -320,14 +395,20 @@ function splitHeads(
 	flows: NetworkFlows
 ): string[][] | null {
 	if (lateral.heads.length < 2) return null;
-	const point = hydraulicMidpoint(net, flows);
-	if (!point) return null;
 	const { cols } = net.grid;
-	const far: string[] = [];
-	const near: string[] = [];
-	for (const head of lateral.heads)
-		(point.below.has(head.row * cols + head.col) ? far : near).push(head.headId);
-	if (far.length === 0 || near.length === 0) return null;
+	const sides = (below: ReadonlySet<number>): { near: string[]; far: string[] } => {
+		const near: string[] = [];
+		const far: string[] = [];
+		for (const head of lateral.heads)
+			(below.has(head.row * cols + head.col) ? far : near).push(head.headId);
+		return { near, far };
+	};
+	const point = hydraulicMidpoint(net, flows, (below) => {
+		const { near, far } = sides(below);
+		return near.length > 0 && far.length > 0;
+	});
+	if (!point) return null;
+	const { near, far } = sides(point.below);
 	return [near, far];
 }
 
@@ -336,19 +417,30 @@ function refusalNote(
 	lateral: LateralNetwork,
 	net: DripNetwork,
 	flows: NetworkFlows,
-	inletKPa: number
+	inletKPa: number,
+	attempts: readonly RemediationAttempt[]
 ): string {
 	const runM = net.tautM ?? net.tubingM;
 	const lossKPa = worstPathLossKPa(net, flows);
+	const tried: string[] = [];
+	if (attempts.some((a) => a.rung === 're-feed')) tried.push('moving where the pipe comes in');
+	if (attempts.some((a) => a.rung === 'upsize')) tried.push('running a size coarser');
+	if (attempts.some((a) => a.rung === 'split')) tried.push('splitting the valve in two');
+	const said =
+		tried.length === 0
+			? 'There was nothing left to try'
+			: tried.length === 1
+				? `${tried[0][0].toUpperCase()}${tried[0].slice(1)} was tried and it was not enough`
+				: `${tried.slice(0, -1).join(', ')} and ${tried[tried.length - 1]} were all tried, ` +
+					`and none of them was enough`;
 	return (
 		`Valve ${lateral.stationId} on ${lateral.zoneId} ships unwatered. Its run is ` +
 		`${runM.toFixed(0)} m long and turns on ${lateral.heads.length} sprinklers at once; ` +
 		`19 mm pipe loses ${round(lossKPa)} kPa getting to the far end of that, and the last ` +
 		`sprinkler needs ${SPRAY_MIN_KPA} kPa off a ${round(inletKPa)} kPa valve to throw as far ` +
-		`as this layout assumes. Moving where the pipe comes in, running a size coarser and ` +
-		`splitting the valve were all tried and none of them was enough. This zone needs a ` +
-		`second supply line run to it from the tap — that is a change to the house's plumbing, ` +
-		`and it is not something the plan can make for itself.`
+		`as this layout assumes. ${said}. This zone needs a second supply line run to it from ` +
+		`the tap — that is a change to the house's plumbing, and it is not something the plan ` +
+		`can make for itself.`
 	);
 }
 
@@ -386,6 +478,7 @@ export function remediateDrip(
 	const base: Remediation = {
 		id: zone.id,
 		zoneId: zone.id,
+		pass: 0,
 		rung: 'as-laid',
 		net,
 		attempts: [],
