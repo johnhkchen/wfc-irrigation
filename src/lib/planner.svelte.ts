@@ -19,6 +19,8 @@ import {
 	buildSuitability,
 	collapseBiomes,
 	MAD_PCT,
+	madronaYard,
+	madronaZones,
 	materializeLaterals,
 	sampleYard,
 	sampleZones,
@@ -47,6 +49,11 @@ import type {
 } from '#lib';
 import { billOfMaterials } from './irrigation/bom.ts';
 import type { BomLine } from './irrigation/bom.ts';
+import { buildDripInput, dripTrouble } from './irrigation/wfc.ts';
+import type { DripTrouble } from './irrigation/wfc.ts';
+import { describeTapMove, snapTap, tallyPlan } from './irrigation/tap.ts';
+import type { PlanTally, TapDelta } from './irrigation/tap.ts';
+import { dist } from './irrigation/geometry.ts';
 import { electricalBom, planElectrical } from './irrigation/electrical.ts';
 import type { ElectricalPlan } from './irrigation/electrical.ts';
 import { emptyManifold } from './irrigation/manifold.ts';
@@ -107,8 +114,11 @@ function mergeBom(lines: BomLine[]): BomLine[] {
 	);
 }
 
-/** What the plan's pointer is for: picking plots, or marking ground off limits. */
-export type PlanTool = 'select' | 'keep-out';
+/**
+ * What the plan's pointer is for: picking plots, marking ground off limits, or
+ * putting the tap somewhere else.
+ */
+export type PlanTool = 'select' | 'keep-out' | 'move-tap';
 
 /**
  * The plot's own name as it reads mid-sentence — "The fence bed can't be
@@ -125,6 +135,55 @@ export function blockedNote({ plot, why }: UnroutablePlot): string {
 		? `The ${name} can't be reached — the keep-out blocks every path from the tap.`
 		: `The ${name} is marked no digging here — no pipe can be laid in it.`;
 }
+
+/** Meters to the nearest whole meter, for prose that nobody will measure with. */
+const roughM = (m: number): string => String(Math.round(m));
+
+/**
+ * Why a drip zone came back with no pipe in it, said to the person looking at
+ * the plan. `null` is a zone that should have solved and did not — the solver
+ * ran out of tries rather than hitting a wall — and that is worth saying too,
+ * because the answer to it is Reshuffle rather than moving anything.
+ */
+export function dripTroubleNote(name: string, trouble: DripTrouble | null): string | null {
+	const it = midSentence(name);
+	if (trouble === null) {
+		return `No drip layout came out for the ${it} from where the tap is now — try Reshuffle, or move the tap.`;
+	}
+	switch (trouble.kind) {
+		case 'nothing-to-water':
+			return null;
+		case 'source-blocked':
+			return `No drip line can leave the tap for the ${it} — the ground right by the tap is marked no digging here.`;
+		case 'unreachable':
+			return `No trench can get from the tap to the ${it}.`;
+		case 'too-far':
+			return (
+				`The far end of the ${it} is about ${roughM(trouble.farthestM ?? 0)} m of pipe from the tap — ` +
+				`further than the ${roughM(trouble.budgetM ?? 0)} m one drip run can hold. ` +
+				`Move the tap back this way, or split the zone.`
+			);
+	}
+}
+
+/** One of the properties the header offers, and the zones it arrives with. */
+export interface DemoYard {
+	id: string;
+	/** What the header calls it — a name you could say aloud. */
+	label: string;
+	yard: Yard;
+	zones: Hydrozone[];
+}
+
+/**
+ * The two demo properties, in the order the header offers them. The sample lot
+ * is deliberately tame; the Madrona house is the one with a deck you can't dig
+ * and a courtyard the pipes have to sneak into.
+ */
+export const DEMO_YARDS: DemoYard[] = [
+	{ id: sampleYard.id, label: 'Sample', yard: sampleYard, zones: sampleZones },
+	{ id: madronaYard.id, label: 'Madrona', yard: madronaYard, zones: madronaZones }
+];
 
 /** Ground that wants water at all — the only plots a zone will accept. */
 export function plantable(plot: Plot): boolean {
@@ -151,6 +210,20 @@ export class Planner {
 	 * fence off a piece that belongs to no plot.
 	 */
 	tool = $state<PlanTool>('select');
+
+	/**
+	 * Where the tap was before the last move, and what the plan cost there.
+	 * Kept in memory only — nothing about a move is written anywhere, so
+	 * reloading the page is the same as never having moved it. Null means there
+	 * is nothing to compare against and no card to show.
+	 */
+	tapBefore = $state.raw<{ at: Vec2; tally: PlanTally } | null>(null);
+
+	/**
+	 * What the spot the tap was last put on still needs, when it needs anything
+	 * — open ground wants a supply stub run out to it.
+	 */
+	tapNote = $state<string | null>(null);
 	/**
 	 * What the plan is showing. `pipes` is the supply side — the buried mainline
 	 * out to the valve boxes and the 19 mm laterals from each valve to its
@@ -319,6 +392,36 @@ export class Planner {
 	/** Where that assembly lands on the plan, and how big one glyph box is there. */
 	headworksPlacement: HeadworksPlacement = $derived(placeHeadworks(this.yard, this.headworks));
 
+	/**
+	 * What this plan comes to in the five figures a tap move changes — pipe,
+	 * wire, tubing, fittings, and the head with the least pressure to spare.
+	 * Counted off the same materialized parts the shopping list is (tap.ts).
+	 */
+	tally: PlanTally = $derived(
+		tallyPlan({
+			yard: this.yard,
+			zones: this.zones,
+			sprinklers: this.sprinklers,
+			dripSystems: this.dripSystems,
+			lateralSystems: this.lateralSystems,
+			manifold: this.manifold,
+			electrical: this.electrical
+		})
+	);
+
+	/**
+	 * The last tap move, priced. It is derived rather than stamped at the moment
+	 * of the move because the new plan does not exist yet when the tap lands —
+	 * the solve is a frame behind — so this simply re-reads once the pipe is
+	 * laid. While `busy` is true it is comparing the old plan with itself and
+	 * the card holds off; see PlanView.
+	 */
+	tapDelta: TapDelta | null = $derived(
+		this.tapBefore
+			? describeTapMove(this.tapBefore.tally, this.tally, dist(this.tapBefore.at, this.yard.poc))
+			: null
+	);
+
 	selectedPlot: Plot | null = $derived(
 		this.yard.plots.find((p) => p.id === this.selectedPlotId) ?? null
 	);
@@ -438,22 +541,41 @@ export class Planner {
 	 * Take a freshly read plan as the yard: the old zones described plots that
 	 * no longer exist, so they go, and the board starts empty with every plot
 	 * unassigned.
+	 *
+	 * A demo property comes with its own starting zones, which is the one case
+	 * where the board does not start empty — pass them and they are copied in,
+	 * each taking the next palette slot the way a new zone would.
 	 */
-	setYard(yard: Yard, provenance: string): void {
+	setYard(yard: Yard, provenance: string | null, zones: Hydrozone[] = []): void {
 		this.yard = yard;
 		this.provenance = provenance;
-		this.zones = [];
+		this.zones = structuredClone(zones);
 		this.colorIndex = {};
 		this.#nextColor = 0;
+		for (const zone of this.zones) this.colorIndex[zone.id] = this.#nextColor++;
 		this.#nextZoneNum = 1;
 		this.selectedPlotId = null;
 		this.pickedPatchId = null;
+		this.tapBefore = null;
+		this.tapNote = null;
 		this.#targetRaster = null;
 		this.sprinklers = [];
 		this.dripNets = [];
 		this.laterals = [];
 		this.manifold = emptyManifold(this.yard);
 		this.requestRebuild();
+	}
+
+	/**
+	 * Swap in one of the demo properties, zones and all, so it plans straight
+	 * away. Same door an imported plan comes through — a demo yard just brings
+	 * its own starting zones with it, and no provenance line, because it did
+	 * not come from anywhere.
+	 */
+	useDemoYard(id: string): void {
+		const demo = DEMO_YARDS.find((d) => d.id === id);
+		if (!demo || this.yard.id === demo.id) return;
+		this.setYard(demo.yard, null, demo.zones);
 	}
 
 	/**
@@ -625,6 +747,65 @@ export class Planner {
 		this.yard = yard;
 		this.#targetRaster = null;
 		this.requestRebuild();
+	}
+
+	// -----------------------------------------------------------------------
+	// Moving the tap
+	// -----------------------------------------------------------------------
+
+	/**
+	 * Put the tap somewhere else.
+	 *
+	 * The spot is read the way a person means it (tap.ts): near a wall, or
+	 * inside a building, means that wall — a hose bib is bolted through one.
+	 * Anywhere else stands where it was put and keeps its note. Either way the
+	 * move is kept: a plan that cannot be routed from here is a thing worth
+	 * seeing, and the zone cards say so rather than the click being refused.
+	 *
+	 * What the plan cost before the move is snapshotted here, while the old
+	 * hardware is still standing; everything else recomputes down the ordinary
+	 * busy path, and the delta card reads out once the pipe is laid.
+	 */
+	moveTap(at: Vec2): void {
+		const spot = snapTap(this.yard, at);
+		this.tool = 'select';
+		if (dist(spot.at, this.yard.poc) < 1e-6) return;
+		this.tapBefore = { at: this.yard.poc, tally: this.tally };
+		this.tapNote = spot.note ?? null;
+		this.#editYard({ ...this.yard, poc: spot.at });
+	}
+
+	/** Put the comparison card away. The tap stays where it was put. */
+	dismissTapDelta(): void {
+		this.tapBefore = null;
+		this.tapNote = null;
+	}
+
+	/**
+	 * What this zone cannot do from where the tap is now, one plain sentence
+	 * each, and nothing when it can do everything.
+	 *
+	 * Two different failures land here. Ground the trench cannot reach at all
+	 * is already worked out for the whole yard (reach.ts) and is only filtered
+	 * to this zone's plots. A drip zone that came back with no network is asked
+	 * why (wfc.ts) — usually because the run out to its far end is longer than
+	 * one drip line may be, which is exactly what moving the tap changes.
+	 */
+	zoneTroubles(zoneId: string): string[] {
+		const zone = this.zones.find((z) => z.id === zoneId);
+		if (!zone || zone.plotIds.length === 0) return [];
+
+		const notes = this.blocked
+			.filter((entry) => zone.plotIds.includes(entry.plot.id))
+			.map(blockedNote);
+		if (notes.length > 0) return notes;
+
+		if (zone.method !== 'drip') return notes;
+		if (this.dripNets.some((net) => net.zoneId === zone.id)) return notes;
+		const trouble = dripTrouble(buildDripInput(zone, this.yard, { seed: this.seed }));
+		const note = dripTroubleNote(zone.name, trouble);
+		if (note) notes.push(note);
+		return notes;
 	}
 
 	/**

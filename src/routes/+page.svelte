@@ -6,7 +6,7 @@
 	import ZoneCard from '../lib/components/ZoneCard.svelte';
 	import BomTable from '../lib/components/BomTable.svelte';
 	import StationsView from '../lib/components/StationsView.svelte';
-	import { Planner } from '../lib/planner.svelte.ts';
+	import { DEMO_YARDS, Planner } from '../lib/planner.svelte.ts';
 
 	const planner = new Planner();
 </script>
@@ -24,6 +24,17 @@
 		<header class="screen-only mb-6">
 			<h1 class="masthead">Soak</h1>
 			<p class="tag">Plans the watering — sprinklers for the lawns, drip for the rest.</p>
+			<nav class="yards" aria-label="The yard">
+				<span class="yards-label">The yard:</span>
+				{#each DEMO_YARDS as demo, i (demo.id)}
+					{#if i > 0}<span class="dot" aria-hidden="true">·</span>{/if}
+					<button
+						class="clay-chip yard-chip"
+						aria-pressed={planner.yard.id === demo.id}
+						onclick={() => planner.useDemoYard(demo.id)}>{demo.label}</button
+					>
+				{/each}
+			</nav>
 		</header>
 
 		<main class="screen-only grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
@@ -90,6 +101,35 @@
 		margin: 0.25rem 0 0;
 		font-size: 1.05rem;
 		color: var(--clay-ink-soft);
+	}
+	.yards {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.4rem;
+		margin-top: 0.85rem;
+	}
+	.yards-label {
+		font-size: 0.88rem;
+		color: var(--clay-ink-soft);
+	}
+	.dot {
+		color: var(--clay-ink-soft);
+	}
+	.yard-chip {
+		border: none;
+		padding: 0.35em 0.9em;
+		font-family: var(--clay-font-body);
+		font-size: 0.85rem;
+		font-weight: 700;
+		color: var(--clay-ink);
+		cursor: pointer;
+		transition: var(--clay-press);
+	}
+	/* The yard you are looking at sits pressed in, the way clay does. */
+	.yard-chip[aria-pressed='true'] {
+		box-shadow: var(--clay-shadow-pressed);
+		background: color-mix(in srgb, var(--clay-primary) 14%, var(--clay-surface-raised));
 	}
 	.section-label {
 		margin: 0;

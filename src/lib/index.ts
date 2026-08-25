@@ -14,8 +14,30 @@ export {
 	unroutablePlots
 } from './irrigation/reach';
 export type { PlotReach, ReachField, UnroutablePlot } from './irrigation/reach';
-export { buildDripInput, solveDrip, validateNetwork } from './irrigation/wfc';
-export type { DripInput } from './irrigation/wfc';
+export { buildDripInput, dripTrouble, solveDrip, validateNetwork } from './irrigation/wfc';
+export type { DripInput, DripTrouble, DripTroubleKind } from './irrigation/wfc';
+export {
+	ASSUMED_STATIC_KPA,
+	SUPPLY_STUB_NOTE,
+	TAP_SNAP_M,
+	describeTapMove,
+	nearestOnRing,
+	nearestWall,
+	snapTap,
+	structureWalls,
+	tallyPlan,
+	tapPressureKPa,
+	worstHeadMargin
+} from './irrigation/tap';
+export type {
+	HeadMargin,
+	PlanTally,
+	TallyInput,
+	TapDelta,
+	TapDeltaRow,
+	TapSpot,
+	TapWall
+} from './irrigation/tap';
 export { materialize, FEEDER_STUB_M, FACING_NOTE, KIT_NODE_ID } from './irrigation/materialize';
 export { dripDrawing, SWEEP_RADIUS_M } from './irrigation/drip-path';
 export type { DripDrawing, DripRun, TurnKind } from './irrigation/drip-path';
@@ -133,6 +155,7 @@ export type { Manifold, ManifoldOptions, MainlineRun, ValveBox } from './irrigat
 export { buildPlan } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';
+export { madronaYard, madronaZones } from './irrigation/fixtures/madrona-yard';
 export {
 	planHeadworks,
 	placeHeadworks,
