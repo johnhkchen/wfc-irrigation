@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { E as CONN_E, S as CONN_S, TARGET_MM_PER_WEEK, pointInRing, ringCentroid } from '#lib';
-	import type { Plot, PlotKind, Ring, Vec2, Yard } from '#lib';
+	import { TARGET_MM_PER_WEEK, dripDrawing, pointInRing, ringCentroid } from '#lib';
+	import type { DripDrawing, DripNetwork, Plot, PlotKind, Ring, Vec2, Yard } from '#lib';
 	import { Planner, plantable } from '../planner.svelte.ts';
 	import { PLANTING_GLYPHS, PLANTING_LABELS } from '../planting.ts';
 
@@ -105,6 +105,15 @@
 			planner.selectPlot(plotId);
 		}
 	}
+
+	/**
+	 * The tubing, resolved into continuous runs with their corners already
+	 * decided — swept where the poly can sweep, square with a fitting dot where
+	 * it cannot. Derived once per solve, not once per repaint.
+	 */
+	const drip: Array<{ net: DripNetwork; drawing: DripDrawing }> = $derived(
+		preview ? [] : planner.dripNets.map((net) => ({ net, drawing: dripDrawing(net) }))
+	);
 
 	/**
 	 * The smallest patch that gets its glyph drawn on the plan. Sixteen cells is
@@ -283,36 +292,38 @@
 			<!-- drip pipes -->
 			{#if !preview && planner.layers.drip}
 				<g pointer-events="none">
-					{#each planner.dripNets as net (net.zoneId)}
+					{#each drip as { net, drawing } (net.zoneId)}
 						{@const color = planner.zoneColor(net.zoneId).hex}
 						{@const g = net.grid}
+						{#each drawing.runs as run, i (i)}
+							<path
+								d={run.d}
+								fill="none"
+								stroke={color}
+								stroke-width="0.08"
+								stroke-linecap="round"
+								stroke-linejoin="miter"
+							/>
+						{/each}
+						<!-- a fitting the pipe really needs: a ring, so it never reads as an emitter -->
+						{#each drawing.fittings as at, i (i)}
+							<circle
+								cx={at[0]}
+								cy={at[1]}
+								r="0.12"
+								fill="var(--clay-surface-raised)"
+								stroke={color}
+								stroke-width="0.05"
+							/>
+						{/each}
 						{#each net.cells as cell (`${cell.col}:${cell.row}`)}
-							{@const cx = g.origin[0] + (cell.col + 0.5) * g.cellM}
-							{@const cy = g.origin[1] + (cell.row + 0.5) * g.cellM}
-							{#if cell.connections & CONN_E}
-								<line
-									x1={cx}
-									y1={cy}
-									x2={cx + g.cellM}
-									y2={cy}
-									stroke={color}
-									stroke-width="0.08"
-									stroke-linecap="round"
-								/>
-							{/if}
-							{#if cell.connections & CONN_S}
-								<line
-									x1={cx}
-									y1={cy}
-									x2={cx}
-									y2={cy + g.cellM}
-									stroke={color}
-									stroke-width="0.08"
-									stroke-linecap="round"
-								/>
-							{/if}
 							{#if cell.emitter}
-								<circle {cx} {cy} r="0.11" fill={color} />
+								<circle
+									cx={g.origin[0] + (cell.col + 0.5) * g.cellM}
+									cy={g.origin[1] + (cell.row + 0.5) * g.cellM}
+									r="0.11"
+									fill={color}
+								/>
 							{/if}
 						{/each}
 					{/each}
