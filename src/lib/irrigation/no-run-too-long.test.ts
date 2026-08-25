@@ -542,10 +542,18 @@ describe('a drip zone climbs the same ladder, minus the rung that cannot help it
 		}
 	});
 
-	it('a line of tree wells off a weak tap is upsized until it holds, never shipped red', () => {
+	it('a line of tree wells off a weak tap is refused honestly, never shipped red', () => {
 		// Point emitters want 103 kPa, an order above what drip tape needs, so a
 		// long spine of tree wells is where a drip zone actually runs out of
 		// pressure. Whatever the ladder does with it, nothing failing ships.
+		//
+		// T-016-04 moved where this one lands. Rung 2 used to run this spine in
+		// 19 mm poly, which is pipe from the OTHER side of the regulator: a
+		// 19 mm → 13 mm junction halfway down the yard is a step-down with no
+		// control-zone kit at it, and the plan cannot buy an assembly per tree.
+		// So the drip lateral has nowhere coarser to go, the ladder says so, and
+		// the zone ships unwatered with the fix named — which is the whole point
+		// of the ladder: never a shipped network that fails the audit.
 		const wells: Yard = {
 			id: 'well-yard',
 			name: 'Well yard',
@@ -577,13 +585,25 @@ describe('a drip zone climbs the same ladder, minus the rung that cannot help it
 		const plan = buildPlan(wells, wellZones, { seed: SEED });
 		expect(shippedViolations(plan, wells, wellZones)).toEqual([]);
 
-		// This one needs the coarser spine, and it is really in the ground.
-		const rungs = (plan.remediations ?? []).map((r) => r.rung);
-		expect(rungs, `rungs: ${rungsOf(plan).join(' ')}`).toContain('upsize');
-		const net = plan.dripNets.find((n) => n.zoneId === 'z-wells')!;
-		expect(net.cells.some((c) => c.pipeClass === 'lateral-19mm')).toBe(true);
-		const system = materialize(net, wellZones[0], wells);
-		expect(system.segments.some((seg) => seg.class === 'lateral-19mm')).toBe(true);
+		// The ladder tried the coarser spine and found the regulator in the way.
+		const fix = (plan.remediations ?? []).find((r) => r.id === 'z-wells');
+		expect(fix?.rung, `rungs: ${rungsOf(plan).join(' ')}`).toBe('refused');
+		const upsize = fix?.attempts.find((a) => a.rung === 'upsize');
+		expect(upsize?.cleared).toBe(false);
+		expect(upsize?.note).toContain('coarsest pipe on its side of the regulator');
+
+		// And no drip that DID ship anywhere carries pressurized pipe.
+		for (const net of plan.dripNets) {
+			const system = materialize(
+				net,
+				wellZones.find((z) => z.id === net.zoneId) ?? wellZones[0],
+				wells
+			);
+			expect(
+				system.segments.every((seg) => seg.class !== 'lateral-19mm'),
+				net.zoneId
+			).toBe(true);
+		}
 
 		// And whatever it cannot fix it drops with a note, never ships red.
 		for (const r of (plan.remediations ?? []).filter((r) => r.rung === 'refused')) {
