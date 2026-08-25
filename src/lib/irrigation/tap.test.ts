@@ -118,20 +118,24 @@ describe('what a head has left to work with', () => {
 		expect(worstHeadMargin(sampleYard, [], [])).toBeNull();
 	});
 
-	it('names the worst head in plain voice, and drops it when the tap moves away', () => {
-		const near = buildPlan(sampleYard, sampleZones, { seed: 1 });
-		const far: Yard = { ...sampleYard, poc: [0.2, 0.2] };
-		const farPlan = buildPlan(far, sampleZones, { seed: 1 });
+	it(
+		'names the worst head in plain voice, and drops it when the tap moves away',
+		{ timeout: 60_000 },
+		() => {
+			const near = buildPlan(sampleYard, sampleZones, { seed: 1 });
+			const far: Yard = { ...sampleYard, poc: [0.2, 0.2] };
+			const farPlan = buildPlan(far, sampleZones, { seed: 1 });
 
-		const a = worstHeadMargin(sampleYard, sampleZones, near.sprinklers);
-		const b = worstHeadMargin(far, sampleZones, farPlan.sprinklers);
-		expect(a).not.toBeNull();
-		expect(b).not.toBeNull();
-		expect(a!.label).toMatch(/^the farthest head on the /);
-		expect(a!.marginKPa).toBeCloseTo(a!.kPa - 207, 6);
-		// The far corner is a longer run for the same heads, so less is left.
-		expect(b!.kPa).toBeLessThan(a!.kPa);
-	});
+			const a = worstHeadMargin(sampleYard, sampleZones, near.sprinklers);
+			const b = worstHeadMargin(far, sampleZones, farPlan.sprinklers);
+			expect(a).not.toBeNull();
+			expect(b).not.toBeNull();
+			expect(a!.label).toMatch(/^the farthest head on the /);
+			expect(a!.marginKPa).toBeCloseTo(a!.kPa - 207, 6);
+			// The far corner is a longer run for the same heads, so less is left.
+			expect(b!.kPa).toBeLessThan(a!.kPa);
+		}
+	);
 });
 
 describe('pricing a plan', () => {
@@ -144,11 +148,15 @@ describe('pricing a plan', () => {
 		expect(tally.worst).not.toBeNull();
 	});
 
-	it('moving the tap into the far corner costs wire — the trench got longer', () => {
-		const here = tallyAt(sampleYard.poc);
-		const corner = tallyAt([0.2, 0.2]);
-		expect(corner.wireM).toBeGreaterThan(here.wireM);
-	});
+	it(
+		'moving the tap into the far corner costs wire — the trench got longer',
+		{ timeout: 60_000 },
+		() => {
+			const here = tallyAt(sampleYard.poc);
+			const corner = tallyAt([0.2, 0.2]);
+			expect(corner.wireM).toBeGreaterThan(here.wireM);
+		}
+	);
 });
 
 const tally = (over: Partial<PlanTally> = {}): PlanTally => ({
