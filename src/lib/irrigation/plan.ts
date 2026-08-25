@@ -43,6 +43,8 @@ import type { OpenGround } from './trenches';
 import { openGround, openGroundMask, recordTrench } from './trenches';
 import { crossesOnce, planPortals, withoutGate, zoneAreas } from './portals';
 import { effectiveSupplyLpm, tapPressureKPa } from './supply';
+import type { Profiler } from './profile';
+import { NOOP_PROFILER } from './profile';
 
 export interface PlanOptions {
 	/** Seed for the drip solver; new seed = new layout ("reshuffle"). */
@@ -74,6 +76,15 @@ export interface PlanOptions {
 	 * this off.
 	 */
 	feedPoint?: boolean;
+	/**
+	 * Where the planner's time goes (profile.ts). Hand one in and every stage
+	 * below names itself: the heads, each zone's routing, the ladder's rungs,
+	 * the parts, the audit and the water report. Default {@link NOOP_PROFILER},
+	 * which measures nothing and costs nothing — and either way the plan that
+	 * comes back is the same plan, because nothing here reads a clock to
+	 * decide anything.
+	 */
+	profiler?: Profiler;
 }
 
 /** What a drip zone's in-bed dripline is made of — the ½″ lateral. */
@@ -123,13 +134,44 @@ function isEmitterField(zone: Hydrozone, yard: Yard): boolean {
 	return yard.plots.some((plot) => plot.kind === 'bed' && zone.plotIds.includes(plot.id));
 }
 
+/**
+ * A plain-English name per zone for span names — "fence bed", not "z-bed".
+ *
+ * Two zones that answer to the same name would share one span node and add
+ * their time together, which is a lie about both, so a repeated name carries
+ * its zone id along to keep them apart.
+ */
+function zoneLabels(zones: readonly Hydrozone[]): (zone: Hydrozone) => string {
+	const seen = new Map<string, number>();
+	for (const zone of zones) {
+		const name = plainName(zone);
+		seen.set(name, (seen.get(name) ?? 0) + 1);
+	}
+	return (zone: Hydrozone): string => {
+		const name = plainName(zone);
+		return (seen.get(name) ?? 0) > 1 ? `${name} (${zone.id})` : name;
+	};
+}
+
+/** The zone's own name, lowercased at the front the way a sentence reads. */
+function plainName(zone: Hydrozone): string {
+	const name = zone.name.trim() || zone.id;
+	return name.charAt(0).toLowerCase() + name.slice(1);
+}
+
 export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}): IrrigationPlan {
+	const profiler = opts.profiler ?? NOOP_PROFILER;
+	const label = zoneLabels(zones);
 	const sprinklers: SprinklerLayout[] = [];
 	const dripZones: Hydrozone[] = [];
 	for (const zone of zones) {
 		if (zone.plotIds.length === 0) continue;
 		if (zone.method === 'drip') dripZones.push(zone);
-		else sprinklers.push(layoutSprinklerZone(zone, yard));
+		else {
+			const end = profiler.start(`lay heads: ${label(zone)}`);
+			sprinklers.push(layoutSprinklerZone(zone, yard));
+			end();
+		}
 	}
 
 	// The drip zones are routed LAST, because a drip line should be the one
@@ -142,13 +184,16 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 	const coldDrip: DripNetwork[] = [];
 	const coldFixes: Remediation[] = [];
 	for (const zone of dripZones) {
+		const end = profiler.start(`route, first look: ${label(zone)}`);
 		const net = routeDripZone(
 			zone,
 			yard,
 			buildDripInput(zone, yard, { seed: opts.seed }),
 			opts,
-			coldFixes
+			coldFixes,
+			profiler
 		);
+		end();
 		if (net) coldDrip.push(net);
 		// An unsolvable zone simply produces no network; analyze() notes that it waters nothing.
 	}
@@ -189,27 +234,34 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 		// layout, plus whatever the ladder has already decided about this zone's
 		// valves — a caller that wants the stations themselves reads
 		// `IrrigationPlan.stations` rather than cutting its own.
+		const endCut = profiler.start('cut the valves');
 		stations = buildStations(sprinklers, coldDrip, effectiveSupplyLpm(yard), opts.seed ?? 1, {
 			splits
 		});
+		endCut();
 
 		// The manifold comes before the laterals, not after: a station's run
 		// opens at the valve box its own solenoid sits in, so the boxes have to
 		// be placed and the mainline routed before there is anywhere for a
 		// lateral to start.
+		const endManifold = profiler.start('place the boxes and route the mainline');
 		manifold = planManifold(stations, sprinklers, coldDrip, yard, {
 			seed: opts.seed,
 			openGround: ground,
 			...(opts.router ? { router: opts.router } : {})
 		});
+		endManifold();
 		const resolved = lateralStations(stations, sprinklers);
+		const endLaterals = profiler.start('lay the laterals');
 		laterals = routeLaterals(resolved, yard, { ...lateralOpts, manifold, openGround: ground });
+		endLaterals();
 
 		const canSplit = pass + 1 < REMEDIATION_PASSES;
 		const next = new Map(splits);
 		let cutAValve = false;
 		for (let k = 0; k < laterals.length; k++) {
 			const lateral = laterals[k];
+			const endLadder = profiler.start(`walk the ladder: ${lateral.stationId}`);
 			const fix = remediateLateral(lateral, yard, {
 				input: buildLateralInput(resolved[k], yard, {
 					...lateralOpts,
@@ -222,8 +274,10 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 					...(opts.router ? { router: opts.router } : {})
 				},
 				canSplit,
-				pass
+				pass,
+				profiler
 			});
+			endLadder();
 			if (fix.rung !== 'as-laid') remediations.push(fix);
 			if (fix.splitInto) {
 				next.set(lateral.zoneId, valveCutFor(stations, lateral.stationId, fix.splitInto));
@@ -240,9 +294,11 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 	const dripNets: DripNetwork[] = [];
 	const sharedFixes: Remediation[] = [];
 	for (const zone of dripZones) {
+		const end = profiler.start(`route: ${label(zone)}`);
 		const input = buildDripInput(zone, yard, { seed: opts.seed });
 		input.openGround = openGroundMask(ground, input.grid);
-		const net = routeDripZone(zone, yard, input, opts, sharedFixes);
+		const net = routeDripZone(zone, yard, input, opts, sharedFixes, profiler);
+		end();
 		if (net) {
 			recordTrench(ground, `the ${zone.id} drip line`, net);
 			dripNets.push(net);
@@ -258,7 +314,9 @@ export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}
 	const sharing = sameValveCut(sprinklers, coldDrip, dripNets, yard, opts, splits);
 	const shipped = sharing ? dripNets : coldDrip;
 
+	const endGrid = profiler.start('the water report');
 	const report = analyze(yard, zones, sprinklers, shipped);
+	endGrid();
 	return {
 		yard,
 		zones,
@@ -284,13 +342,15 @@ function routeDripZone(
 	yard: Yard,
 	input: DripInput,
 	opts: PlanOptions,
-	into?: Remediation[]
+	into?: Remediation[],
+	profiler: Profiler = NOOP_PROFILER
 ): DripNetwork | null {
 	const laid = layDripZone(zone, yard, input, opts);
 	if (!laid) return null;
 	// Audit it and, where it fails, walk the ladder (T-016-03). A drip zone has
 	// two rungs rather than three: its valves are cut out of ONE network, so
 	// splitting them changes when the water runs and never how far it travels.
+	const endLadder = profiler.start('walk the ladder');
 	const fix = remediateDrip(laid, zone, yard, {
 		input,
 		staticKPa: tapPressureKPa(yard),
@@ -298,8 +358,10 @@ function routeDripZone(
 		route: {
 			tubing: `${DRIP_PIPE_CLASS} drip spine`,
 			...(opts.router ? { router: opts.router } : {})
-		}
+		},
+		profiler
 	});
+	endLadder();
 	if (into) into.push(fix);
 	if (fix.rung === 'refused') return null; // the zone ships unwatered, with the note in hand
 	return fix.net;

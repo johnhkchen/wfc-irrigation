@@ -41,6 +41,8 @@ import type { GridSpec, SoilTexture, Yard } from './types';
 import type { MoistureSeries } from './soilclock';
 import { DRY_DOWN_REWET_POINTS, DRY_DOWN_TROUGH_PCT } from './regime';
 import { makeRng } from './geometry';
+import type { Profiler } from './profile';
+import { NOOP_PROFILER } from './profile';
 
 /**
  * The planting classes, in the fixed order the legend and colorway index into
@@ -165,7 +167,12 @@ function hasDryDownTrough(pct: readonly number[]): boolean {
  * The grid is the series' own, so a suitability field lines up cell for cell
  * with the moisture layer it came from.
  */
-export function buildSuitability(series: MoistureSeries, yard: Yard): SuitabilityField {
+export function buildSuitability(
+	series: MoistureSeries,
+	yard: Yard,
+	profiler: Profiler = NOOP_PROFILER
+): SuitabilityField {
+	const endField = profiler.start('what grows where: the suitability field');
 	const { grid, frames, capacityMm } = series;
 	const n = grid.cols * grid.rows;
 	const k = PLANTING_CLASSES.length;
@@ -211,6 +218,7 @@ export function buildSuitability(series: MoistureSeries, yard: Yard): Suitabilit
 		for (let c = 0; c < k; c++) weights[i * k + c] = raw[c] / total;
 	}
 
+	endField();
 	return { grid, classes: PLANTING_CLASSES, weights };
 }
 
@@ -318,7 +326,12 @@ export const MIN_PATCH_CELLS = 4;
  *
  * @throws if {@link MAX_COLLAPSE_RESTARTS} restarts all hit contradictions.
  */
-export function collapseBiomes(field: SuitabilityField, seed: number): BiomeMosaic {
+export function collapseBiomes(
+	field: SuitabilityField,
+	seed: number,
+	profiler: Profiler = NOOP_PROFILER
+): BiomeMosaic {
+	const endMosaic = profiler.start('what grows where: collapse the mosaic');
 	const { grid, weights } = field;
 	const k = PLANTING_CLASSES.length;
 	const n = grid.cols * grid.rows;
@@ -439,10 +452,12 @@ export function collapseBiomes(field: SuitabilityField, seed: number): BiomeMosa
 
 		if (ok) {
 			mergeSmallPatches(cells, weights, grid, k);
+			endMosaic();
 			return { grid, cells };
 		}
 	}
 
+	endMosaic();
 	throw new Error(
 		`collapseBiomes: no contradiction-free mosaic in ${MAX_COLLAPSE_RESTARTS} restarts (seed ${seed})`
 	);

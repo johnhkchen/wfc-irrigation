@@ -61,6 +61,7 @@ import { portalGateFor } from './portals';
 import { chooseFeedPoint } from './feed-choice';
 import { tapPressureKPa } from './supply';
 import { materialize } from './materialize';
+import type { Profiler } from './profile';
 import { dist } from './geometry';
 import { TRENCH_CELL_M, cellCenter, nearestDiggableCell, trenchGrid, valveBoxOf } from './manifold';
 
@@ -466,7 +467,11 @@ function routeOne(
  * Throws on an unrouted station; there is nothing to materialize, and a caller
  * holding a `LateralNetwork` can see `net === null` for itself.
  */
-export function materializeLaterals(lateral: LateralNetwork, yard: Yard): DripSystem {
+export function materializeLaterals(
+	lateral: LateralNetwork,
+	yard: Yard,
+	profiler?: Profiler
+): DripSystem {
 	const { net } = lateral;
 	if (!net) throw new Error(`station ${lateral.stationId} has no routed lateral to materialize`);
 
@@ -489,7 +494,8 @@ export function materializeLaterals(lateral: LateralNetwork, yard: Yard): DripSy
 			deviceAt: (cell: DripCell) => ({
 				kind: 'sprinkler-head',
 				flowLph: cell.emitterLph ?? net.emitterLph
-			})
+			}),
+			...(profiler ? { profiler } : {})
 		}
 	);
 }

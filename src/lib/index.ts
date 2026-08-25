@@ -110,6 +110,14 @@ export {
 	SEARCH_DAYS,
 	SEARCH_STEP_HOURS
 } from './irrigation/recommend';
+export { NOOP_PROFILER, ROOT_SPAN, makeProfiler, report } from './irrigation/profile';
+export type {
+	CollectingProfiler,
+	ProfileReport,
+	ProfileStep,
+	Profiler,
+	SpanNode
+} from './irrigation/profile';
 export { buildSuitability, suitabilityAt, collapseBiomes } from './irrigation/biomes';
 export type {
 	PlantingClass,

@@ -46,6 +46,8 @@ import { chooseFeedPoint } from './feed-choice';
 import type { LateralNetwork } from './laterals';
 import { LATERAL_PIPE_CLASS, materializeLaterals } from './laterals';
 import { materialize } from './materialize';
+import type { Profiler } from './profile';
+import { NOOP_PROFILER } from './profile';
 import type { DripInput } from './wfc';
 import type { SupplyRouteOptions } from './steiner';
 
@@ -206,6 +208,12 @@ export interface LateralLadderOptions {
 	canSplit: boolean;
 	/** Which lap of route-audit-remediate this is, for the record. */
 	pass?: number;
+	/**
+	 * Where the time goes (profile.ts). Every rung the ladder climbs gets its
+	 * own span, and so do the parts and the audit underneath them. Default:
+	 * measures nothing.
+	 */
+	profiler?: Profiler;
 }
 
 /** The audit's complaints about one candidate run for this station. */
@@ -213,10 +221,15 @@ function lateralViolations(
 	lateral: LateralNetwork,
 	net: DripNetwork,
 	yard: Yard,
-	inletKPa: number
+	inletKPa: number,
+	profiler: Profiler
 ): { violations: HydraulicViolation[]; failing: Set<number> } {
-	const system = materializeLaterals({ ...lateral, net }, yard);
+	const endParts = profiler.start('materialize the parts');
+	const system = materializeLaterals({ ...lateral, net }, yard, profiler);
+	endParts();
+	const endAudit = profiler.start('hydraulic audit');
 	const audit = auditLateral(system, yard, inletKPa);
+	endAudit();
 	const failing = new Set<number>();
 	for (const v of audit.violations) {
 		if (!v.nodeId) continue;
@@ -249,9 +262,10 @@ export function remediateLateral(
 	};
 	if (!lateral.net) return base;
 
+	const profiler = opts.profiler ?? NOOP_PROFILER;
 	const flows: NetworkFlows = { cls: LATERAL_PIPE_CLASS };
 	const check = (net: DripNetwork): { violations: HydraulicViolation[]; failing: Set<number> } =>
-		lateralViolations(lateral, net, yard, opts.inletKPa);
+		lateralViolations(lateral, net, yard, opts.inletKPa, profiler);
 
 	const first = check(lateral.net);
 	if (first.violations.length === 0) return base;
@@ -279,6 +293,7 @@ export function remediateLateral(
 	}
 
 	// --- Rung 1: re-feed, with the starving head's path weighed heavier -----
+	const endRefeed = profiler.start('rung: re-feed');
 	const refed = chooseFeedPoint(opts.input, lateral.net, {
 		pressure: { cls: LATERAL_PIPE_CLASS, inletKPa: opts.inletKPa },
 		...(opts.route ? { route: opts.route } : {}),
@@ -296,6 +311,7 @@ export function remediateLateral(
 				(after.violations.length === 0 ? 'that clears the check' : 'still short')
 		});
 		if (after.violations.length === 0) {
+			endRefeed();
 			refed.net.notes.push(...base.notes, base.attempts[0].note);
 			return { ...base, rung: 're-feed', net: refed.net, attempts: base.attempts };
 		}
@@ -306,8 +322,10 @@ export function remediateLateral(
 			note: 'nowhere better to bring the supply onto this ground'
 		});
 	}
+	endRefeed();
 
 	// --- Rung 2: a size coarser down the trunk spine ------------------------
+	const endUpsize = profiler.start('rung: upsize');
 	const standing = refed.moved ? refed.net : lateral.net;
 	const coarser = coarserInDomain(LATERAL_PIPE_CLASS);
 	if (coarser) {
@@ -323,6 +341,7 @@ export function remediateLateral(
 				(after.violations.length === 0 ? 'that clears the check' : 'still short')
 		});
 		if (after.violations.length === 0) {
+			endUpsize();
 			fatter.notes.push(...base.notes, ...base.attempts.map((a) => a.note));
 			return { ...base, rung: 'upsize', net: fatter, attempts: base.attempts };
 		}
@@ -333,8 +352,10 @@ export function remediateLateral(
 			note: `${LATERAL_PIPE_CLASS} is already the coarsest pipe this plan lays`
 		});
 	}
+	endUpsize();
 
 	// --- Rung 3: split the valve at the run's hydraulic midpoint ------------
+	const endSplit = profiler.start('rung: split the valve');
 	const cut = opts.canSplit ? splitHeads(lateral, standing, flows) : null;
 	if (!cut)
 		base.attempts.push({
@@ -352,8 +373,10 @@ export function remediateLateral(
 				`split: ${lateral.stationId} is cut in two at the middle of its own pressure loss, ` +
 				`${cut[0].length} sprinklers on one valve and ${cut[1].length} on the other`
 		});
+		endSplit();
 		return { ...base, rung: 'split', splitInto: cut, attempts: base.attempts };
 	}
+	endSplit();
 
 	// --- Out of rungs: refuse, and say what the yard actually needs ---------
 	const note = refusalNote(lateral, standing, flows, opts.inletKPa, base.attempts);
@@ -465,6 +488,8 @@ export interface DripLadderOptions {
 	cls: PipeClass;
 	/** Passed to {@link chooseFeedPoint} for every re-routed candidate. */
 	route?: SupplyRouteOptions;
+	/** Where the time goes (profile.ts). Default: measures nothing. */
+	profiler?: Profiler;
 }
 
 /**
@@ -491,9 +516,17 @@ export function remediateDrip(
 		attempts: [],
 		notes: []
 	};
+	const profiler = opts.profiler ?? NOOP_PROFILER;
 	const flows: NetworkFlows = { cls: opts.cls };
-	const check = (candidate: DripNetwork): HydraulicViolation[] =>
-		auditDrip(materialize(candidate, zone, yard), yard, opts.staticKPa).violations;
+	const check = (candidate: DripNetwork): HydraulicViolation[] => {
+		const endParts = profiler.start('materialize the parts');
+		const system = materialize(candidate, zone, yard, undefined, { profiler });
+		endParts();
+		const endAudit = profiler.start('hydraulic audit');
+		const violations = auditDrip(system, yard, opts.staticKPa).violations;
+		endAudit();
+		return violations;
+	};
 
 	const first = check(net);
 	if (first.length === 0) return base;
@@ -503,7 +536,7 @@ export function remediateDrip(
 
 	const failing = new Set<number>();
 	{
-		const system = materialize(net, zone, yard);
+		const system = materialize(net, zone, yard, undefined, { profiler });
 		for (const v of first) {
 			if (!v.nodeId) continue;
 			const device = system.devices.find((d) => d.id === v.nodeId);
@@ -512,6 +545,7 @@ export function remediateDrip(
 	}
 
 	// --- Rung 1: re-feed ----------------------------------------------------
+	const endRefeed = profiler.start('rung: re-feed');
 	const refed = chooseFeedPoint(opts.input, net, {
 		pressure: { cls: opts.cls, inletKPa: opts.staticKPa },
 		...(opts.route ? { route: opts.route } : {}),
@@ -529,6 +563,7 @@ export function remediateDrip(
 				(after.length === 0 ? 'that clears the check' : 'still short')
 		});
 		if (after.length === 0) {
+			endRefeed();
 			refed.net.notes.push(...base.notes, base.attempts[0].note);
 			return { ...base, rung: 're-feed', net: refed.net, attempts: base.attempts };
 		}
@@ -539,8 +574,10 @@ export function remediateDrip(
 			note: 'nowhere better to bring the supply onto this ground'
 		});
 	}
+	endRefeed();
 
 	// --- Rung 2: a size coarser down the trunk spine ------------------------
+	const endUpsize = profiler.start('rung: upsize');
 	const standing = refed.moved ? refed.net : net;
 	const coarser = coarserInDomain(opts.cls);
 	if (coarser) {
@@ -556,6 +593,7 @@ export function remediateDrip(
 				(after.length === 0 ? 'that clears the check' : 'still short')
 		});
 		if (after.length === 0) {
+			endUpsize();
 			fatter.notes.push(...base.notes, ...base.attempts.map((a) => a.note));
 			return { ...base, rung: 'upsize', net: fatter, attempts: base.attempts };
 		}
@@ -568,6 +606,7 @@ export function remediateDrip(
 				`would put pressurized pipe below the kit, which is a second step-down with nothing at it`
 		});
 	}
+	endUpsize();
 
 	// --- Out of rungs -------------------------------------------------------
 	const runM = standing.tautM ?? standing.tubingM;

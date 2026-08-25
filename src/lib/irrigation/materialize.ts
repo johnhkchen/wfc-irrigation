@@ -40,6 +40,8 @@ import { angleOfDeg, dist, normDeg, pointInRing } from './geometry';
 import { PIPE_BEND_POLICY, applyBendRules, snapRigidPolyline } from './bends';
 import type { SnappedTurn } from './bends';
 import { corridorOf, pullTautIndices } from './taut';
+import type { Profiler } from './profile';
+import { NOOP_PROFILER } from './profile';
 
 /** The id the control-zone kit is referenced by in `DripSystem.edges`. */
 export const KIT_NODE_ID = 'kit';
@@ -98,6 +100,13 @@ export interface MaterializeOptions {
 	 * having to know what a head is.
 	 */
 	deviceAt?: (cell: DripCell, at: Vec2) => { kind: DeviceKind; flowLph: number } | 'none' | null;
+	/**
+	 * Where the time goes (profile.ts). Materializing is where the taut pass
+	 * runs, and the taut pass is the expensive half — so a caller that is
+	 * measuring hands one in and gets that stretch named. Default: measures
+	 * nothing.
+	 */
+	profiler?: Profiler;
 }
 
 /**
@@ -117,6 +126,7 @@ export function materialize(
 	opts: MaterializeOptions = {}
 ): DripSystem {
 	const runClass: PipeClass = opts.runClass ?? 'lateral-13mm';
+	const profiler = opts.profiler ?? NOOP_PROFILER;
 	const { cellM, origin } = net.grid;
 	const center = (col: number, row: number): Vec2 => [
 		origin[0] + (col + 0.5) * cellM,
@@ -216,6 +226,7 @@ export function materialize(
 
 			// -- Pull it taut inside its own corridor, then (for pipe that turns
 			//    only at a fitting) snap what is left to angles that exist.
+			const endTaut = profiler.start('pull the runs taut');
 			const corridor = corridorOf(net.grid, cells, yard);
 			let kept = pullTautIndices(corners, corridor);
 			let points = kept.map((i) => corners[i]);
@@ -226,6 +237,7 @@ export function materialize(
 				turns = snapped.turns;
 				kept = snapped.keep.map((k) => kept[k]);
 			}
+			endTaut();
 
 			// -- Emit it: one segment per taut leg, a fitting at every corner
 			//    that survived, and the junction (if any) it arrives at.

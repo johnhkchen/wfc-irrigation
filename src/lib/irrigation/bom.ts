@@ -38,6 +38,8 @@ import type { TrenchLedger } from './trenches';
 import { openGround, recordTrench, trenchLedger, trenchSharingNote } from './trenches';
 import { LATERAL_PIPE_CLASS } from './laterals';
 import type { IrrigationPlan, SprinklerHead } from './types';
+import type { Profiler } from './profile';
+import { NOOP_PROFILER } from './profile';
 
 /** One line of the parts list: what to buy, how it is specified, how much. */
 export interface BomLine {
@@ -244,8 +246,10 @@ export function trenchAccount(plan: IrrigationPlan, manifold: Manifold): TrenchL
 export function billOfMaterials(
 	plan: IrrigationPlan,
 	systems: DripSystem[],
-	supply: SupplyParts = {}
+	supply: SupplyParts = {},
+	profiler: Profiler = NOOP_PROFILER
 ): BomLine[] {
+	const endBom = profiler.start('the bill of materials');
 	const lines: BomLine[] = [];
 
 	// --- Heads: one line per model / set nozzle / arc band ------------------
@@ -425,7 +429,9 @@ export function billOfMaterials(
 	}
 
 	// --- Fixed order: category, then item ------------------------------------
-	return CATEGORY_ORDER.flatMap((category) =>
+	const ordered = CATEGORY_ORDER.flatMap((category) =>
 		lines.filter((line) => line.category === category).sort(byItem)
 	);
+	endBom();
+	return ordered;
 }
