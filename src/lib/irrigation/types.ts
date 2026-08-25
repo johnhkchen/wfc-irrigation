@@ -188,6 +188,13 @@ export interface SprinklerLayout {
 	heads: SprinklerHead[];
 	/** Actual lattice spacing used per axis after stretch-to-fit, meters (max across plots). */
 	spacingM: number;
+	/**
+	 * True when a lawn in this zone is narrower than two of the smallest
+	 * nozzle's throws, so no aim keeps the water on the grass. The layout
+	 * places no heads on that lawn and `notes` says which one and why — it
+	 * wants drip, not a row of oversprayers.
+	 */
+	tooNarrowForSpray?: boolean;
 	notes: string[];
 }
 

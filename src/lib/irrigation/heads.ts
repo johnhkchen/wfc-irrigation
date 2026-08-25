@@ -44,16 +44,19 @@ import { NOZZLE_REDUCTION, pickHeadModel } from './catalog';
 import { isDiggable } from './keep-out';
 import {
 	add,
+	angleOfDeg,
 	bbox,
 	dirOfDeg,
 	dist,
+	len,
 	lerp,
 	longestEdgeAngleDeg,
 	mul,
 	normDeg,
 	ringRotated,
 	rotateAround,
-	signedDepth
+	signedDepth,
+	sub
 } from './geometry';
 
 /** An axis shorter than this gets a single centered row/column. */
@@ -70,6 +73,8 @@ const MAX_PROBE_M = 0.35;
 const PROBE_FRACTION = 0.45;
 /** Arc width clamp. */
 const MIN_ARC_DEG = 45;
+/** On a curve, aim is checked this far out as well as close in (fraction of throw). */
+const ARC_FAR_PROBE_FRACTION = 0.5;
 
 /** How finely the placement and demand regions are sampled, meters. */
 const REGION_RES_M = 0.15;
@@ -79,6 +84,21 @@ const SLIDE_STEP_M = 0.05;
 const FILL_STRIDE_M = 0.3;
 /** A perimeter point sits exactly on the ring; allow for the rounding. */
 const EDGE_TOL_M = 1e-6;
+
+/** Corners this close to square (or straight) still count as square, degrees. */
+const RECTILINEAR_TOL_DEG = 1;
+/** A boundary vertex that swings at least this much over its window is an apex. */
+const APEX_TURN_DEG = 35;
+/** How far either side of a vertex the apex test looks along the curve, meters. */
+const APEX_WINDOW_M = 0.5;
+/**
+ * Head-to-head means throws that OVERLAP, not throws that merely touch. Each
+ * head reaching a point contributes `1 - d/R` there (analysis.ts rains the
+ * same triangle); a square lattice at spacing = throw sums to 1.0 halfway
+ * between two heads and 1.17 at a cell center, so 0.85 is the mark for
+ * "inside the lattice" and anything under it is a thin patch worth a head.
+ */
+const SERVED_OVERLAP = 0.85;
 
 /** A plot rotated into its longest-edge (axis-aligned) frame. */
 interface PlotFrame {
@@ -213,12 +233,26 @@ function placeInFrame(
 	return { pts: accepted, spacings, throwM };
 }
 
-/** Aim a head: longest contiguous circular run of directions that point at grass. */
-function assignArc(at: Vec2, ring: Ring, probeM: number): { arcStartDeg: number; arcDeg: number } {
+/**
+ * Aim a head: longest contiguous circular run of directions that point at
+ * grass.
+ *
+ * `probesM` is where along each direction the ground is asked about. A square
+ * lawn only needs the near probe — the boundary it is aimed at runs straight
+ * on for the whole throw. A curve does not: a head on the outside of a bend
+ * sees grass a hand's breadth away in a direction whose stream lands well past
+ * the edge three meters out. So a curve is asked twice, near AND at half the
+ * throw, and only a direction that is grass at both counts.
+ */
+function assignArc(
+	at: Vec2,
+	ring: Ring,
+	probesM: number[]
+): { arcStartDeg: number; arcDeg: number } {
 	const watered: boolean[] = [];
 	for (let i = 0; i < ARC_SAMPLES; i++) {
-		const p = add(at, mul(dirOfDeg(i * ARC_STEP_DEG), probeM));
-		watered.push(signedDepth(p, ring) > 0);
+		const dir = dirOfDeg(i * ARC_STEP_DEG);
+		watered.push(probesM.every((m) => signedDepth(add(at, mul(dir, m)), ring) > 0));
 	}
 	if (watered.every((w) => w)) return { arcStartDeg: 0, arcDeg: 360 };
 
@@ -240,6 +274,123 @@ function assignArc(at: Vec2, ring: Ring, probeM: number): { arcStartDeg: number;
 	const arcStartDeg = normDeg(Math.round(bestStart / ARC_STEP_DEG) * ARC_STEP_DEG);
 	const runDeg = Math.ceil((bestCount * ARC_STEP_DEG) / ARC_STEP_DEG) * ARC_STEP_DEG;
 	return { arcStartDeg, arcDeg: Math.min(360, Math.max(MIN_ARC_DEG, runDeg)) };
+}
+
+// ---------------------------------------------------------------------------
+// Reading a boundary: square corners, curves, and walking one by arc length
+// ---------------------------------------------------------------------------
+
+/** How far a walk turns going a -> b -> c, degrees in [0, 180]. */
+function turnDeg(a: Vec2, b: Vec2, c: Vec2): number {
+	const u = sub(b, a);
+	const v = sub(c, b);
+	if (len(u) < 1e-12 || len(v) < 1e-12) return 0;
+	const t = normDeg(angleOfDeg(v) - angleOfDeg(u));
+	return t > 180 ? 360 - t : t;
+}
+
+/**
+ * A ring every corner of which is square (or straight on). These are the
+ * shapes the lattice was fitted to — a rectangle, the U of a lawn notched
+ * round a patio — and they keep exactly the placement they have always had.
+ * Anything that turns by degrees instead of right angles is a curve, and a
+ * curve is walked instead of latticed.
+ */
+function isRectilinear(ring: Ring): boolean {
+	for (let i = 0; i < ring.length; i++) {
+		const t = turnDeg(ring[i], ring[(i + 1) % ring.length], ring[(i + 2) % ring.length]);
+		if (Math.min(t, Math.abs(t - 90), Math.abs(t - 180)) > RECTILINEAR_TOL_DEG) return false;
+	}
+	return true;
+}
+
+/** A ring measured the way it is walked: arc length at each vertex, and the total. */
+interface ArcWalk {
+	ring: Ring;
+	cum: number[];
+	total: number;
+}
+
+function arcWalk(ring: Ring): ArcWalk {
+	const cum: number[] = [0];
+	for (let i = 0; i < ring.length; i++) {
+		cum.push(cum[i] + dist(ring[i], ring[(i + 1) % ring.length]));
+	}
+	return { ring, cum, total: cum[ring.length] };
+}
+
+/** The point `s` meters along the walk, wrapping both ways. */
+function atArc(w: ArcWalk, s: number): Vec2 {
+	const u = ((s % w.total) + w.total) % w.total;
+	let lo = 0;
+	let hi = w.ring.length - 1;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >> 1;
+		if (w.cum[mid] <= u) lo = mid;
+		else hi = mid - 1;
+	}
+	const seg = w.cum[lo + 1] - w.cum[lo];
+	return lerp(
+		w.ring[lo],
+		w.ring[(lo + 1) % w.ring.length],
+		seg > 1e-12 ? (u - w.cum[lo]) / seg : 0
+	);
+}
+
+/**
+ * Where the boundary really turns a corner: vertices whose walk swings at
+ * least `APEX_TURN_DEG` over half a meter either side, strongest first and no
+ * two within a window of each other.
+ *
+ * A head goes on each of these and the even walk is measured BETWEEN them,
+ * which is what puts a sprinkler on the tip of a tapered lawn instead of half
+ * a step past it — the corner is where the dry triangle would otherwise be.
+ */
+function apexArcs(w: ArcWalk): number[] {
+	const found: { s: number; turn: number }[] = [];
+	for (let i = 0; i < w.ring.length; i++) {
+		const t = turnDeg(
+			atArc(w, w.cum[i] - APEX_WINDOW_M),
+			w.ring[i],
+			atArc(w, w.cum[i] + APEX_WINDOW_M)
+		);
+		if (t >= APEX_TURN_DEG) found.push({ s: w.cum[i], turn: t });
+	}
+	// Sharpest first, ties by position, so the pick never depends on order.
+	found.sort((a, b) => b.turn - a.turn || a.s - b.s);
+	const kept: number[] = [];
+	for (const f of found) {
+		const near = kept.some((s) => {
+			const d = Math.abs(s - f.s);
+			return Math.min(d, w.total - d) < APEX_WINDOW_M;
+		});
+		if (!near) kept.push(f.s);
+	}
+	return kept.sort((a, b) => a - b);
+}
+
+/**
+ * Arc-length positions for a curved boundary: a head on every corner apex,
+ * and each span between apexes divided into equal steps no longer than
+ * `stepM` — head-to-head measured ALONG the curve, the way a fitter paces it
+ * out with a tape, not across the chord.
+ */
+function walkArcs(w: ArcWalk, stepM: number): number[] {
+	const apexes = apexArcs(w);
+	const out: number[] = [];
+	const divide = (from: number, span: number): void => {
+		const segs = Math.max(1, Math.ceil(span / stepM - 1e-9));
+		for (let j = 0; j < segs; j++) out.push(from + (j * span) / segs);
+	};
+	if (apexes.length === 0) divide(0, w.total);
+	else {
+		for (let i = 0; i < apexes.length; i++) {
+			const from = apexes[i];
+			const to = i + 1 < apexes.length ? apexes[i + 1] : apexes[0] + w.total;
+			divide(from, to - from);
+		}
+	}
+	return out.map((s) => ((s % w.total) + w.total) % w.total).sort((a, b) => a - b);
 }
 
 // ---------------------------------------------------------------------------
@@ -401,6 +552,12 @@ interface Placed {
 /** One way a candidate may move: along a line, without leaving its neighbors behind. */
 interface SlideAxis {
 	dir: Vec2;
+	/**
+	 * Where `u` meters along this axis actually lands. A lattice row is a
+	 * straight line and needs nothing here; a curved boundary is followed
+	 * round instead, so sliding a head off a keep-out keeps it on the edge.
+	 */
+	pointAt?: (u: number) => Vec2;
 	/** Positions the moved point must stay within one throw of. */
 	neighbors: Vec2[];
 	lo: number;
@@ -428,7 +585,7 @@ function slide(cand: Candidate, throwM: number, ok: (p: Vec2) => boolean, ring: 
 			for (const sign of [1, -1]) {
 				const u = sign * k * SLIDE_STEP_M;
 				if (u < axis.lo - 1e-9 || u > axis.hi + 1e-9) continue;
-				const q = add(cand.at, mul(axis.dir, u));
+				const q = axis.pointAt ? axis.pointAt(u) : add(cand.at, mul(axis.dir, u));
 				if (cand.interior && signedDepth(q, ring) <= MIN_INTERIOR_DEPTH_M) continue;
 				let fits = true;
 				for (const n of axis.neighbors) {
@@ -445,18 +602,12 @@ function slide(cand: Candidate, throwM: number, ok: (p: Vec2) => boolean, ring: 
 	return null;
 }
 
-/** The candidate positions one piece of placeable ground asks for. */
-function pieceCandidates(
-	frame: PlotFrame,
-	piece: PlotFrame,
-	kx: number | null,
-	ky: number | null,
-	throwM: number
-): Candidate[] {
+/**
+ * Perimeter walk of a SQUARE-CORNERED boundary: each edge subdivided so gaps
+ * <= throw. On a rectangle this reproduces the lattice ticks exactly.
+ */
+function edgePerimeterCandidates(ring: Ring, throwM: number): Candidate[] {
 	const out: Candidate[] = [];
-	const ring = frame.rotRing;
-
-	// Perimeter walk of the lawn's own boundary, subdivided so gaps <= throw.
 	for (let i = 0; i < ring.length; i++) {
 		const a = ring[i];
 		const b = ring[(i + 1) % ring.length];
@@ -472,6 +623,54 @@ function pieceCandidates(
 			out.push({ at, axes: [{ dir, neighbors, lo: -s, hi: edgeLen - s }], interior: false });
 		}
 	}
+	return out;
+}
+
+/**
+ * Perimeter walk of a CURVED boundary: heads on the corner apexes and equal
+ * arc-length steps between them, each one free to slide along the curve if a
+ * keep-out is in the way.
+ */
+function curvedPerimeterCandidates(ring: Ring, stepM: number): Candidate[] {
+	const w = arcWalk(ring);
+	const ss = walkArcs(w, stepM);
+	const wrap = (d: number): number => ((d % w.total) + w.total) % w.total;
+	return ss.map((s, i) => {
+		const prev = ss[(i - 1 + ss.length) % ss.length];
+		const next = ss[(i + 1) % ss.length];
+		const back = ss.length > 1 ? wrap(s - prev) : w.total / 2;
+		const on = ss.length > 1 ? wrap(next - s) : w.total / 2;
+		const tangent = sub(atArc(w, s + 1e-3), atArc(w, s - 1e-3));
+		const l = len(tangent);
+		return {
+			at: atArc(w, s),
+			axes: [
+				{
+					dir: (l > 1e-12 ? mul(tangent, 1 / l) : [1, 0]) as Vec2,
+					pointAt: (u: number) => atArc(w, s + u),
+					neighbors: ss.length > 1 ? [atArc(w, prev), atArc(w, next)] : [],
+					lo: -back,
+					hi: on
+				}
+			],
+			interior: false
+		};
+	});
+}
+
+/** The candidate positions one piece of placeable ground asks for. */
+function pieceCandidates(
+	frame: PlotFrame,
+	piece: PlotFrame,
+	kx: number | null,
+	ky: number | null,
+	throwM: number,
+	curved: boolean
+): Candidate[] {
+	const ring = frame.rotRing;
+	const out: Candidate[] = curved
+		? curvedPerimeterCandidates(ring, throwM)
+		: edgePerimeterCandidates(ring, throwM);
 
 	// Interior lattice of THIS piece, strictly inside the lawn.
 	const xs =
@@ -523,19 +722,42 @@ function replanPlot(
 	plot: Plot,
 	frame: PlotFrame,
 	model: HeadModel,
-	yard: Yard
-): { placed: Placed[]; spacings: number[]; notes: string[] } {
+	yard: Yard,
+	curved: boolean
+): { placed: Placed[]; spacings: number[]; notes: string[]; tooNarrow: boolean } {
 	const maxNozzleM = Math.max(...model.nozzleRadiiM);
 	const notes: string[] = [];
 	const reg = buildRegion(frame, yard);
 	const ring = frame.rotRing;
+
+	// Narrow ground refuses spray. A strip thinner than two of the smallest
+	// throws cannot hold a head that waters grass and only grass: whichever way
+	// it is aimed, most of the circle lands on the neighbours' side of the
+	// line. Say so rather than laying a row of oversprayers.
+	const minNozzleM = Math.min(...model.nozzleRadiiM);
+	if (curved) {
+		let inscribedM = 0;
+		for (let i = 0; i < reg.demand.length; i++) {
+			if (!reg.demand[i]) continue;
+			const d = signedDepth(cellCenter(reg, i % reg.cols, (i / reg.cols) | 0), ring);
+			if (d > inscribedM) inscribedM = d;
+		}
+		if (2 * inscribedM < 2 * minNozzleM) {
+			notes.push(
+				`${plot.id}: only ${(2 * inscribedM).toFixed(1)} m across at its widest, and the ` +
+					`smallest nozzle throws ${minNozzleM.toFixed(1)} m — spray here would water the ` +
+					`neighbours, not the grass. Give this one drip.`
+			);
+			return { placed: [], spacings: [], notes, tooNarrow: true };
+		}
+	}
 
 	if (reg.pieces.length === 0) {
 		notes.push(
 			`${plot.id}: none of it may be dug, so no sprinkler can stand on it — either the ` +
 				`keep-outs have to move, or this lawn needs another way to water.`
 		);
-		return { placed: [], spacings: [], notes };
+		return { placed: [], spacings: [], notes, tooNarrow: false };
 	}
 
 	const placeableAt = (p: Vec2): boolean =>
@@ -560,7 +782,7 @@ function replanPlot(
 		spacings.push(throwM);
 
 		const mergeM = MERGE_FRACTION * throwM;
-		for (const cand of pieceCandidates(frame, piece, fit.kx, fit.ky, throwM)) {
+		for (const cand of pieceCandidates(frame, piece, fit.kx, fit.ky, throwM, curved)) {
 			if (pieceAt(reg, cand.at) !== id) continue;
 			let at: Vec2 | null = cand.at;
 			if (!placeableAt(at)) at = slide(cand, throwM, placeableAt, ring);
@@ -590,13 +812,25 @@ function replanPlot(
 
 	// Coverage fill: the demand region is the lawn, keep-outs and all, so
 	// grass nobody may dig under still has to be reached from outside it.
-	const covered = new Uint8Array(reg.demand.length);
+	//
+	// What counts as reached differs by shape, and deliberately. A square lawn
+	// asks the question it always asked — is any head's circle over this cell?
+	// A curved one asks the harder, truer one: do enough throws OVERLAP here
+	// to rain like the lattice does (`SERVED_OVERLAP`)? On a bean with a
+	// firepit in the middle those are not the same question — the middle sits
+	// exactly one throw from the ring of heads round it, "covered" by a stream
+	// that has already died to nothing by the time it arrives.
+	const need = curved ? SERVED_OVERLAP : 1;
+	const overlap = new Float64Array(reg.demand.length);
+	const share = (at: Vec2, radiusM: number, i: number): number => {
+		const d = dist(at, cellCenter(reg, i % reg.cols, (i / reg.cols) | 0));
+		if (d > radiusM) return 0;
+		return curved ? 1 - d / radiusM : 1;
+	};
 	const markCovered = (at: Vec2, radiusM: number): void => {
 		for (let i = 0; i < reg.demand.length; i++) {
-			if (!reg.demand[i] || covered[i]) continue;
-			const c = i % reg.cols;
-			const r = (i / reg.cols) | 0;
-			if (dist(at, cellCenter(reg, c, r)) <= radiusM) covered[i] = 1;
+			if (!reg.demand[i] || overlap[i] >= need) continue;
+			overlap[i] += share(at, radiusM, i);
 		}
 	};
 	for (const h of placed) markCovered(h.at, h.radiusM);
@@ -605,7 +839,9 @@ function replanPlot(
 	const strideY = Math.max(1, Math.round(FILL_STRIDE_M / reg.stepY));
 	for (let guard = 0; guard < 64; guard++) {
 		const thirsty: number[] = [];
-		for (let i = 0; i < reg.demand.length; i++) if (reg.demand[i] && !covered[i]) thirsty.push(i);
+		for (let i = 0; i < reg.demand.length; i++) {
+			if (reg.demand[i] && overlap[i] < need - 1e-9) thirsty.push(i);
+		}
 		if (thirsty.length === 0) break;
 
 		let bestAt: Vec2 | null = null;
@@ -627,12 +863,8 @@ function replanPlot(
 				}
 				if (tooClose) continue;
 				let gain = 0;
-				for (const j of thirsty) {
-					const jc = j % reg.cols;
-					const jr = (j / reg.cols) | 0;
-					if (dist(at, cellCenter(reg, jc, jr)) <= radiusM) gain++;
-				}
-				if (gain > bestGain) {
+				for (const j of thirsty) gain += Math.min(need - overlap[j], share(at, radiusM, j));
+				if (gain > bestGain + 1e-9) {
 					bestGain = gain;
 					bestAt = at;
 					bestId = id;
@@ -644,8 +876,11 @@ function replanPlot(
 		markCovered(bestAt, radiusOf[bestId]);
 	}
 
+	// Stranded is the hard failure — nothing reaches at all — not merely thin.
 	let stranded = 0;
-	for (let i = 0; i < reg.demand.length; i++) if (reg.demand[i] && !covered[i]) stranded++;
+	for (let i = 0; i < reg.demand.length; i++) {
+		if (reg.demand[i] && overlap[i] < (curved ? 1e-9 : need)) stranded++;
+	}
 	if (stranded > 0) {
 		const areaM2 = stranded * reg.stepX * reg.stepY;
 		notes.push(
@@ -655,12 +890,16 @@ function replanPlot(
 	}
 
 	const nozzles = [...new Set(nozzleOf.map((n) => n.toFixed(1)))].sort();
+	const pieces = `${reg.pieces.length} diggable piece${reg.pieces.length === 1 ? '' : 's'}`;
 	notes.push(
-		`${plot.id}: ${placed.length} heads re-fitted around keep-outs across ` +
-			`${reg.pieces.length} diggable piece${reg.pieces.length === 1 ? '' : 's'}, ` +
-			`${nozzles.join('/')} m nozzles`
+		curved
+			? `${plot.id}: ${placed.length} heads — the boundary paced out at ` +
+					`${Math.max(...radiusOf).toFixed(2)} m steps along the curve and the inside ` +
+					`filled to match, across ${pieces}, ${nozzles.join('/')} m nozzles`
+			: `${plot.id}: ${placed.length} heads re-fitted around keep-outs across ` +
+					`${pieces}, ${nozzles.join('/')} m nozzles`
 	);
-	return { placed, spacings, notes };
+	return { placed, spacings, notes, tooNarrow: false };
 }
 
 /**
@@ -673,7 +912,10 @@ function placeForPlot(
 	frame: PlotFrame,
 	model: HeadModel,
 	yard: Yard
-): { placed: Placed[]; spacings: number[]; notes: string[] } {
+): { placed: Placed[]; spacings: number[]; notes: string[]; tooNarrow: boolean } {
+	// A curve is never latticed from its bounding box: walk it.
+	if (!isRectilinear(plot.ring)) return replanPlot(plot, frame, model, yard, true);
+
 	const maxNozzleM = Math.max(...model.nozzleRadiiM);
 	const { pts, spacings, throwM } = placeInFrame(frame, maxNozzleM);
 	const clear = pts.every((p) => isDiggable(toWorld(frame, p), yard));
@@ -684,10 +926,11 @@ function placeForPlot(
 			spacings,
 			notes: [
 				`${plot.id}: ${pts.length} heads, ${nozzleM.toFixed(1)} m nozzles dialed to ${radiusM.toFixed(2)} m`
-			]
+			],
+			tooNarrow: false
 		};
 	}
-	return replanPlot(plot, frame, model, yard);
+	return replanPlot(plot, frame, model, yard, false);
 }
 
 /** Lay out head-to-head sprinklers for every lawn plot in the zone. */
@@ -721,14 +964,23 @@ export function layoutSprinklerZone(zone: Hydrozone, yard: Yard): SprinklerLayou
 	const heads: SprinklerHead[] = [];
 	let spacingM = 0;
 	let n = 0;
+	let tooNarrowForSpray = false;
 	for (const plot of lawns) {
 		const frame = frames.get(plot.id)!;
-		const { placed, spacings, notes: plotNotes } = placeForPlot(plot, frame, model, yard);
+		const {
+			placed,
+			spacings,
+			notes: plotNotes,
+			tooNarrow
+		} = placeForPlot(plot, frame, model, yard);
+		if (tooNarrow) tooNarrowForSpray = true;
 		for (const s of spacings) spacingM = Math.max(spacingM, s);
 		const probeM = Math.min(MAX_PROBE_M, PROBE_FRACTION * frame.shortDimM);
+		const curved = !isRectilinear(plot.ring);
 		for (const spot of placed) {
 			const at = toWorld(frame, spot.at);
-			const { arcStartDeg, arcDeg } = assignArc(at, plot.ring, probeM);
+			const probesM = curved ? [probeM, ARC_FAR_PROBE_FRACTION * spot.radiusM] : [probeM];
+			const { arcStartDeg, arcDeg } = assignArc(at, plot.ring, probesM);
 			n++;
 			heads.push({
 				id: `${zone.id}-h${n}`,
@@ -752,5 +1004,5 @@ export function layoutSprinklerZone(zone: Hydrozone, yard: Yard): SprinklerLayou
 		);
 	}
 
-	return { zoneId: zone.id, modelId: model.id, heads, spacingM, notes };
+	return { zoneId: zone.id, modelId: model.id, heads, spacingM, notes, tooNarrowForSpray };
 }
