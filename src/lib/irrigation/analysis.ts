@@ -10,6 +10,13 @@
  *   precipitation rate.
  * - A drip emitter wets a cone over the soil's wetted circle, scaled so the
  *   cone's volume equals the emitter's weekly output (mm * m^2 == liters).
+ *
+ * One path for every dripper. An in-bed cell discharges as inline dripline
+ * (2.2 Lph) and a tree well as a point emitter (4 Lph), but that difference is
+ * decided once, in `buildDripInput`, and carried on the cell — so this module
+ * reads `emitterFlowLph(net, cell)` and knows nothing about beds or tape. There
+ * is deliberately no second analysis path for bed hardware: a layout the solver
+ * did not lay is a layout the heatmap cannot see.
  */
 import type {
 	AnalysisGrid,
@@ -23,19 +30,13 @@ import type {
 	ZoneStats,
 	ZoneVerdict
 } from './types';
+import { emitterFlowLph } from './types';
 import { headModel, TARGET_MM_PER_WEEK, TARGET_TOLERANCE, WETTED_RADIUS_M } from './catalog';
-import type { TapeLayout } from './tape';
 import { angleInArc, angleOfDeg, bbox, len, pointInRing, ringArea, sub } from './geometry';
 
 export interface AnalyzeOptions {
 	/** Analysis raster cell size, meters. Default 0.25. */
 	cellM?: number;
-	/**
-	 * Tape-laid beds (tape.ts), which the WFC solver only delivers supply to.
-	 * Each outlet wets the same soil cone as any other emitter, so they land in
-	 * the raster and in their zone's totals exactly like drip-net emitters.
-	 */
-	tapes?: TapeLayout[];
 }
 
 // ---------------------------------------------------------------------------
@@ -172,30 +173,16 @@ export function analyze(
 	for (const net of dripNets) {
 		const zone = zoneById.get(net.zoneId);
 		if (!zone) continue;
-		const volL = net.emitterLph * (zone.regimen.minutes / 60) * zone.regimen.runsPerWeek;
-		const d0 = (3 * volL) / (Math.PI * wetR * wetR); // peak depth, mm
+		const hoursPerWeek = (zone.regimen.minutes / 60) * zone.regimen.runsPerWeek;
 		for (const cell of net.cells) {
 			if (!cell.emitter) continue;
+			const volL = emitterFlowLph(net, cell) * hoursPerWeek;
+			const d0 = (3 * volL) / (Math.PI * wetR * wetR); // peak depth, mm
 			const at: Vec2 = [
 				net.grid.origin[0] + (cell.col + 0.5) * net.grid.cellM,
 				net.grid.origin[1] + (cell.row + 0.5) * net.grid.cellM
 			];
 			splat(at, wetR, (idx, d) => {
-				depth[idx] += d0 * (1 - d / wetR);
-			});
-		}
-	}
-
-	// Tape zones: one cone per outlet, same volume-conserving model.
-	const tapes = opts?.tapes ?? [];
-	for (const tape of tapes) {
-		const zone = zoneById.get(tape.zoneId);
-		if (!zone) continue;
-		const hoursPerWeek = (zone.regimen.minutes / 60) * zone.regimen.runsPerWeek;
-		for (const device of tape.system.devices) {
-			const volL = device.flowLph * hoursPerWeek;
-			const d0 = (3 * volL) / (Math.PI * wetR * wetR);
-			splat(device.at, wetR, (idx, d) => {
 				depth[idx] += d0 * (1 - d / wetR);
 			});
 		}
@@ -251,22 +238,15 @@ export function analyze(
 		let dripFlowLpm = 0;
 		for (const net of dripNets) {
 			if (net.zoneId !== zone.id) continue;
-			const emitters = net.cells.reduce((n, c) => n + (c.emitter ? 1 : 0), 0);
-			emitterCount += emitters;
-			dripFlowLpm += (emitters * net.emitterLph) / 60;
-			litersPerWeek +=
-				emitters * net.emitterLph * (zone.regimen.minutes / 60) * zone.regimen.runsPerWeek;
-		}
-		let tapeFlowLpm = 0;
-		for (const tape of tapes) {
-			if (tape.zoneId !== zone.id) continue;
-			for (const device of tape.system.devices) {
+			for (const cell of net.cells) {
+				if (!cell.emitter) continue;
 				emitterCount++;
-				tapeFlowLpm += device.flowLph / 60;
-				litersPerWeek += device.flowLph * (zone.regimen.minutes / 60) * zone.regimen.runsPerWeek;
+				dripFlowLpm += emitterFlowLph(net, cell) / 60;
+				litersPerWeek +=
+					emitterFlowLph(net, cell) * (zone.regimen.minutes / 60) * zone.regimen.runsPerWeek;
 			}
 		}
-		const flowLpm = headFlowLpm + dripFlowLpm + tapeFlowLpm;
+		const flowLpm = headFlowLpm + dripFlowLpm;
 		const hasSources = headFlowLpm > 0 || emitterCount > 0;
 
 		// Area-weighted target over the zone's plots.

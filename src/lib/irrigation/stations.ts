@@ -23,6 +23,7 @@
  * (the banding is not random at all), same layout for the same seed.
  */
 import type { DripNetwork, SprinklerHead, SprinklerLayout, Vec2 } from './types';
+import { emitterFlowLph } from './types';
 
 /** Liters/hour in one liter/minute — the only unit bridge in this module. */
 const LPH_PER_LPM = 60;
@@ -311,11 +312,12 @@ export function buildStations(
 
 	for (const net of dripNets) {
 		const { origin, cellM } = net.grid;
-		const emitterLpm = net.emitterLph / LPH_PER_LPM;
 		const items: Item[] = net.cells.map((cell, index) => ({
 			id: `c${cell.col}-r${cell.row}`,
 			at: [origin[0] + (cell.col + 0.5) * cellM, origin[1] + (cell.row + 0.5) * cellM],
-			flowLpm: cell.emitter ? emitterLpm : 0,
+			// Per cell, not per network: a bed cell is a dripline outlet and a
+			// tree well a point emitter, and a valve has to carry what is on it.
+			flowLpm: cell.emitter ? emitterFlowLph(net, cell) / LPH_PER_LPM : 0,
 			index
 		}));
 		const ordered = bandOrder(items, longAxisDeg(items.map((it) => it.at)), cellM);

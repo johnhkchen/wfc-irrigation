@@ -26,16 +26,10 @@ import type {
 	PipeSegment,
 	PlacedDevice
 } from './components';
-import {
-	DEVICE_CATALOG,
-	POINT_EMITTER_REGULATOR_KPA,
-	TAPE_EMITTER_SPACING_M,
-	TAPE_REGULATOR_KPA,
-	controlZoneKit
-} from './components';
+import { DEVICE_CATALOG, POINT_EMITTER_REGULATOR_KPA, controlZoneKit } from './components';
 import type { SourceSpec } from './components';
 import type { DripCell, DripNetwork, Hydrozone, PlotKind, Vec2, Yard } from './types';
-import { E, N, S, W } from './types';
+import { E, emitterFlowLph, N, S, W } from './types';
 import { angleOfDeg, normDeg, pointInRing } from './geometry';
 import { applyBendRules } from './bends';
 
@@ -209,9 +203,6 @@ export function materialize(
 		for (const plot of zonePlots) if (pointInRing(p, plot.ring)) return plot.kind;
 		return null;
 	};
-	const tapeLph =
-		(cellM / TAPE_EMITTER_SPACING_M) * catalogFlowLph('inline-tape', TAPE_REGULATOR_KPA);
-
 	for (const cell of net.cells) {
 		if (!cell.emitter) continue;
 		const at = center(cell.col, cell.row);
@@ -219,18 +210,17 @@ export function materialize(
 		if (!host) continue; // unreachable cell — validateNetwork rejects these upstream
 		const plotKind = kindAt(at);
 
+		// The device kind follows the ground; the flow follows the cell, which
+		// carried it from `buildDripInput` — one dripper, one number, whether
+		// the heatmap, the valve or this parts list is the one asking.
 		let kind: DeviceKind;
-		let flowLph: number;
-		if (plotKind === 'tree-well') {
-			kind = 'bubbler';
-			flowLph = catalogFlowLph('bubbler', POINT_EMITTER_REGULATOR_KPA);
-		} else if (plotKind === 'bed') {
-			kind = 'inline-tape';
-			flowLph = tapeLph;
-		} else {
-			kind = 'emitter-pc';
-			flowLph = net.emitterLph;
-		}
+		if (plotKind === 'tree-well') kind = 'bubbler';
+		else if (plotKind === 'bed') kind = 'inline-tape';
+		else kind = 'emitter-pc';
+		const flowLph =
+			kind === 'bubbler'
+				? catalogFlowLph('bubbler', POINT_EMITTER_REGULATOR_KPA)
+				: emitterFlowLph(net, cell);
 
 		// A point emitter jumps off the lateral on a short ¼″ stub; bubblers and
 		// tape sit on the line itself.
