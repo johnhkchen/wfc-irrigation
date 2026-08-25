@@ -1,0 +1,911 @@
+/**
+ * Banded wave-function-collapse drip-network solver.
+ *
+ * The tile model: every grid cell is either BLANK or PIPE(mask, band, parent
+ * direction). The parent direction is baked into the tile itself, which turns
+ * the "exactly one connected neighbor at band-1" rule into a plain binary
+ * edge constraint — so an ordinary observe/propagate WFC with restarts is
+ * enough, no global machinery:
+ *
+ * - Edge pairing: a cell's E bit is set iff its east neighbor's W bit is set
+ *   (and never points off-grid or at an impassable cell).
+ * - Band step: pipe cells joined by an edge differ in band by exactly 1.
+ * - Parent rule: the tile's parent edge leads to band-1; every other
+ *   connected edge is a child edge leading to band+1 whose far tile's parent
+ *   points back. The source is the only tile with no parent, at band 0.
+ *   Bands strictly decrease along parent chains, so every pipe cell hangs off
+ *   the source and the network is a tree.
+ *
+ * Bands are stored as OFFSETS above the cell's BFS distance from the source
+ * (band = bfs + offset, offset in [0, 6]) which keeps per-cell domains small
+ * and, because the grid is bipartite, lets arc consistency prune the
+ * odd-parity offsets that can never reach the source.
+ */
+import type { DripCell, DripNetwork, GridSpec, Hydrozone, Vec2, Yard } from './types';
+import { E, N, S, W } from './types';
+import { EMITTER_LPH, EMITTER_SPACING_M, MAX_RUN_M } from './catalog';
+import { dist, makeRng, pointInRing, ringCentroid } from './geometry';
+import { elevationAt } from './terrain';
+
+export interface DripInput {
+	zoneId: string;
+	grid: GridSpec; // over the whole yard
+	passable: Uint8Array; // row-major r*cols+c; 1 = tubing may occupy
+	source: { col: number; row: number };
+	emitters: Array<{ col: number; row: number }>; // cells that MUST be pipe, flagged emitter
+	maxBands: number;
+	emitterLph: number;
+	/**
+	 * Per-cell, per-direction sampling multipliers, length `cols * rows * 4`,
+	 * indexed `(r * cols + c) * 4 + dir` with dir in `DIR_BITS` order (N,E,S,W).
+	 * A pipe tile's weight in a cell is multiplied by the factor of EVERY
+	 * direction in its connection mask, so a tile is depressed once per
+	 * unwanted leg. 1.0 is neutral; absent leaves the solver exactly as it was.
+	 *
+	 * This is weight shaping only — it changes which valid layout is likely,
+	 * never which layouts are valid. No hard rule reads it.
+	 */
+	perCellWeight?: Float32Array;
+	/**
+	 * Ground height at each cell center, meters, row-major (`r * cols + c`).
+	 * Read only to note how far a zone's emitters spread in elevation.
+	 */
+	cellElevationM?: Float32Array;
+	samples?: number; // successful solves to collect, pick best (default 6)
+	maxAttempts?: number; // total restart budget across samples (default 60)
+	seed?: number; // default 1
+}
+
+// ---------------------------------------------------------------------------
+// Directions and the global tile table
+// ---------------------------------------------------------------------------
+
+const DIR_BITS = [N, E, S, W] as const;
+const DC = [0, 1, 0, -1] as const; // N E S W column deltas
+const DR = [-1, 0, 1, 0] as const; // y is down, so N = row - 1
+const OPP = [2, 3, 0, 1] as const;
+const DIR_NAME = 'NESW';
+
+/** Band offsets above BFS distance a pipe cell may take: 0..OFFS-1. */
+const OFFS = 7;
+/** Working-region corridor half-width around the source->emitter BFS paths. */
+const CORRIDOR_MARGIN = 3;
+
+const popc4 = (m: number): number => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1);
+
+/** (mask, parent) combos: parent in the mask for ordinary cells, -1 for the source. */
+const COMBOS: { mask: number; parent: number }[] = [];
+for (let mask = 1; mask <= 15; mask++)
+	for (let d = 0; d < 4; d++) if (mask & DIR_BITS[d]) COMBOS.push({ mask, parent: d });
+const SOURCE_COMBO_START = COMBOS.length; // 32
+for (let mask = 1; mask <= 15; mask++) COMBOS.push({ mask, parent: -1 });
+
+/** Tile 0 = BLANK; tile 1 + comboIdx*OFFS + offset = pipe. */
+const TILE_COUNT = 1 + COMBOS.length * OFFS;
+const NW = (TILE_COUNT + 31) >> 5; // 32-bit words per domain bitset
+
+const TILE_MASK = new Uint8Array(TILE_COUNT);
+const TILE_PARENT = new Int8Array(TILE_COUNT); // -2 blank, -1 source (no parent)
+const TILE_OFF = new Uint8Array(TILE_COUNT);
+TILE_PARENT[0] = -2;
+for (let ci = 0; ci < COMBOS.length; ci++)
+	for (let o = 0; o < OFFS; o++) {
+		const t = 1 + ci * OFFS + o;
+		TILE_MASK[t] = COMBOS[ci].mask;
+		TILE_PARENT[t] = COMBOS[ci].parent;
+		TILE_OFF[t] = o;
+	}
+
+const newBitset = (): Uint32Array => new Uint32Array(NW);
+const setBit = (bs: Uint32Array, t: number): void => {
+	bs[t >> 5] |= 1 << (t & 31);
+};
+
+/** Per direction: BLANK plus pipe tiles WITHOUT that bit. */
+const T_NO: Uint32Array[] = [];
+/** Per direction and offset: tiles with that bit set whose parent IS that direction. */
+const T_PAR: Uint32Array[][] = [];
+/** Per direction and offset: tiles with that bit set whose parent is NOT that direction. */
+const T_CHILD: Uint32Array[][] = [];
+for (let d = 0; d < 4; d++) {
+	const no = newBitset();
+	setBit(no, 0);
+	const par: Uint32Array[] = [];
+	const child: Uint32Array[] = [];
+	for (let o = 0; o < OFFS; o++) {
+		par.push(newBitset());
+		child.push(newBitset());
+	}
+	for (let t = 1; t < TILE_COUNT; t++) {
+		if (TILE_MASK[t] & DIR_BITS[d]) {
+			if (TILE_PARENT[t] === d) setBit(par[TILE_OFF[t]], t);
+			else setBit(child[TILE_OFF[t]], t);
+		} else setBit(no, t);
+	}
+	T_NO.push(no);
+	T_PAR.push(par);
+	T_CHILD.push(child);
+}
+
+/** Per mask 1..15: all pipe tiles with exactly that mask (any parent, any offset). */
+const T_OFMASK: Uint32Array[] = [newBitset()];
+for (let mask = 1; mask <= 15; mask++) {
+	const bs = newBitset();
+	for (let t = 1; t < TILE_COUNT; t++) if (TILE_MASK[t] === mask) setBit(bs, t);
+	T_OFMASK.push(bs);
+}
+
+/**
+ * The contour threshold. Rain Bird's slope rule is "run laterals along the
+ * contours, never straight up the hill" (irrigation-numbers.md, Slopes); this
+ * ticket reads "up the hill" as a grade steeper than **8 degrees**, i.e. a
+ * rise/run of **tan 8 deg ~= 0.1405** between two neighboring cell centers.
+ */
+export const CONTOUR_GRADE = Math.tan((8 * Math.PI) / 180); // ~= 0.1405
+
+/**
+ * What a steeper-than-contour direction is worth when sampling: **0.15** of
+ * its flat weight. A preference, not a ban — the solver will still run a pipe
+ * straight down a bank when that is the only way to reach an emitter.
+ */
+export const STEEP_WEIGHT = 0.15;
+
+/**
+ * How much elevation a zone's emitters may span before the plan should split
+ * the bottom off: **3 m** (10 ft of dripline elevation change, irrigation
+ * -numbers.md, Slopes). Past that the low emitters sit under so much extra
+ * head that one valve cannot serve the whole run evenly.
+ */
+export const ZONE_ELEVATION_SPAN_M = 3;
+
+const BLANK_WEIGHT = 20;
+function maskWeight(mask: number): number {
+	const p = popc4(mask);
+	if (p === 1) return 4;
+	if (p === 2) return mask === (N | S) || mask === (E | W) ? 3 : 1.5;
+	if (p === 3) return 0.5;
+	return 0.1;
+}
+
+const popcnt32 = (x: number): number => {
+	x >>>= 0; // bitwise ops elsewhere may hand us a signed int32
+	x -= (x >>> 1) & 0x55555555;
+	x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+	x = (x + (x >>> 4)) & 0x0f0f0f0f;
+	return (x * 0x01010101) >>> 24;
+};
+
+const intersectsAt = (dom: Uint32Array, off: number, cls: Uint32Array): boolean => {
+	for (let w = 0; w < NW; w++) if ((dom[off + w] & cls[w]) !== 0) return true;
+	return false;
+};
+
+// ---------------------------------------------------------------------------
+// BFS over the grid
+// ---------------------------------------------------------------------------
+
+function gridBfs(
+	cols: number,
+	rows: number,
+	open: Uint8Array,
+	starts: number[]
+): { dist: Int32Array; parent: Int32Array } {
+	const n = cols * rows;
+	const d = new Int32Array(n).fill(-1);
+	const parent = new Int32Array(n).fill(-1);
+	const q = new Int32Array(n);
+	let qh = 0,
+		qt = 0;
+	for (const s of starts)
+		if (s >= 0 && s < n && open[s] && d[s] < 0) {
+			d[s] = 0;
+			q[qt++] = s;
+		}
+	while (qh < qt) {
+		const i = q[qh++];
+		const c = i % cols,
+			r = (i / cols) | 0;
+		for (let dir = 0; dir < 4; dir++) {
+			const nc = c + DC[dir],
+				nr = r + DR[dir];
+			if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+			const j = nr * cols + nc;
+			if (!open[j] || d[j] >= 0) continue;
+			d[j] = d[i] + 1;
+			parent[j] = i;
+			q[qt++] = j;
+		}
+	}
+	return { dist: d, parent };
+}
+
+// ---------------------------------------------------------------------------
+// buildDripInput
+// ---------------------------------------------------------------------------
+
+export function buildDripInput(
+	zone: Hydrozone,
+	yard: Yard,
+	opts?: { cellM?: number; seed?: number }
+): DripInput {
+	const cellM = opts?.cellM ?? EMITTER_SPACING_M[yard.soil];
+	const cols = Math.round(yard.size[0] / cellM);
+	const rows = Math.round(yard.size[1] / cellM);
+	const grid: GridSpec = { origin: [0, 0], cellM, cols, rows };
+	const center = (c: number, r: number): Vec2 => [(c + 0.5) * cellM, (r + 0.5) * cellM];
+
+	const solid = yard.plots.filter((p) => p.kind === 'structure' || p.kind === 'paving');
+	const passable = new Uint8Array(cols * rows);
+	for (let r = 0; r < rows; r++)
+		for (let c = 0; c < cols; c++) {
+			const p = center(c, r);
+			passable[r * cols + c] = solid.some((s) => pointInRing(p, s.ring)) ? 0 : 1;
+		}
+
+	const emitterSet = new Set<number>();
+	for (const plot of yard.plots) {
+		if (!zone.plotIds.includes(plot.id)) continue;
+		if (plot.kind === 'bed') {
+			for (let r = 0; r < rows; r++)
+				for (let c = 0; c < cols; c++)
+					if (pointInRing(center(c, r), plot.ring)) emitterSet.add(r * cols + c);
+		} else if (plot.kind === 'tree-well') {
+			const ctr = ringCentroid(plot.ring);
+			for (let r = 0; r < rows; r++)
+				for (let c = 0; c < cols; c++) {
+					const i = r * cols + c;
+					if (passable[i] && dist(center(c, r), ctr) <= 0.55) emitterSet.add(i);
+				}
+		}
+	}
+
+	let srcI = -1,
+		srcD = Infinity;
+	for (let r = 0; r < rows; r++)
+		for (let c = 0; c < cols; c++) {
+			const i = r * cols + c;
+			if (!passable[i]) continue;
+			const d = dist(center(c, r), yard.poc);
+			if (d < srcD) {
+				srcD = d;
+				srcI = i;
+			}
+		}
+	const source = srcI >= 0 ? { col: srcI % cols, row: (srcI / cols) | 0 } : { col: 0, row: 0 };
+
+	const emitters = [...emitterSet]
+		.sort((a, b) => a - b)
+		.map((i) => ({ col: i % cols, row: (i / cols) | 0 }));
+
+	const input: DripInput = {
+		zoneId: zone.id,
+		grid,
+		passable,
+		source,
+		emitters,
+		maxBands: Math.floor(MAX_RUN_M / cellM),
+		emitterLph: EMITTER_LPH
+	};
+	if (opts?.seed !== undefined) input.seed = opts.seed;
+
+	// Slope shaping: sample the ground under every cell center, then depress
+	// every direction that would run the pipe up or down a bank instead of
+	// across it. Off-grid and impassable neighbors keep the neutral 1.0 —
+	// there is no pipe to discourage there.
+	if (yard.terrain) {
+		const terrain = yard.terrain;
+		const elevation = new Float32Array(cols * rows);
+		for (let r = 0; r < rows; r++)
+			for (let c = 0; c < cols; c++) elevation[r * cols + c] = elevationAt(terrain, center(c, r));
+
+		const weight = new Float32Array(cols * rows * 4).fill(1);
+		for (let r = 0; r < rows; r++)
+			for (let c = 0; c < cols; c++) {
+				const i = r * cols + c;
+				for (let d = 0; d < 4; d++) {
+					const nc = c + DC[d],
+						nr = r + DR[d];
+					if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+					const j = nr * cols + nc;
+					if (!passable[j]) continue;
+					const grade = Math.abs(elevation[j] - elevation[i]) / cellM;
+					if (grade > CONTOUR_GRADE) weight[i * 4 + d] = STEEP_WEIGHT;
+				}
+			}
+
+		input.perCellWeight = weight;
+		input.cellElevationM = elevation;
+	}
+
+	return input;
+}
+
+// ---------------------------------------------------------------------------
+// solveDrip
+// ---------------------------------------------------------------------------
+
+export function solveDrip(input: DripInput): DripNetwork | null {
+	const { grid, passable, source, maxBands } = input;
+	const { cols, rows, cellM } = grid;
+	const n = cols * rows;
+	const samples = input.samples ?? 6;
+	const maxAttempts = input.maxAttempts ?? 60;
+	const rng = makeRng(input.seed ?? 1);
+
+	const inGrid = (c: number, r: number): boolean => c >= 0 && c < cols && r >= 0 && r < rows;
+	if (input.emitters.length === 0) return null; // nothing to water
+	if (!inGrid(source.col, source.row)) return null;
+	const srcI = source.row * cols + source.col;
+	if (!passable[srcI]) return null;
+
+	const emitterFlag = new Uint8Array(n);
+	for (const e of input.emitters) {
+		if (!inGrid(e.col, e.row)) return null;
+		const i = e.row * cols + e.col;
+		if (!passable[i]) return null; // must be pipe but cannot be
+		emitterFlag[i] = 1;
+	}
+
+	// -- Pre-check: BFS from the source over passable cells.
+	const { dist: fullDist, parent: bfsParent } = gridBfs(cols, rows, passable, [srcI]);
+	for (let i = 0; i < n; i++)
+		if (emitterFlag[i] && (fullDist[i] < 0 || fullDist[i] > maxBands)) return null;
+
+	// -- Working region: passable cells within CORRIDOR_MARGIN BFS steps of the
+	//    union of BFS-tree shortest paths source -> each emitter. Every emitter's
+	//    shortest path lies inside, so feasibility (and its BFS distance) is kept.
+	const onPath = new Uint8Array(n);
+	onPath[srcI] = 1;
+	const pathCells: number[] = [srcI];
+	for (let i = 0; i < n; i++) {
+		if (!emitterFlag[i]) continue;
+		let j = i;
+		while (j >= 0 && !onPath[j]) {
+			onPath[j] = 1;
+			pathCells.push(j);
+			j = bfsParent[j];
+		}
+	}
+	const { dist: corrDist } = gridBfs(cols, rows, passable, pathCells);
+	const work = new Uint8Array(n);
+	for (let i = 0; i < n; i++)
+		if (passable[i] && corrDist[i] >= 0 && corrDist[i] <= CORRIDOR_MARGIN) work[i] = 1;
+
+	const { dist: wdist } = gridBfs(cols, rows, work, [srcI]);
+	for (let i = 0; i < n; i++) if (work[i] && (wdist[i] < 0 || wdist[i] > maxBands)) work[i] = 0;
+	for (let i = 0; i < n; i++) if (emitterFlag[i] && !work[i]) return null; // defensive; cannot happen
+	let workCells = 0;
+	for (let i = 0; i < n; i++) if (work[i]) workCells++;
+
+	// -- Initial domains (identical for every attempt).
+	const dom0 = new Uint32Array(n * NW);
+	for (let r = 0; r < rows; r++)
+		for (let c = 0; c < cols; c++) {
+			const i = r * cols + c;
+			const off = i * NW;
+			if (!work[i]) {
+				dom0[off] = 1; // BLANK only
+				continue;
+			}
+			let offGrid = 0;
+			for (let d = 0; d < 4; d++) if (!inGrid(c + DC[d], r + DR[d])) offGrid |= DIR_BITS[d];
+			if (i === srcI) {
+				// pipe at band 0, no parent
+				for (let mask = 1; mask <= 15; mask++)
+					if (!(mask & offGrid)) setBit0(dom0, off, 1 + (SOURCE_COMBO_START + mask - 1) * OFFS);
+			} else {
+				const maxOff = Math.min(OFFS - 1, maxBands - wdist[i]);
+				if (!emitterFlag[i]) dom0[off] |= 1; // BLANK allowed
+				for (let ci = 0; ci < SOURCE_COMBO_START; ci++) {
+					if (COMBOS[ci].mask & offGrid) continue;
+					for (let o = 0; o <= maxOff; o++) setBit0(dom0, off, 1 + ci * OFFS + o);
+				}
+			}
+		}
+
+	// -- Propagation machinery (shared scratch across attempts).
+	const cnt = new Uint32Array(n);
+	const queue = new Int32Array(n + 1);
+	const inQ = new Uint8Array(n);
+	let qh = 0,
+		qt = 0;
+	const scratch = new Uint32Array(NW);
+	const enq = (i: number): void => {
+		if (!inQ[i]) {
+			inQ[i] = 1;
+			queue[qt] = i;
+			qt = qt === n ? 0 : qt + 1;
+		}
+	};
+	const popcountCell = (dom: Uint32Array, i: number): number => {
+		let s = 0;
+		const off = i * NW;
+		for (let w = 0; w < NW; w++) s += popcnt32(dom[off + w]);
+		return s;
+	};
+
+	/** Arc-consistency propagation; false = contradiction (some domain emptied). */
+	const propagate = (dom: Uint32Array): boolean => {
+		while (qh !== qt) {
+			const a = queue[qh];
+			qh = qh === n ? 0 : qh + 1;
+			inQ[a] = 0;
+			const ac = a % cols,
+				ar = (a / cols) | 0;
+			const ao = a * NW;
+			const wa = wdist[a];
+			for (let d = 0; d < 4; d++) {
+				const bc = ac + DC[d],
+					br = ar + DR[d];
+				if (!inGrid(bc, br)) continue;
+				const b = br * cols + bc;
+				const wb = wdist[b];
+				// What b may be, given a's remaining tiles along direction d.
+				scratch.fill(0);
+				if (intersectsAt(dom, ao, T_NO[d])) orInto(scratch, T_NO[OPP[d]]);
+				if (wa >= 0 && wb >= 0) {
+					for (let o = 0; o < OFFS; o++) {
+						if (intersectsAt(dom, ao, T_PAR[d][o])) {
+							// a's parent is b: b at band-1, its edge back is a child edge
+							const nb = wa + o - 1 - wb;
+							if (nb >= 0 && nb < OFFS) orInto(scratch, T_CHILD[OPP[d]][nb]);
+						}
+						if (intersectsAt(dom, ao, T_CHILD[d][o])) {
+							// b is a's child: b at band+1, its parent edge points back at a
+							const nb = wa + o + 1 - wb;
+							if (nb >= 0 && nb < OFFS) orInto(scratch, T_PAR[OPP[d]][nb]);
+						}
+					}
+				}
+				const bo = b * NW;
+				let changed = false,
+					empty = true;
+				for (let w = 0; w < NW; w++) {
+					// >>> 0: & yields a signed int32; compare as unsigned or a set
+					// bit 31 reads as "changed" forever.
+					const nv = (dom[bo + w] & scratch[w]) >>> 0;
+					if (nv !== dom[bo + w]) {
+						dom[bo + w] = nv;
+						changed = true;
+					}
+					if (nv !== 0) empty = false;
+				}
+				if (empty) return false;
+				if (changed) {
+					cnt[b] = popcountCell(dom, b);
+					enq(b);
+				}
+			}
+		}
+		return true;
+	};
+
+	// -- Base pass: initial arc consistency, computed once and reused per attempt.
+	for (let i = 0; i < n; i++) {
+		cnt[i] = popcountCell(dom0, i);
+		if (cnt[i] === 0) return null;
+		enq(i);
+	}
+	if (!propagate(dom0)) return null;
+	const baseDom = dom0.slice();
+	const baseCnt = cnt.slice();
+
+	// -- Observe: weighted collapse. Shape (blank / mask) is picked with the
+	//    spec weights; parent+band within the chosen shape uniformly.
+	const shapeW = new Float64Array(16);
+	const pcw = input.perCellWeight;
+	/** Slope shaping: one factor per leg the mask actually puts pipe in. */
+	const slopeFactor = (i: number, mask: number): number => {
+		if (!pcw) return 1;
+		let f = 1;
+		for (let d = 0; d < 4; d++) if (mask & DIR_BITS[d]) f *= pcw[i * 4 + d];
+		return f;
+	};
+	const collapseCell = (dom: Uint32Array, i: number): void => {
+		const off = i * NW;
+		let total = 0;
+		shapeW.fill(0);
+		if (dom[off] & 1) {
+			shapeW[0] = BLANK_WEIGHT;
+			total += BLANK_WEIGHT;
+		}
+		for (let m = 1; m <= 15; m++)
+			if (intersectsAt(dom, off, T_OFMASK[m])) {
+				shapeW[m] = maskWeight(m) * slopeFactor(i, m);
+				total += shapeW[m];
+			}
+		let r = rng() * total;
+		let chosen = -1;
+		for (let m = 0; m <= 15; m++)
+			if (shapeW[m] > 0) {
+				r -= shapeW[m];
+				if (r <= 0) {
+					chosen = m;
+					break;
+				}
+			}
+		if (chosen < 0)
+			for (let m = 15; m >= 0; m--)
+				if (shapeW[m] > 0) {
+					chosen = m;
+					break;
+				}
+		let tile = 0;
+		if (chosen > 0) {
+			const cls = T_OFMASK[chosen];
+			let k = 0;
+			for (let w = 0; w < NW; w++) k += popcnt32(dom[off + w] & cls[w]);
+			let pick = Math.min(k - 1, Math.floor(rng() * k));
+			outer: for (let w = 0; w < NW; w++) {
+				let v = dom[off + w] & cls[w];
+				while (v) {
+					const lsb = v & -v;
+					if (pick === 0) {
+						tile = (w << 5) + (31 - Math.clz32(lsb));
+						break outer;
+					}
+					pick--;
+					v ^= lsb;
+				}
+			}
+		}
+		for (let w = 0; w < NW; w++) dom[off + w] = 0;
+		dom[off + (tile >> 5)] |= 1 << (tile & 31);
+		cnt[i] = 1;
+		enq(i);
+	};
+
+	const singleTile = (dom: Uint32Array, i: number): number => {
+		const off = i * NW;
+		for (let w = 0; w < NW; w++) {
+			const v = dom[off + w];
+			if (v) return (w << 5) + (31 - Math.clz32(v & -v));
+		}
+		return 0;
+	};
+
+	const extract = (dom: Uint32Array): { score: number; net: DripNetwork } => {
+		const cells: DripCell[] = [];
+		for (let i = 0; i < n; i++) {
+			const t = singleTile(dom, i);
+			if (t === 0) continue;
+			cells.push({
+				col: i % cols,
+				row: (i / cols) | 0,
+				connections: TILE_MASK[t],
+				band: wdist[i] + TILE_OFF[t],
+				emitter: emitterFlag[i] === 1
+			});
+		}
+
+		// Prune dead ends: a non-emitter leaf's single edge is necessarily its
+		// parent edge, so it serves nobody downstream — strip it, and keep
+		// stripping as its parent may become a leaf in turn. WFC's random pipe
+		// rolls each drag a whole tendril chain back toward the source; this
+		// removes every one of them while leaving the same rooted tree over the
+		// cells that matter. Strictly cheaper, so it runs before scoring.
+		const srcKey = source.row * cols + source.col;
+		const idxOf = new Map<number, number>();
+		for (let k = 0; k < cells.length; k++) idxOf.set(cells[k].row * cols + cells[k].col, k);
+		const removed = new Uint8Array(cells.length);
+		const isPrunable = (k: number): boolean => {
+			const c = cells[k];
+			return (
+				!removed[k] && !c.emitter && popc4(c.connections) === 1 && c.row * cols + c.col !== srcKey
+			);
+		};
+		const stack: number[] = [];
+		for (let k = 0; k < cells.length; k++) if (isPrunable(k)) stack.push(k);
+		let pruned = 0;
+		while (stack.length) {
+			const k = stack.pop()!;
+			if (!isPrunable(k)) continue;
+			const c = cells[k];
+			const bit = c.connections;
+			removed[k] = 1;
+			c.connections = 0;
+			pruned++;
+			const nCol = c.col + (bit === E ? 1 : bit === W ? -1 : 0);
+			const nRow = c.row + (bit === S ? 1 : bit === N ? -1 : 0);
+			const nk = idxOf.get(nRow * cols + nCol);
+			if (nk !== undefined && !removed[nk]) {
+				const opp = bit === N ? S : bit === S ? N : bit === E ? W : E;
+				cells[nk].connections &= ~opp;
+				if (isPrunable(nk)) stack.push(nk);
+			}
+		}
+		const kept = pruned === 0 ? cells : cells.filter((_, k) => !removed[k]);
+
+		let bits = 0,
+			elbows = 0,
+			tees = 0,
+			crosses = 0,
+			nonEmitter = 0;
+		for (const c of kept) {
+			const p = popc4(c.connections);
+			bits += p;
+			if (p === 2 && c.connections !== (N | S) && c.connections !== (E | W)) elbows++;
+			else if (p === 3) tees++;
+			else if (p === 4) crosses++;
+			if (!c.emitter) nonEmitter++;
+		}
+		const tubingM = (bits / 2) * cellM;
+		const score = tubingM + 0.5 * elbows + tees + 2 * crosses + 0.3 * nonEmitter;
+		const net: DripNetwork = {
+			zoneId: input.zoneId,
+			grid,
+			source: { col: source.col, row: source.row },
+			cells: kept,
+			emitterLph: input.emitterLph,
+			tubingM,
+			fittings: { elbows, tees, crosses },
+			attempts: 0,
+			notes: pruned > 0 ? [`pruned ${pruned} dead-end cells`] : []
+		};
+		return { score, net };
+	};
+
+	// -- Attempt loop: restart on contradiction, collect samples, keep the best.
+	const solutions: { score: number; net: DripNetwork }[] = [];
+	let attempts = 0;
+	while (attempts < maxAttempts && solutions.length < samples) {
+		attempts++;
+		const dom = baseDom.slice();
+		cnt.set(baseCnt);
+		qh = qt = 0;
+		inQ.fill(0);
+		let ok = true;
+		for (;;) {
+			// Cell choice: forced-pipe cells (BLANK already pruned — emitters and
+			// cells a collapsed pipe points at) collapse first, FARTHEST from the
+			// source first, so parent chains march from the emitters toward the
+			// source while near-source cells stay uncommitted until the chains
+			// arrive. (Growing the source side first freezes a stub whose mask
+			// cannot accept late arrivals — instant contradiction.) Free cells
+			// then collapse by min-entropy, ties by ascending BFS distance.
+			let bestI = -1,
+				bestF = -1,
+				bestC = 0x7fffffff,
+				bestD = 0x7fffffff;
+			for (let i = 0; i < n; i++) {
+				const ci = cnt[i];
+				if (ci <= 1) continue;
+				const f = 1 - (dom[i * NW] & 1); // 1 = blank no longer possible
+				if (f < bestF) continue;
+				const better =
+					f > bestF ||
+					(f === 1
+						? wdist[i] > bestD || (wdist[i] === bestD && ci < bestC)
+						: ci < bestC || (ci === bestC && wdist[i] < bestD));
+				if (better) {
+					bestF = f;
+					bestC = ci;
+					bestD = wdist[i];
+					bestI = i;
+				}
+			}
+			if (bestI < 0) break; // fully collapsed
+			collapseCell(dom, bestI);
+			if (!propagate(dom)) {
+				ok = false;
+				break;
+			}
+		}
+		if (ok) solutions.push(extract(dom));
+	}
+
+	if (solutions.length === 0) return null;
+	let best = solutions[0],
+		worst = solutions[0];
+	for (const s of solutions) {
+		if (s.score < best.score) best = s;
+		if (s.score > worst.score) worst = s;
+	}
+	const net = best.net;
+	net.attempts = attempts;
+	net.notes = [
+		`grid ${cols}x${rows} @ ${cellM} m; working region ${workCells}/${n} cells (corridor margin ${CORRIDOR_MARGIN} around source->emitter BFS paths)`,
+		`samples ${solutions.length}/${samples} in ${attempts} attempts`,
+		`score ${best.score.toFixed(2)} (worst sample ${worst.score.toFixed(2)}); score = tubingM + 0.5*elbows + tees + 2*crosses + 0.3*non-emitter pipe cells`,
+		`heuristics: bands limited to [bfs, bfs+${OFFS - 1}]; forced-pipe cells collapse first (farthest from source first, so chains grow emitter->source), then free cells by min-domain with ascending-BFS tie-break; shape weights blank 20 / end 4 / straight 3 / elbow 1.5 / tee 0.5 / cross 0.1, uniform over parent+band within a shape`
+	];
+	if (pcw)
+		net.notes.push(
+			`slope shaping on: pipe directions steeper than ${(CONTOUR_GRADE * 100).toFixed(1)}% grade (8 degrees) sample at ${STEEP_WEIGHT} of their flat weight`
+		);
+	const span = emitterElevationSpanM(input, emitterFlag);
+	if (span !== null && span >= ZONE_ELEVATION_SPAN_M)
+		net.notes.push(
+			`this zone's emitters spread ${span.toFixed(1)} m top to bottom, more than the ${ZONE_ELEVATION_SPAN_M} m a single drip run should cover. Give the bottom third of it its own zone, so the low plants are not watered at the pressure the high ones need.`
+		);
+	return net;
+}
+
+/**
+ * How far a zone's emitter cells spread in elevation, meters — null when the
+ * input carries no ground heights (a flat plan, or one built without terrain).
+ */
+function emitterElevationSpanM(input: DripInput, emitterFlag: Uint8Array): number | null {
+	const z = input.cellElevationM;
+	if (!z) return null;
+	let lo = Infinity,
+		hi = -Infinity;
+	for (let i = 0; i < emitterFlag.length; i++) {
+		if (!emitterFlag[i]) continue;
+		if (z[i] < lo) lo = z[i];
+		if (z[i] > hi) hi = z[i];
+	}
+	return hi < lo ? null : hi - lo;
+}
+
+const setBit0 = (dom: Uint32Array, off: number, t: number): void => {
+	dom[off + (t >> 5)] |= 1 << (t & 31);
+};
+
+const orInto = (dst: Uint32Array, src: Uint32Array): void => {
+	for (let w = 0; w < NW; w++) dst[w] |= src[w];
+};
+
+// ---------------------------------------------------------------------------
+// validateNetwork — rechecks everything from first principles.
+// ---------------------------------------------------------------------------
+
+export function validateNetwork(net: DripNetwork, input: DripInput): string[] {
+	const v: string[] = [];
+	const { cols, rows, cellM } = input.grid;
+	const inGrid = (c: number, r: number): boolean =>
+		Number.isInteger(c) && Number.isInteger(r) && c >= 0 && c < cols && r >= 0 && r < rows;
+
+	if (net.grid.cols !== cols || net.grid.rows !== rows || net.grid.cellM !== cellM)
+		v.push('network grid does not match input grid');
+	if (net.source.col !== input.source.col || net.source.row !== input.source.row)
+		v.push(
+			`network source (${net.source.col},${net.source.row}) != input source (${input.source.col},${input.source.row})`
+		);
+
+	const byIdx = new Map<number, DripCell>();
+	for (const cell of net.cells) {
+		const label = `cell (${cell.col},${cell.row})`;
+		if (!inGrid(cell.col, cell.row)) {
+			v.push(`${label} is outside the ${cols}x${rows} grid`);
+			continue;
+		}
+		const i = cell.row * cols + cell.col;
+		if (byIdx.has(i)) {
+			v.push(`${label} appears more than once`);
+			continue;
+		}
+		byIdx.set(i, cell);
+		if (!input.passable[i]) v.push(`${label} sits on an impassable cell`);
+		if (!Number.isInteger(cell.connections) || cell.connections < 1 || cell.connections > 15)
+			v.push(`${label} has invalid connections mask ${cell.connections}`);
+		if (!Number.isInteger(cell.band) || cell.band < 0 || cell.band > input.maxBands)
+			v.push(`${label} band ${cell.band} outside [0, ${input.maxBands}]`);
+	}
+
+	// Edge pairing and band steps.
+	let bits = 0;
+	for (const [i, cell] of byIdx) {
+		const c = i % cols,
+			r = (i / cols) | 0;
+		for (let d = 0; d < 4; d++) {
+			if (!(cell.connections & DIR_BITS[d])) continue;
+			bits++;
+			const nc = c + DC[d],
+				nr = r + DR[d];
+			if (!inGrid(nc, nr)) {
+				v.push(`cell (${c},${r}) points ${DIR_NAME[d]} off the grid`);
+				continue;
+			}
+			const nb = byIdx.get(nr * cols + nc);
+			if (!nb) {
+				v.push(`cell (${c},${r}) points ${DIR_NAME[d]} at a non-pipe cell`);
+				continue;
+			}
+			if (!(nb.connections & DIR_BITS[OPP[d]]))
+				v.push(
+					`edge pairing broken: (${c},${r}) points ${DIR_NAME[d]} but (${nc},${nr}) does not point back`
+				);
+			else if (Math.abs(cell.band - nb.band) !== 1)
+				v.push(
+					`band step broken: (${c},${r}) band ${cell.band} connected to (${nc},${nr}) band ${nb.band}`
+				);
+		}
+	}
+
+	// Source and the unique-parent rule.
+	const srcI = input.source.row * cols + input.source.col;
+	const src = byIdx.get(srcI);
+	if (!src) v.push('source cell carries no pipe');
+	else if (src.band !== 0) v.push(`source band is ${src.band}, expected 0`);
+	for (const [i, cell] of byIdx) {
+		if (i === srcI) continue;
+		if (cell.band === 0) v.push(`non-source cell (${cell.col},${cell.row}) has band 0`);
+		let parents = 0;
+		const c = i % cols,
+			r = (i / cols) | 0;
+		for (let d = 0; d < 4; d++) {
+			if (!(cell.connections & DIR_BITS[d])) continue;
+			const nc = c + DC[d],
+				nr = r + DR[d];
+			if (!inGrid(nc, nr)) continue;
+			const nb = byIdx.get(nr * cols + nc);
+			if (nb && nb.connections & DIR_BITS[OPP[d]] && nb.band === cell.band - 1) parents++;
+		}
+		if (parents !== 1)
+			v.push(
+				`cell (${cell.col},${cell.row}) has ${parents} connected neighbors at band ${cell.band - 1}, expected exactly 1`
+			);
+	}
+
+	// Emitters: all present, pipe, flagged — and no phantom flags.
+	const emitterIdx = new Set<number>();
+	for (const e of input.emitters) {
+		if (!inGrid(e.col, e.row)) {
+			v.push(`input emitter (${e.col},${e.row}) is outside the grid`);
+			continue;
+		}
+		emitterIdx.add(e.row * cols + e.col);
+		const cell = byIdx.get(e.row * cols + e.col);
+		if (!cell) v.push(`emitter (${e.col},${e.row}) carries no pipe`);
+		else if (!cell.emitter) v.push(`emitter (${e.col},${e.row}) is not flagged as an emitter`);
+	}
+	for (const [i, cell] of byIdx)
+		if (cell.emitter && !emitterIdx.has(i))
+			v.push(`cell (${cell.col},${cell.row}) is flagged emitter but is not an input emitter`);
+
+	// Explicit BFS over pipe edges: everything reachable, edges == cells - 1.
+	if (src) {
+		const seen = new Set<number>([srcI]);
+		const stack = [srcI];
+		while (stack.length) {
+			const i = stack.pop()!;
+			const cell = byIdx.get(i)!;
+			const c = i % cols,
+				r = (i / cols) | 0;
+			for (let d = 0; d < 4; d++) {
+				if (!(cell.connections & DIR_BITS[d])) continue;
+				const nc = c + DC[d],
+					nr = r + DR[d];
+				if (!inGrid(nc, nr)) continue;
+				const j = nr * cols + nc;
+				const nb = byIdx.get(j);
+				if (nb && nb.connections & DIR_BITS[OPP[d]] && !seen.has(j)) {
+					seen.add(j);
+					stack.push(j);
+				}
+			}
+		}
+		if (seen.size !== byIdx.size)
+			v.push(
+				`pipe graph not connected: ${seen.size}/${byIdx.size} cells reachable from the source`
+			);
+	}
+	if (bits % 2 !== 0) v.push('odd total of connection bits — an edge is unpaired');
+	const edges = bits / 2;
+	if (edges !== byIdx.size - 1)
+		v.push(`edge count ${edges} != cells-1 (${byIdx.size - 1}) — the pipe graph is not a tree`);
+	if (Math.abs(net.tubingM - edges * cellM) > 1e-6)
+		v.push(`tubingM ${net.tubingM} != edges * cellM = ${edges * cellM}`);
+
+	// Fittings recount.
+	let elbows = 0,
+		tees = 0,
+		crosses = 0;
+	for (const cell of byIdx.values()) {
+		const p = popc4(cell.connections);
+		if (p === 2 && cell.connections !== (N | S) && cell.connections !== (E | W)) elbows++;
+		else if (p === 3) tees++;
+		else if (p === 4) crosses++;
+	}
+	if (
+		net.fittings.elbows !== elbows ||
+		net.fittings.tees !== tees ||
+		net.fittings.crosses !== crosses
+	)
+		v.push(
+			`fittings mismatch: reported ${JSON.stringify(net.fittings)}, recounted {elbows:${elbows},tees:${tees},crosses:${crosses}}`
+		);
+
+	return v;
+}
