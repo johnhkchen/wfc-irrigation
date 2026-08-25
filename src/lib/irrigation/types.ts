@@ -29,6 +29,29 @@ export type Ring = Vec2[];
 /** What a piece of ground is. Watering targets and rendering both key off this. */
 export type PlotKind = 'lawn' | 'bed' | 'tree-well' | 'structure' | 'paving';
 
+/**
+ * What kind of thing is planted at a point. Coarse on purpose — the planner
+ * needs to know how thirsty a plant is and how far apart its neighbors stand,
+ * not its latin name.
+ */
+export type PlantKind = 'shrub' | 'tree' | 'perennial' | 'vegetable' | 'groundcover';
+
+/**
+ * One plant, standing at a point: the thing drip in the field actually waters.
+ *
+ * `flowLph` is what the plant WANTS at the emitter — liters/hour while its zone
+ * runs — so what it asks for in a week is `flowLph` times the zone's runtime.
+ * Defaults per kind live in `PLANT_FLOW_LPH` (catalog.ts); a plant carries its
+ * own number so a specimen tree can ask for more than its neighbors.
+ */
+export interface Plant {
+	/** Where it stands, plan meters. */
+	at: Vec2;
+	kind: PlantKind;
+	/** What it draws while the zone runs, liters/hour. */
+	flowLph: number;
+}
+
 /** One contiguous piece of the yard: a lawn, a bed, a tree well, the house, a path. */
 export interface Plot {
 	id: string;
@@ -48,6 +71,15 @@ export interface Plot {
 	 * only place this flag is read.
 	 */
 	keepOut?: boolean;
+	/**
+	 * The plants standing in this plot, when somebody has said where they are.
+	 *
+	 * A bed that names its plants is POINT demand — every plant asks for its own
+	 * `flowLph` times the zone's runtime, and analysis.ts waters plants rather
+	 * than square meters. A bed that names none is uniform area demand, exactly
+	 * as it has always been, so every yard planned before this stays what it was.
+	 */
+	plants?: Plant[];
 }
 
 export type SoilTexture = 'sand' | 'loam' | 'clay';
@@ -357,7 +389,45 @@ export interface ZoneStats {
 	regimeFit?: RegimeFit;
 	/** Frames of regime stress behind {@link ZoneStats.regimeFit}; same condition. */
 	stressFrames?: number;
+	/**
+	 * How the zone's plants did, one by one — present only where a plot in the
+	 * zone names any. mm/week above still says what landed over the ground; this
+	 * says whether the plants that ground holds actually got a drink.
+	 */
+	plantWater?: PlantTally;
 	notes: string[];
+}
+
+/** What one plant asked for and what reached it, over a week. */
+export interface PlantWater {
+	/** The plot the plant stands in. */
+	plotId: string;
+	/** Its position in that plot's `plants` list. */
+	index: number;
+	at: Vec2;
+	kind: PlantKind;
+	/** Liters a week it asks for: `flowLph` times the zone's runtime. */
+	wantedL: number;
+	/** Liters a week that actually reach it — the emitters near enough to count. */
+	gotL: number;
+	/** `gotL / wantedL`; 0 when nothing reaches it. */
+	share: number;
+	/** True once `share` is within `TARGET_TOLERANCE` of a full drink. */
+	watered: boolean;
+}
+
+/** The zone's plants added up — "14 of 15 plants fully watered". */
+export interface PlantTally {
+	/** Plants in the zone. */
+	total: number;
+	/** How many of them came out `watered`. */
+	watered: number;
+	/** What they all ask for together, liters/week. */
+	wantedLPerWeek: number;
+	/** What all of them get together, liters/week. */
+	gotLPerWeek: number;
+	/** Every plant, plot by plot in zone order, then in the plot's own order. */
+	plants: PlantWater[];
 }
 
 export interface WaterReport {

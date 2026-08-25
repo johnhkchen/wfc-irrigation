@@ -74,6 +74,18 @@ export {
 } from './irrigation/linework';
 export type { PipeLegendRow, PipeLinework, PipeMaterial } from './irrigation/linework';
 export { analyze, sprinklerRateAt } from './irrigation/analysis';
+export {
+	CLASS_PLANT,
+	PLANT_JITTER,
+	PLANT_KINDS,
+	isPlantMode,
+	plantWantL,
+	plantsOf,
+	plotWantL,
+	snapRowToPlants,
+	suggestPlants
+} from './irrigation/plants';
+export type { SuggestPlantsOptions } from './irrigation/plants';
 export { simulate, defaultProgram } from './irrigation/soilclock';
 export type { ScheduledRun, MoistureSeries, SimulateOptions } from './irrigation/soilclock';
 export {
