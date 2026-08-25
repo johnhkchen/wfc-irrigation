@@ -7,6 +7,7 @@
 		pipeRunLabel,
 		pointInRing,
 		polylineLengthM,
+		rectRing,
 		ringCentroid
 	} from '#lib';
 	import type {
@@ -120,10 +121,10 @@
 		};
 	}
 
-	function onPlotKeydown(event: KeyboardEvent, plotId: string): void {
+	function onPlotKeydown(event: KeyboardEvent, plot: Plot): void {
 		if (event.key === 'Enter' || event.key === ' ') {
 			event.preventDefault();
-			planner.selectPlot(plotId);
+			onPlotClick(plot);
 		}
 	}
 
@@ -268,9 +269,200 @@
 		if (item === undefined) return null;
 		return planner.bom.find((line) => line.item === item) ?? null;
 	});
+
+	// -----------------------------------------------------------------------
+	// Ground that must not be dug up
+	// -----------------------------------------------------------------------
+
+	/** What the tool is for, said the way you would say it to a neighbor. */
+	const KEEP_OUT_TIP = 'Mark ground that must not be dug up — a deck, a slab, roots';
+
+	/** The words on the chip that sits on hatched ground. */
+	const NO_DIG = 'no digging here';
+
+	/** A box smaller than this in either direction is a stray click, not a keep-out. */
+	const MIN_KEEP_OUT_M = 0.3;
+
+	/** How big a keep-out the keyboard drops, meters square. */
+	const KEY_KEEP_OUT_M = 2;
+
+	/**
+	 * Every piece of hatched ground on the plan: plots someone flagged, and the
+	 * standalone rings that belong to no plot. Hard standing is NOT in here —
+	 * the house and the driveway already read as hard standing, and hatching
+	 * them would bury the one thing the hatch is for: ground someone said stay
+	 * off. `plotIsKeepOut` still refuses to trench them either way.
+	 */
+	const keepOuts: Array<{ key: string; ring: Ring; at: Vec2; ringIndex: number }> = $derived([
+		...yard.plots
+			.filter((plot) => plot.keepOut === true)
+			.map((plot) => ({
+				key: `plot-${plot.id}`,
+				ring: plot.ring,
+				at: ringCentroid(plot.ring),
+				ringIndex: -1
+			})),
+		...(yard.keepOuts ?? []).map((ring, i) => ({
+			key: `area-${i}`,
+			ring,
+			at: ringCentroid(ring),
+			ringIndex: i
+		}))
+	]);
+
+	/** The box being dragged out right now, or null between drags. */
+	let draw: { from: Vec2; to: Vec2 } | null = $state.raw(null);
+
+	/**
+	 * The open-ground rect: it covers the yard exactly, so it is the one frame
+	 * that turns screen pixels into plan meters no matter which element the
+	 * pointer went down on — a plot, or the ground between them.
+	 */
+	let groundEl: SVGRectElement | undefined = $state.raw();
+
+	function planPointOf(event: PointerEvent): Vec2 {
+		const frame = groundEl ?? (event.currentTarget as SVGGraphicsElement);
+		const rect = frame.getBoundingClientRect();
+		const [w, h] = yard.size;
+		return [
+			((event.clientX - rect.left) / rect.width) * w,
+			((event.clientY - rect.top) / rect.height) * h
+		];
+	}
+
+	/** The topmost plot under a point, the way the hover readout picks one. */
+	function plotAt(p: Vec2): Plot | null {
+		for (let i = yard.plots.length - 1; i >= 0; i--) {
+			if (pointInRing(p, yard.plots[i].ring)) return yard.plots[i];
+		}
+		return null;
+	}
+
+	const boxOf = (a: Vec2, b: Vec2) => ({
+		x: Math.min(a[0], b[0]),
+		y: Math.min(a[1], b[1]),
+		w: Math.abs(b[0] - a[0]),
+		h: Math.abs(b[1] - a[1])
+	});
+
+	function onDrawDown(event: PointerEvent): void {
+		(event.currentTarget as SVGGraphicsElement).setPointerCapture(event.pointerId);
+		const at = planPointOf(event);
+		draw = { from: at, to: at };
+	}
+
+	function onDrawMove(event: PointerEvent): void {
+		if (draw) draw = { from: draw.from, to: planPointOf(event) };
+	}
+
+	/**
+	 * Letting go. A box that was really dragged out becomes a keep-out area; a
+	 * press that went nowhere is a click, and marks whichever plot it landed on.
+	 * Same gesture either way, so the tool works over the whole yard rather than
+	 * only over the gaps between plots.
+	 */
+	function onDrawUp(event: PointerEvent): void {
+		if (!draw) return;
+		const { from } = draw;
+		const to = planPointOf(event);
+		draw = null;
+		const box = boxOf(from, to);
+		if (box.w >= MIN_KEEP_OUT_M || box.h >= MIN_KEEP_OUT_M) {
+			planner.addKeepOut(rectRing(box.x, box.y, box.w, box.h));
+			return;
+		}
+		const plot = plotAt(to);
+		if (plot) planner.togglePlotKeepOut(plot.id);
+	}
+
+	/**
+	 * No pointer to drag with: drop a 2 m square where the pointer last was —
+	 * the middle of the yard if it has never been there — and let it be dragged
+	 * out or dropped again from there.
+	 */
+	function onDrawKeydown(event: KeyboardEvent): void {
+		if (event.key !== 'Enter' && event.key !== ' ') return;
+		event.preventDefault();
+		const [w, h] = yard.size;
+		const at = hover ?? [w / 2, h / 2];
+		const side = KEY_KEEP_OUT_M;
+		const x = Math.min(Math.max(at[0] - side / 2, 0), Math.max(0, w - side));
+		const y = Math.min(Math.max(at[1] - side / 2, 0), Math.max(0, h - side));
+		planner.addKeepOut(rectRing(x, y, side, side));
+	}
+
+	function onAreaKeydown(event: KeyboardEvent, ringIndex: number): void {
+		if (event.key === 'Enter' || event.key === ' ') {
+			event.preventDefault();
+			planner.removeKeepOut(ringIndex);
+		}
+	}
+
+	/** Escape drops the box being drawn, then puts the tool down. */
+	function onWindowKeydown(event: KeyboardEvent): void {
+		if (event.key !== 'Escape' || preview) return;
+		if (draw) {
+			draw = null;
+			return;
+		}
+		if (planner.tool !== 'select') planner.exitTool();
+	}
+
+	/**
+	 * A click on a plot, from the keyboard or from the pointer in the ordinary
+	 * tool. While the keep-out tool is in hand the pointer goes through
+	 * `onDrawUp` instead — one gesture that can end as a box or as a plot — so
+	 * this must not also fire, or the mark would go on and straight back off.
+	 */
+	function onPlotClick(plot: Plot): void {
+		if (preview) return;
+		if (planner.tool === 'keep-out') planner.togglePlotKeepOut(plot.id);
+		else planner.selectPlot(plot.id);
+	}
+
+	function plotLabel(plot: Plot): string {
+		if (planner.tool !== 'keep-out') return `${plot.name} — pick this plot`;
+		return plot.keepOut
+			? `${plot.name} — let this ground be dug again`
+			: `${plot.name} — mark as no digging here`;
+	}
+
+	/** Half a no-digging chip, meters — same idea as a run tag, one size down. */
+	const NO_DIG_W = NO_DIG.length * 0.28 + 0.6;
+	const NO_DIG_HALF_H = 0.4;
+
+	/** Put a chip on hatched ground, nudged back inside the yard to stay readable. */
+	function chipTransform(at: Vec2): string {
+		const half = NO_DIG_W / 2;
+		const [w, h] = yard.size;
+		const x = Math.min(Math.max(at[0], half), Math.max(half, w - half));
+		const y = Math.min(Math.max(at[1], NO_DIG_HALF_H), Math.max(NO_DIG_HALF_H, h - NO_DIG_HALF_H));
+		return `translate(${f(x)} ${f(y)})`;
+	}
 </script>
 
+<svelte:window onkeydown={onWindowKeydown} />
+
 <div class="board clay-well">
+	{#if !preview}
+		<div class="toolbar" role="group" aria-label="Plan tools">
+			<button
+				class="clay-chip tool"
+				aria-pressed={planner.tool === 'keep-out'}
+				aria-label="Keep out — {KEEP_OUT_TIP}"
+				title={KEEP_OUT_TIP}
+				onclick={() => planner.toggleTool('keep-out')}
+			>
+				Keep out
+			</button>
+			{#if planner.tool === 'keep-out'}
+				<p class="hint">
+					Click a plot to mark it, or drag a box on open ground. Escape when you're done.
+				</p>
+			{/if}
+		</div>
+	{/if}
+
 	<div class="inner">
 		<svg
 			viewBox="0 0 {yard.size[0]} {yard.size[1]}"
@@ -286,10 +478,58 @@
 				{#each yard.plots as plot (plot.id)}
 					<clipPath id="clip-{plot.id}"><polygon points={pts(plot.ring)} /></clipPath>
 				{/each}
+				<!--
+					The drafting convention for ground you may not break: a diagonal
+					hatch. Drawn in ink at low alpha rather than a fixed gray, so it
+					holds on both the light and the dark clay ground, and pitched in
+					plan meters so the spacing never changes with the board's size.
+				-->
+				<pattern
+					id="keep-out-hatch"
+					width="0.55"
+					height="0.55"
+					patternUnits="userSpaceOnUse"
+					patternTransform="rotate(45)"
+				>
+					<line
+						x1="0"
+						y1="0"
+						x2="0"
+						y2="0.55"
+						stroke="var(--clay-ink)"
+						stroke-opacity="0.45"
+						stroke-width="0.11"
+					/>
+				</pattern>
 			</defs>
 
 			<!-- ground -->
 			<rect x="0" y="0" width={yard.size[0]} height={yard.size[1]} fill="#ded6c4" />
+
+			<!--
+				Open ground, while the keep-out tool is in hand: drawn UNDER the plots
+				on purpose, so a click that lands on a plot still marks the plot and
+				only a drag on ground nobody owns draws a new area.
+			-->
+			{#if !preview && planner.tool === 'keep-out'}
+				<rect
+					bind:this={groundEl}
+					class="draw-ground"
+					x="0"
+					y="0"
+					width={yard.size[0]}
+					height={yard.size[1]}
+					fill="transparent"
+					role="button"
+					tabindex="0"
+					aria-label="Open ground — drag a box to mark ground that must not be dug up, or press Enter to mark two metres square where the pointer is"
+					onpointerdown={onDrawDown}
+					onpointermove={onDrawMove}
+					onpointerup={onDrawUp}
+					onpointercancel={() => (draw = null)}
+					onkeydown={onDrawKeydown}
+				/>
+			{/if}
 
 			<!-- plots: every one clickable, unless this is a preview -->
 			{#each yard.plots as plot (plot.id)}
@@ -309,9 +549,14 @@
 						vector-effect="non-scaling-stroke"
 						role="button"
 						tabindex="0"
-						aria-label="{plot.name} — pick this plot"
-						onclick={() => planner.selectPlot(plot.id)}
-						onkeydown={(event) => onPlotKeydown(event, plot.id)}
+						aria-label={plotLabel(plot)}
+						aria-pressed={planner.tool === 'keep-out' ? plot.keepOut === true : undefined}
+						onpointerdown={planner.tool === 'keep-out' ? onDrawDown : undefined}
+						onpointermove={planner.tool === 'keep-out' ? onDrawMove : undefined}
+						onpointerup={planner.tool === 'keep-out' ? onDrawUp : undefined}
+						onpointercancel={planner.tool === 'keep-out' ? () => (draw = null) : undefined}
+						onclick={() => planner.tool === 'select' && onPlotClick(plot)}
+						onkeydown={(event) => onPlotKeydown(event, plot)}
 					/>
 				{/if}
 			{/each}
@@ -344,6 +589,7 @@
 					role="button"
 					tabindex="0"
 					aria-label="What could grow here — click a patch to read it"
+					pointer-events={planner.tool === 'keep-out' ? 'none' : 'auto'}
 					onclick={onPlantingClick}
 					onkeydown={onPlantingKeydown}
 				/>
@@ -355,7 +601,7 @@
 							tabindex="0"
 							aria-label="{PLANTING_LABELS[patch.class]} — read this patch"
 							aria-pressed={planner.pickedPatchId === patch.id}
-							pointer-events="auto"
+							pointer-events={planner.tool === 'keep-out' ? 'none' : 'auto'}
 							onclick={() => planner.pickPatch(patch)}
 							onkeydown={(event) => onPatchKeydown(event, i)}
 						>
@@ -377,6 +623,59 @@
 					{/each}
 				</g>
 			{/if}
+
+			<!--
+				Ground that must not be dug up. Hatched plots stay click-through so the
+				plot underneath keeps answering; a standalone area is its own button
+				while the tool is in hand, since it belongs to no plot and there is
+				nothing else to click to take it back off.
+			-->
+			<g class="keep-out">
+				{#each keepOuts as area (area.key)}
+					{#if !preview && planner.tool === 'keep-out' && area.ringIndex >= 0}
+						<polygon
+							class="area"
+							points={pts(area.ring)}
+							fill="url(#keep-out-hatch)"
+							stroke="var(--clay-ink)"
+							stroke-opacity="0.5"
+							stroke-width="0.07"
+							role="button"
+							tabindex="0"
+							aria-label="Marked no digging here — press to let this ground be dug again"
+							onclick={() => planner.removeKeepOut(area.ringIndex)}
+							onkeydown={(event) => onAreaKeydown(event, area.ringIndex)}
+						/>
+					{:else}
+						<polygon
+							points={pts(area.ring)}
+							fill="url(#keep-out-hatch)"
+							stroke="var(--clay-ink)"
+							stroke-opacity="0.5"
+							stroke-width="0.07"
+							pointer-events="none"
+						/>
+					{/if}
+				{/each}
+				<g pointer-events="none">
+					{#each keepOuts as area (area.key)}
+						<g class="no-dig" transform={chipTransform(area.at)}>
+							<rect
+								x={-NO_DIG_W / 2}
+								y={-NO_DIG_HALF_H}
+								width={NO_DIG_W}
+								height={NO_DIG_HALF_H * 2}
+								rx={NO_DIG_HALF_H}
+								fill="var(--clay-surface-raised)"
+								stroke="var(--clay-ink)"
+								stroke-opacity="0.35"
+								stroke-width="0.04"
+							/>
+							<text x="0" y="0" text-anchor="middle">{NO_DIG}</text>
+						</g>
+					{/each}
+				</g>
+			</g>
 
 			<!-- zone membership, selection, tree trunks — kept legible above the heatmap -->
 			<g pointer-events="none">
@@ -409,7 +708,12 @@
 
 			<!-- pipe: material first, zone identity on the emitters and the run tags -->
 			{#if !preview && planner.layers.drip}
-				<g pointer-events="stroke">
+				<!--
+					The pipe answers the pointer for its own labels — but not while a
+					tool is in hand. A lateral runs down the middle of a narrow bed, and
+					a click meant for the ground must not be caught by the pipe on it.
+				-->
+				<g pointer-events={planner.tool === 'select' ? 'stroke' : 'none'}>
 					{#each drip as { net, drawing, system, kitAt } (net.zoneId)}
 						<!--
 							Supply to this zone's control-zone kit: 25 mm PVC, buried, and for
@@ -565,6 +869,7 @@
 				{@const place = planner.headworksPlacement}
 				<line
 					class="leader"
+					pointer-events="none"
 					x1={f(yard.poc[0])}
 					y1={f(yard.poc[1])}
 					x2={f(leader[0])}
@@ -573,8 +878,14 @@
 					stroke-width="0.07"
 					stroke-dasharray="0.3 0.22"
 				/>
+				<!--
+					The panel is drawn paper, not a target: the parts on it answer for
+					themselves, so it must not stand between the pointer and the ground
+					it happens to cover.
+				-->
 				<rect
 					class="panel"
+					pointer-events="none"
 					x={f(panel.x)}
 					y={f(panel.y)}
 					width={f(panel.w)}
@@ -593,6 +904,21 @@
 						onpick={(part) => (pickedPart = part)}
 					/>
 				</g>
+			{/if}
+			<!-- the box being dragged out right now -->
+			{#if draw}
+				{@const box = boxOf(draw.from, draw.to)}
+				<rect
+					x={f(box.x)}
+					y={f(box.y)}
+					width={f(box.w)}
+					height={f(box.h)}
+					fill="url(#keep-out-hatch)"
+					stroke="var(--clay-ink)"
+					stroke-width="0.09"
+					stroke-dasharray="0.3 0.22"
+					pointer-events="none"
+				/>
 			{/if}
 		</svg>
 
@@ -634,6 +960,17 @@
 				<button class="clay-button clay-button--soft close" onclick={() => (pickedPart = null)}
 					>Close</button
 				>
+			</aside>
+		{/if}
+
+		{#if !preview && planner.blockedNotes.length > 0}
+			<aside class="blocked-card clay-surface" role="status" aria-live="polite">
+				<p class="what">No pipe can get there</p>
+				<ul>
+					{#each planner.blockedNotes as note (note)}
+						<li>{note}</li>
+					{/each}
+				</ul>
 			</aside>
 		{/if}
 
@@ -790,6 +1127,84 @@
 		margin-left: auto;
 		padding: 0.3em 0.8em;
 		font-size: 0.8rem;
+	}
+
+	/* The plan's own toolbar — what a click on the board does. */
+	.toolbar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+		margin-bottom: 0.7rem;
+	}
+	.tool {
+		border: none;
+		padding: 0.35em 0.9em;
+		font-family: var(--clay-font-body);
+		font-size: 0.85rem;
+		font-weight: 700;
+		color: var(--clay-ink);
+		cursor: pointer;
+		transition: var(--clay-press);
+	}
+	.tool[aria-pressed='true'] {
+		box-shadow: var(--clay-shadow-pressed);
+		background: color-mix(in srgb, var(--clay-primary) 14%, var(--clay-surface-raised));
+	}
+	.hint {
+		margin: 0;
+		font-size: 0.8rem;
+		color: var(--clay-ink-soft);
+	}
+
+	.draw-ground {
+		cursor: crosshair;
+	}
+	.draw-ground:focus-visible {
+		outline: 2px dashed var(--clay-primary);
+		outline-offset: -2px;
+	}
+
+	.keep-out .area {
+		cursor: pointer;
+	}
+	.keep-out .area:focus-visible {
+		outline: none;
+		stroke: var(--clay-primary);
+		stroke-opacity: 1;
+		stroke-width: 3px;
+		vector-effect: non-scaling-stroke;
+	}
+	.no-dig text {
+		font-family: var(--clay-font-body);
+		font-size: 0.48px;
+		font-weight: 700;
+		fill: var(--clay-ink);
+		dominant-baseline: central;
+	}
+
+	/* What the marking costs: ground a zone waters that no trench can reach. */
+	.blocked-card {
+		position: absolute;
+		right: 0.6rem;
+		bottom: 0.6rem;
+		max-width: min(24rem, calc(100% - 1.2rem));
+		padding: 0.7rem 0.9rem;
+	}
+	.blocked-card .what {
+		margin: 0;
+		font-size: 0.9rem;
+		font-weight: 700;
+		color: var(--clay-ink);
+	}
+	.blocked-card ul {
+		margin: 0.25rem 0 0;
+		padding-left: 1.1em;
+	}
+	.blocked-card li {
+		font-size: 0.82rem;
+		line-height: 1.4;
+		color: var(--clay-ink-soft);
 	}
 
 	.readout {

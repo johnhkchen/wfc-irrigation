@@ -1,0 +1,123 @@
+import { page, userEvent } from 'vitest/browser';
+import { describe, expect, it } from 'vitest';
+import { render } from 'vitest-browser-svelte';
+import { Planner } from '../planner.svelte.ts';
+import PlanView from './PlanView.svelte';
+
+/**
+ * A planner with the pipe and head layers off. Nothing is being tested about
+ * the hardware here, and a lateral drawn down the fence bed would sit between
+ * the pointer and the plot the test means to click.
+ */
+function bareBoard(): Planner {
+	const planner = new Planner();
+	planner.layers.heads = false;
+	planner.layers.drip = false;
+	return planner;
+}
+
+describe('the keep-out tool on the plan', () => {
+	it('marks a plot, hatches it, and says what it cost', async () => {
+		const planner = bareBoard();
+		render(PlanView, { planner });
+
+		await page.getByRole('button', { name: /^Keep out/ }).click();
+		await page.getByRole('button', { name: 'Fence bed — mark as no digging here' }).click();
+
+		expect(planner.yard.plots.find((p) => p.id === 'fence-bed')?.keepOut).toBe(true);
+		await expect.element(page.getByText('no digging here').first()).toBeInTheDocument();
+		await expect
+			.element(
+				page.getByText('The fence bed is marked no digging here — no pipe can be laid in it.')
+			)
+			.toBeInTheDocument();
+	});
+
+	it('lets the same plot go again, and takes the hatch with it', async () => {
+		const planner = bareBoard();
+		render(PlanView, { planner });
+
+		await page.getByRole('button', { name: /^Keep out/ }).click();
+		await page.getByRole('button', { name: 'Fence bed — mark as no digging here' }).click();
+		await page.getByRole('button', { name: 'Fence bed — let this ground be dug again' }).click();
+
+		expect(planner.yard.plots.find((p) => p.id === 'fence-bed')).not.toHaveProperty('keepOut');
+		await expect.element(page.getByText('no digging here')).not.toBeInTheDocument();
+	});
+
+	it('leaves plots alone while no tool is in hand', async () => {
+		const planner = bareBoard();
+		render(PlanView, { planner });
+
+		await page.getByRole('button', { name: 'Fence bed — pick this plot' }).click();
+		expect(planner.selectedPlotId).toBe('fence-bed');
+		expect(planner.yard.plots.find((p) => p.id === 'fence-bed')).not.toHaveProperty('keepOut');
+	});
+
+	it('draws a box on open ground with the pointer', async () => {
+		const planner = bareBoard();
+		render(PlanView, { planner });
+
+		await page.getByRole('button', { name: /^Keep out/ }).click();
+		const ground = page.getByRole('button', { name: /^Open ground/ });
+		await userEvent.dragAndDrop(ground, ground, {
+			sourcePosition: { x: 24, y: 20 },
+			targetPosition: { x: 96, y: 74 }
+		});
+
+		expect(planner.yard.keepOuts).toHaveLength(1);
+		const [ring] = planner.yard.keepOuts!;
+		// Whatever the board's pixel size, the box came out where it was dragged:
+		// north-west of the yard, and a real piece of ground rather than a click.
+		expect(Math.min(...ring.map((p) => p[0]))).toBeGreaterThan(0);
+		expect(Math.max(...ring.map((p) => p[0]))).toBeLessThan(planner.yard.size[0] / 2);
+		expect(Math.max(...ring.map((p) => p[1]))).toBeLessThan(planner.yard.size[1] / 2);
+	});
+
+	it('draws a box across a plot rather than marking the plot', async () => {
+		const planner = bareBoard();
+		render(PlanView, { planner });
+
+		await page.getByRole('button', { name: /^Keep out/ }).click();
+		const lawn = page.getByRole('button', { name: /^Back lawn/ });
+		await userEvent.dragAndDrop(lawn, lawn, {
+			sourcePosition: { x: 6, y: 4 },
+			targetPosition: { x: 60, y: 16 }
+		});
+
+		expect(planner.yard.keepOuts).toHaveLength(1);
+		expect(planner.yard.plots.find((p) => p.id === 'back-lawn')).not.toHaveProperty('keepOut');
+	});
+
+	it('drops the tool on Escape', async () => {
+		const planner = bareBoard();
+		render(PlanView, { planner });
+
+		await page.getByRole('button', { name: /^Keep out/ }).click();
+		expect(planner.tool).toBe('keep-out');
+		await userEvent.keyboard('{Escape}');
+		expect(planner.tool).toBe('select');
+	});
+
+	it('marks open ground from the keyboard, and unmarks it the same way', async () => {
+		const planner = bareBoard();
+		render(PlanView, { planner });
+
+		await page.getByRole('button', { name: /^Keep out/ }).click();
+		// Focused rather than clicked: this is the keyboard path, and the middle
+		// of the board is where the gear at the tap is drawn.
+		(page.getByRole('button', { name: /^Open ground/ }).element() as SVGElement).focus();
+		await userEvent.keyboard('{Enter}');
+
+		expect(planner.yard.keepOuts).toHaveLength(1);
+		(
+			page
+				.getByRole('button', {
+					name: 'Marked no digging here — press to let this ground be dug again'
+				})
+				.element() as SVGElement
+		).focus();
+		await userEvent.keyboard('{Enter}');
+		expect(planner.yard).not.toHaveProperty('keepOuts');
+	});
+});
