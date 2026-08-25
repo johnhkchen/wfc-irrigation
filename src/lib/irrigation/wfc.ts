@@ -95,6 +95,18 @@ export interface DripInput {
 	 * networks wants and what nothing shipping a plan wants.
 	 */
 	tubingBound?: number;
+	/**
+	 * Which price list every selector routing this input chooses by:
+	 * `installer` (the default and the shipping behavior — see
+	 * {@link installerScore}) or `surveyor`, the meters-on-a-plan price list
+	 * {@link scoreNetwork} charges and everything here used to be chosen by.
+	 *
+	 * Only a test standing up the pre-T-014-01 control has any business setting
+	 * this. Scoring only: no hard rule, no domain and no validator reads it, so
+	 * both arms explore exactly the same networks and differ only in which one
+	 * they keep.
+	 */
+	selectBy?: 'installer' | 'surveyor';
 }
 
 // ---------------------------------------------------------------------------
@@ -402,15 +414,29 @@ export function scoreNetwork(
 	parallelPenalty = PARALLEL_RUN_PENALTY,
 	openGround?: Uint8Array
 ): number {
+	return pricedScore(net, SURVEYOR_PRICES, parallelPenalty, openGround);
+}
+
+/**
+ * What one network costs against a given price list — the one place either
+ * score is actually added up, so the two can only ever differ in their prices.
+ */
+function pricedScore(
+	net: DripNetwork,
+	prices: PriceList,
+	parallelPenalty: number,
+	openGround?: Uint8Array
+): number {
 	const t = tallyNetwork(net, openGround);
 	return (
 		net.tubingM -
 		t.sharedM +
-		1.5 * t.elbows +
-		1.5 * t.tees +
-		3 * t.crosses +
-		2 * t.kinkPairs +
-		0.3 * t.nonEmitter +
+		prices.elbow * t.elbows +
+		prices.tee * t.tees +
+		prices.cross * t.crosses +
+		prices.kinkPair * t.kinkPairs +
+		prices.nonEmitter * t.nonEmitter +
+		prices.depth * t.deepest +
 		parallelPenalty * parallelRunPairs(net)
 	);
 }
@@ -493,23 +519,78 @@ export function installerScore(
 	parallelPenalty = PARALLEL_RUN_PENALTY,
 	openGround?: Uint8Array
 ): number {
-	const t = tallyNetwork(net, openGround);
-	return (
-		net.tubingM -
-		t.sharedM +
-		ELBOW_COST * t.elbows +
-		TEE_COST * t.tees +
-		CROSS_COST * t.crosses +
-		2 * t.kinkPairs +
-		parallelPenalty * parallelRunPairs(net) +
-		DEPTH_WEIGHT * t.deepest
+	return pricedScore(net, INSTALLER_PRICES, parallelPenalty, openGround);
+}
+
+/**
+ * What everything but the pipe costs, in meters of tubing. Two of these exist
+ * and no more: {@link INSTALLER_PRICES}, which every router selects by, and
+ * {@link SURVEYOR_PRICES}, which is only ever asked for by a test standing up
+ * the control this project's networks used to be chosen against.
+ */
+export interface PriceList {
+	elbow: number;
+	tee: number;
+	cross: number;
+	/** Two connected turn cells — a staircase — on top of their elbows. */
+	kinkPair: number;
+	/** Per pipe cell that waters nothing. */
+	nonEmitter: number;
+	/** Per band of the deepest run in the network. */
+	depth: number;
+}
+
+/** The prices {@link installerScore} charges — what every selector reads. */
+export const INSTALLER_PRICES: PriceList = {
+	elbow: ELBOW_COST,
+	tee: TEE_COST,
+	cross: CROSS_COST,
+	kinkPair: 2,
+	nonEmitter: 0,
+	depth: DEPTH_WEIGHT
+};
+
+/** The prices {@link scoreNetwork} charges — the control, and nothing else. */
+export const SURVEYOR_PRICES: PriceList = {
+	elbow: 1.5,
+	tee: 1.5,
+	cross: 3,
+	kinkPair: 2,
+	nonEmitter: 0.3,
+	depth: 0
+};
+
+/** The price list a given input's routers select by — see `DripInput.selectBy`. */
+export function pricesFor(input: DripInput): PriceList {
+	return input.selectBy === 'surveyor' ? SURVEYOR_PRICES : INSTALLER_PRICES;
+}
+
+/** What one network costs the selector this input asked for, lower is better. */
+export function scoreFor(input: DripInput, net: DripNetwork): number {
+	return pricedScore(
+		net,
+		pricesFor(input),
+		input.parallelRunPenalty ?? PARALLEL_RUN_PENALTY,
+		input.openGround
 	);
 }
 
+/** How a price list reads in a plan note — the terms, in the order they add. */
+export function scoreTerms(prices: PriceList): string {
+	const parts = [
+		'score = tubingM',
+		`${prices.elbow}*elbows`,
+		`${prices.tee}*tees`,
+		`${prices.cross}*crosses`,
+		`${prices.kinkPair}*kinked elbow pairs`
+	];
+	if (prices.nonEmitter > 0) parts.push(`${prices.nonEmitter}*non-emitter pipe cells`);
+	if (prices.depth > 0) parts.push(`${prices.depth}*deepest band`);
+	return parts.join(' + ');
+}
+
 /** How {@link installerScore} reads in a plan note, in the terms it prices. */
-export const INSTALLER_SCORE_TERMS =
-	`score = tubingM + ${ELBOW_COST}*elbows + ${TEE_COST}*tees + ${CROSS_COST}*crosses + ` +
-	`2*kinked elbow pairs + ${DEPTH_WEIGHT}*deepest band`;
+export const INSTALLER_SCORE_TERMS = scoreTerms(INSTALLER_PRICES);
 
 const popcnt32 = (x: number): number => {
 	x >>>= 0; // bitwise ops elsewhere may hand us a signed int32
@@ -1078,7 +1159,7 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 			attempts: 0,
 			notes: pruned > 0 ? [`pruned ${pruned} dead-end cells`] : []
 		};
-		return { score: installerScore(net, penalty, input.openGround), net };
+		return { score: scoreFor(input, net), net };
 	};
 
 	// -- Attempt loop: restart on contradiction, collect samples, keep the best.
@@ -1189,19 +1270,19 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	// still priced, so a tidy sample that opens no more ground still ships.
 	if (!fellBack && baseline && input.openGround) {
 		const open = input.openGround;
-		if (installerScore(baseline, penalty, open) < installerScore(net, penalty, open) - 1e-9) {
+		if (scoreFor(input, baseline) < scoreFor(input, net) - 1e-9) {
 			net = baseline;
 			fellBack = true;
 		}
 	}
-	const shippedScore = installerScore(net, penalty, input.openGround);
+	const shippedScore = scoreFor(input, net);
 	const ratio = baseline && baseline.tubingM > 0 ? net.tubingM / baseline.tubingM : null;
 	const baselineNotes = fellBack ? net.notes : [];
 	net.attempts = attempts;
 	net.notes = [
 		`grid ${cols}x${rows} @ ${cellM} m; working region ${workCells}/${n} cells (corridor margin ${CORRIDOR_MARGIN} around source->emitter BFS paths)`,
 		`samples ${solutions.length}/${samples} in ${attempts} attempts (budget ${maxAttempts})`,
-		`score ${shippedScore.toFixed(2)} (worst sample ${worst.score.toFixed(2)}); ${INSTALLER_SCORE_TERMS} + ${penalty}*parallel-run pairs`,
+		`score ${shippedScore.toFixed(2)} (worst sample ${worst.score.toFixed(2)}); ${scoreTerms(pricesFor(input))} + ${penalty}*parallel-run pairs`,
 		`heuristics: bands limited to [bfs, bfs+${OFFS - 1}]; forced-pipe cells collapse first (farthest from source first, so chains grow emitter->source), then free cells by min-domain with ascending-BFS tie-break; shape weights blank 20 / end 4 / straight 7 / elbow 0.5 / tee 0.5 / cross 0.1, uniform over parent+band within a shape`,
 		...baselineNotes
 	];

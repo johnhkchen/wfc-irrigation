@@ -49,16 +49,14 @@
 import type { DripCell, DripNetwork } from './types';
 import { E, N, S, W } from './types';
 import type { DripInput } from './wfc';
+import type { PriceList } from './wfc';
 import {
-	CROSS_COST,
-	DEPTH_WEIGHT,
-	ELBOW_COST,
-	INSTALLER_SCORE_TERMS,
-	installerScore,
 	OPEN_TRENCH,
 	PARALLEL_RUN_PENALTY,
-	solveDrip,
-	TEE_COST
+	pricesFor,
+	scoreFor,
+	scoreTerms,
+	solveDrip
 } from './wfc';
 
 const DIR_BITS = [N, E, S, W] as const;
@@ -571,19 +569,27 @@ function freshSize(st: RouteState): number {
 }
 
 /**
- * {@link installerScore} of the tree standing in `st`, without building the
- * network to ask.
+ * What the tree standing in `st` costs against `prices`, without building the
+ * network to ask — the same number `scoreFor` returns for the network this
+ * tree emits.
  *
- * Same number, same terms, one pass over the grid and no allocation: the
- * refinement pass asks this once per candidate re-route, which is far too
- * often to be emitting a whole `DripNetwork` and walking it with a Map. The
- * equality with `installerScore(emitNetwork(...))` is pinned by a test — if
- * one of the two ever moves, the test says so rather than the router quietly
- * choosing by a stale price list.
+ * Same terms, one pass over the grid and no allocation: the refinement pass
+ * asks this once per candidate re-route, which is far too often to be emitting
+ * a whole `DripNetwork` and walking it with a Map. The equality with the score
+ * of the emitted network is pinned by a test — if one of the two ever moves,
+ * the test says so rather than the router quietly choosing by a stale price
+ * list.
  *
  * `conn` is scratch the caller owns and this fills; it must be `st.n` long.
  */
-function stateInstallerScore(st: RouteState, cellM: number, conn: Uint8Array): number {
+function stateScore(
+	st: RouteState,
+	t: Terminals,
+	cellM: number,
+	conn: Uint8Array,
+	prices: PriceList,
+	parallelPenalty: number
+): number {
 	const { cols, n } = st;
 	conn.fill(0);
 	let bits = 0,
@@ -592,6 +598,7 @@ function stateInstallerScore(st: RouteState, cellM: number, conn: Uint8Array): n
 		crosses = 0,
 		kinkPairs = 0,
 		parallelPairs = 0,
+		nonEmitter = 0,
 		deepest = 0,
 		sharedCells = 0;
 	for (let i = 0; i < n; i++) {
@@ -617,6 +624,7 @@ function stateInstallerScore(st: RouteState, cellM: number, conn: Uint8Array): n
 		else if (deg === 3) tees++;
 		else if (deg === 4) crosses++;
 		if (st.band[i] > deepest) deepest = st.band[i];
+		if (!t.emitterFlag[i]) nonEmitter++;
 		if (st.open[i] === OPEN_TRENCH) sharedCells++;
 		const col = i % cols;
 		// East and south only, so each unordered pair of neighbours is seen
@@ -637,12 +645,13 @@ function stateInstallerScore(st: RouteState, cellM: number, conn: Uint8Array): n
 	return (
 		tubingM -
 		sharedCells * cellM +
-		ELBOW_COST * elbows +
-		TEE_COST * tees +
-		CROSS_COST * crosses +
-		2 * kinkPairs +
-		PARALLEL_RUN_PENALTY * parallelPairs +
-		DEPTH_WEIGHT * deepest
+		prices.elbow * elbows +
+		prices.tee * tees +
+		prices.cross * crosses +
+		prices.kinkPair * kinkPairs +
+		prices.nonEmitter * nonEmitter +
+		prices.depth * deepest +
+		parallelPenalty * parallelPairs
 	);
 }
 
@@ -659,9 +668,12 @@ function stateInstallerScore(st: RouteState, cellM: number, conn: Uint8Array): n
  * original — otherwise two equally good routes could trade places forever.
  * Sweep until a whole pass changes nothing.
  */
-function refineTree(st: RouteState, t: Terminals, maxBands: number, cellM: number): void {
+function refineTree(st: RouteState, t: Terminals, input: DripInput): void {
+	const { maxBands } = input;
 	const conn = new Uint8Array(st.n);
-	const score = (): number => stateInstallerScore(st, cellM, conn);
+	const prices = pricesFor(input);
+	const penalty = input.parallelRunPenalty ?? PARALLEL_RUN_PENALTY;
+	const score = (): number => stateScore(st, t, input.grid.cellM, conn, prices, penalty);
 	const terminals: number[] = [];
 	for (let i = 0; i < st.n; i++) if (t.emitterFlag[i] && i !== t.srcI) terminals.push(i);
 
@@ -749,13 +761,15 @@ export function improveSteiner(net: DripNetwork, input: DripInput): DripNetwork 
 	const digM = (st: RouteState): number => Math.max(0, freshSize(st) - 1) * cellM;
 	/** What a tree costs the person installing it — the only judge in this pass. */
 	const conn = new Uint8Array(input.grid.cols * input.grid.rows);
-	const cost = (st: RouteState): number => stateInstallerScore(st, cellM, conn);
+	const prices = pricesFor(input);
+	const penalty = input.parallelRunPenalty ?? PARALLEL_RUN_PENALTY;
+	const cost = (st: RouteState): number => stateScore(st, t, cellM, conn, prices, penalty);
 
 	const near = stateFromNetwork(input, net, t);
 	if (!near) return net; // not a tree this pass knows how to read; leave it alone
 	const wasDigM = digM(near);
-	const wasCost = installerScore(net, PARALLEL_RUN_PENALTY, input.openGround);
-	refineTree(near, t, input.maxBands, cellM);
+	const wasCost = scoreFor(input, net);
+	refineTree(near, t, input);
 	const nearM = tubing(near);
 
 	let best = near;
@@ -763,7 +777,7 @@ export function improveSteiner(net: DripNetwork, input: DripInput): DripNetwork 
 	let farM: number | null = null;
 	const far = growTree(input, 'farthest', t);
 	if (far) {
-		refineTree(far, t, input.maxBands, cellM);
+		refineTree(far, t, input);
 		farM = tubing(far);
 		// The duel is settled on the installer's bill, not on meters: the tree
 		// that lays a little more tape off two tees beats the tighter one that
@@ -793,7 +807,7 @@ export function improveSteiner(net: DripNetwork, input: DripInput): DripNetwork 
 		emitNetwork(input, best, t, (deepest, tubingM, cellCount) => [
 			`refined Steiner tree: ${input.emitters.length} terminals, ${cellCount} pipe cells, ${tubingM.toFixed(2)} m of tubing, deepest band ${deepest}/${input.maxBands}`,
 			`refined: ${net.tubingM.toFixed(2)} m → ${tubingM.toFixed(2)} m`,
-			`installer cost: ${wasCost.toFixed(2)} → ${bestCost.toFixed(2)} — ${INSTALLER_SCORE_TERMS}`,
+			`installer cost: ${wasCost.toFixed(2)} → ${bestCost.toFixed(2)} — ${scoreTerms(prices)}`,
 			...dug,
 			'delete-and-reroute swept every terminal in index order until a whole pass changed nothing',
 			duel,
@@ -850,8 +864,7 @@ export function compareRouters(input: DripInput, steiner?: DripNetwork | null): 
 				})();
 	const wfc = solveDrip(input);
 	const ratio = tree && wfc && tree.tubingM > 0 ? wfc.tubingM / tree.tubingM : null;
-	const score = (net: DripNetwork | null): number | null =>
-		net ? installerScore(net, PARALLEL_RUN_PENALTY, input.openGround) : null;
+	const score = (net: DripNetwork | null): number | null => (net ? scoreFor(input, net) : null);
 	const steinerScore = score(tree);
 	const wfcScore = score(wfc);
 	const cheaper: SupplyRouter | null =
@@ -936,7 +949,7 @@ export function routeSupply(input: DripInput, opts: SupplyRouteOptions = {}): Dr
 		net.notes.push(
 			`priced the way it gets installed, that is ${steinerScore.toFixed(2)} against ` +
 				`${wfcScore.toFixed(2)} — the ${cheaper === 'wfc' ? 'sampler' : 'deterministic tree'} is ` +
-				`the cheaper install (${INSTALLER_SCORE_TERMS})`
+				`the cheaper install (${scoreTerms(pricesFor(input))})`
 		);
 	return net;
 }
