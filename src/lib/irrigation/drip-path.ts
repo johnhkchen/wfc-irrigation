@@ -115,6 +115,18 @@ export function dripDrawing(
 		runs.push({ points, taut, d: runPath(taut, kinds, radiusM) });
 	}
 
+	// The return header of a looped ladder (types.ts, `ClosureSegment`). It is
+	// deliberately outside the cell tree, so `networkRuns` cannot find it — and
+	// it is real pipe that has to appear on the drawing, laid exactly as it was
+	// planned. Its corners are classified like any other run's, so a swept bend
+	// draws swept and a fitting gets its dot.
+	for (const leg of net.closureSegments ?? []) {
+		const taut = [...leg.points];
+		const kinds = classifyTautCorners(cls, taut, cellM);
+		for (let i = 1; i < taut.length - 1; i++) if (kinds[i] === 'fitting') fittings.push(taut[i]);
+		runs.push({ points: taut, taut, d: runPath(taut, kinds, radiusM) });
+	}
+
 	return { runs, fittings };
 }
 

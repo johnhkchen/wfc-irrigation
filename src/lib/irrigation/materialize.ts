@@ -315,6 +315,36 @@ export function materialize(
 		}
 	}
 
+	// -- The return header of a looped ladder (T-020-03). It is not in the cell
+	//    tree — a loop is not a tree, and `validateNetwork`'s band walk never
+	//    sees it — but it is pipe: it is bought, it is dug and it is drawn. So
+	//    it materializes here like any other run, one segment per leg and the
+	//    fittings the leg says it buys, hanging off the part at the strip end it
+	//    leaves. Hanging it off that part rather than joining both of its ends
+	//    keeps the part graph a tree too, which is what the flow rollup and the
+	//    audit walk; it carries no devices, so it rolls up zero either way.
+	for (const leg of net.closureSegments ?? []) {
+		const host = partAtCell.get(key(leg.from.col, leg.from.row)) ?? kitRef;
+		let parentRef = host;
+		for (let k = 0; k + 1 < leg.points.length; k++)
+			parentRef = addSegment(
+				runClass,
+				leg.points[k],
+				leg.points[k + 1],
+				dist(leg.points[k], leg.points[k + 1]),
+				parentRef
+			);
+		for (const [kind, at] of [
+			[leg.startFitting, leg.points[0]],
+			[leg.endFitting, leg.points[leg.points.length - 1]]
+		] as const) {
+			if (!kind) continue;
+			const ref: DripPartRef = { kind: 'fitting', id: `fit-${fittings.length + 1}` };
+			fittings.push({ id: ref.id, kind, at });
+			edges.push({ child: ref, parent: parentRef });
+		}
+	}
+
 	// Devices, by the plot the emitter cell's center falls in.
 	const wandering = net.wanderingLine !== undefined;
 	const zonePlots = yard.plots.filter((p) => zone.plotIds.includes(p.id));

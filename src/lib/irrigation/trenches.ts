@@ -108,6 +108,18 @@ export function recordTrench(
 			claim(ground.edges, edgeKey(cell.col, cell.row, nc, nr), label);
 		}
 	}
+	// A looped ladder's return header is pipe outside the cell tree (types.ts,
+	// `ClosureSegment`) — the band walk never sees it, but a trencher does. So
+	// its ground is claimed like any other run's: the two cells each leg joins,
+	// and the edge between them where they are neighbors.
+	for (const leg of net.closureSegments ?? []) {
+		claim(ground.cells, leg.from.row * cols + leg.from.col, label);
+		claim(ground.cells, leg.to.row * cols + leg.to.col, label);
+		const dc = Math.abs(leg.to.col - leg.from.col);
+		const dr = Math.abs(leg.to.row - leg.from.row);
+		if (dc + dr === 1)
+			claim(ground.edges, edgeKey(leg.from.col, leg.from.row, leg.to.col, leg.to.row), label);
+	}
 }
 
 /**
