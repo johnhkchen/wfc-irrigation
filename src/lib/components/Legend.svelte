@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PIPE_LEGEND_ROWS, PLANTING_CLASSES } from '#lib';
+	import { PIPE_LEGEND_ROWS, PLANTING_CLASSES, WANDERING_LEGEND_WORDS } from '#lib';
 	import { DEPTH_STOPS, DIVERGING_STOPS } from '../heatmap.ts';
 	import type { HeatmapMode } from '../heatmap.ts';
 	import { Planner } from '../planner.svelte.ts';
@@ -46,7 +46,13 @@
 	 * stubs that only come out in the close-up.
 	 */
 	const lines = $derived(
-		PIPE_LEGEND_ROWS.filter((row) => planner.pipeClassesOnPlan.includes(row.cls))
+		PIPE_LEGEND_ROWS.filter((row) => planner.pipeClassesOnPlan.includes(row.cls)).map((row) =>
+			// Where a bed ships as a wandering line, the 13 mm run IS that line —
+			// so the legend says what it is rather than what it is made of.
+			row.cls === 'lateral-13mm' && planner.hasWanderingLine
+				? { ...row, words: WANDERING_LEGEND_WORDS }
+				: row
+		)
 	);
 
 	/** What the close-up adds, said in the order it sits on the plan. */

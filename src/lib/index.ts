@@ -73,6 +73,15 @@ export {
 	tapeTicks
 } from './irrigation/linework';
 export type { PipeLegendRow, PipeLinework, PipeMaterial } from './irrigation/linework';
+export {
+	WANDERING_LEGEND_WORDS,
+	WANDERING_LINE_CLASS,
+	drippersFor,
+	isWanderingLine,
+	routeWanderingLine,
+	wanderingInputFor
+} from './irrigation/wandering';
+export type { WanderingInput } from './irrigation/wandering';
 export { analyze, sprinklerRateAt } from './irrigation/analysis';
 export {
 	CLASS_PLANT,

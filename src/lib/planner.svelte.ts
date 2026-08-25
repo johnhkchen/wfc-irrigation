@@ -64,6 +64,7 @@ import type { DripTrouble } from './irrigation/wfc.ts';
 import { describeTapMove, snapTap, tallyPlan } from './irrigation/tap.ts';
 import type { PlanTally, TapDelta } from './irrigation/tap.ts';
 import { dist } from './irrigation/geometry.ts';
+import { isWanderingLine } from './irrigation/wandering.ts';
 import { electricalBom, planElectrical } from './irrigation/electrical.ts';
 import type { ElectricalPlan } from './irrigation/electrical.ts';
 import { emptyManifold } from './irrigation/manifold.ts';
@@ -965,6 +966,15 @@ export class Planner {
 	 * legend row can never promise a line the yard has not got: no drip zone,
 	 * no 13 mm; no point emitters, no 6 mm; and the 6 mm stubs are Detail's.
 	 */
+	/**
+	 * True where any zone on this plan ships as a WANDERING LINE (wandering.ts):
+	 * one coil walked plant to plant with a button dripper at each stop. The
+	 * legend names the 13 mm run for what it is when it is that, because "13 mm
+	 * poly, on the surface" is true of it and says nothing a person would want
+	 * to know.
+	 */
+	hasWanderingLine: boolean = $derived(this.dripNets.some((net) => isWanderingLine(net)));
+
 	pipeClassesOnPlan: PipeClass[] = $derived.by(() => {
 		if (!this.layers.pipes) return [];
 		const on: PipeClass[] = [];
