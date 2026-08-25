@@ -29,6 +29,11 @@ export interface Plot {
 	name: string;
 	kind: PlotKind;
 	ring: Ring;
+	/**
+	 * Height of a raised bed above grade, centimeters. `0` or `undefined` means
+	 * at grade.
+	 */
+	raisedCm?: number;
 }
 
 export type SoilTexture = 'sand' | 'loam' | 'clay';

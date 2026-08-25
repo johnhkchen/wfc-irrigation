@@ -13,6 +13,60 @@
 import type { Vec2 } from './types';
 
 // ---------------------------------------------------------------------------
+// Drip tape — the one spec every tape number in this file is read from
+// ---------------------------------------------------------------------------
+
+/** What a run of drip tape is, hydraulically. All fields are planning figures. */
+export interface TapeSpec {
+	/** Spacing between outlets along the tape, meters. */
+	emitterSpacingM: number;
+	/** Discharge of one outlet at `nominalKPa`, liters/hour. */
+	emitterLph: number;
+	/** Lowest working pressure, kilopascals. */
+	minKPa: number;
+	/** Nominal working pressure the tape is quoted at, kilopascals. */
+	nominalKPa: number;
+	/** Highest working pressure, kilopascals. */
+	maxKPa: number;
+	/** Longest single run off one feed point, meters. */
+	maxRunM: number;
+	/** Finest filtration that still counts as enough, mesh number. */
+	filterMeshMin: number;
+	/** Filtration ceiling worth specifying, mesh number. */
+	filterMeshMax: number;
+}
+
+/**
+ * The drip-tape spec, single source of truth for every tape number in this
+ * module — the `drip-tape` pipe class, the `inline-tape` device curve, the
+ * tape regulator and the default filter all read from it, so the numbers
+ * cannot drift apart. All from docs/knowledge/irrigation-numbers.md
+ * ("Drip / tape"):
+ * - `emitterSpacingM: 0.3` — 12″ default (range 8–16″). (Penn State; Rivulis T-Tape)
+ * - `emitterLph: 2.2` — the ≈ 0.34 gpm/100 ft class at 12″ spacing.
+ * - `minKPa: 28` / `nominalKPa: 55` / `maxKPa: 103` — 4 / 8 / 15 psi. A preset
+ *   regulator is **mandatory**: tape deforms from ~30 psi. (Rivulis; Penn State)
+ * - `maxRunM: 150` — simplified from the 90% EU table (490–595 ft at 12″
+ *   spacing, rule of thumb 300–600 ft) to one round planning number.
+ * - `filterMeshMin: 150` / `filterMeshMax: 200` — 150–200 mesh filtration is
+ *   required for tape. (Rivulis; NRCS CPS 441)
+ *
+ * T-001-01's `drip-tape` and `inline-tape` entries already carried these
+ * values; nothing needed correcting, they are now read from here instead of
+ * being written out a second time.
+ */
+export const TAPE_SPEC: Readonly<TapeSpec> = Object.freeze({
+	emitterSpacingM: 0.3,
+	emitterLph: 2.2,
+	minKPa: 28,
+	nominalKPa: 55,
+	maxKPa: 103,
+	maxRunM: 150,
+	filterMeshMin: 150,
+	filterMeshMax: 200
+});
+
+// ---------------------------------------------------------------------------
 // Pipe
 // ---------------------------------------------------------------------------
 
@@ -52,7 +106,12 @@ export const PIPE_CLASSES: Readonly<Record<PipeClass, PipeSpec>> = {
 	mainline: { innerDiameterMm: 25.4, maxFlowLph: 2950, maxRunM: 100, hazenWilliamsC: 140 },
 	'lateral-13mm': { innerDiameterMm: 13.6, maxFlowLph: 750, maxRunM: 60, hazenWilliamsC: 140 },
 	'feeder-6mm': { innerDiameterMm: 6, maxFlowLph: 120, maxRunM: 9, hazenWilliamsC: 140 },
-	'drip-tape': { innerDiameterMm: 15.9, maxFlowLph: 1100, maxRunM: 150, hazenWilliamsC: 140 }
+	'drip-tape': {
+		innerDiameterMm: 15.9,
+		maxFlowLph: 1100,
+		maxRunM: TAPE_SPEC.maxRunM,
+		hazenWilliamsC: 140
+	}
 } as const;
 
 /** Every pipe class, in coarsest-to-finest order. */
@@ -78,8 +137,14 @@ export function pipeSpec(cls: PipeClass): PipeSpec {
  * How pipe runs are joined, turned, split and closed. `valve` is the fitting
  * seat in a run (a ball or solenoid valve body); the control-zone valve stage
  * below is the same part in its assembly position.
+ *
+ * The last two are the hillside pair (see slope.ts): a `check-valve` holds the
+ * water above it in the pipe instead of letting the whole lateral drain out of
+ * the lowest emitter, and an `air-relief` lets air in at a high point so the
+ * line does not pull a vacuum as it empties.
  */
-export type FittingKind = 'elbow' | 'tee' | 'cross' | 'coupler' | 'valve' | 'flush-end';
+export type FittingKind =
+	'elbow' | 'tee' | 'cross' | 'coupler' | 'valve' | 'flush-end' | 'check-valve' | 'air-relief';
 
 /** Every fitting kind, stable order (BOM lines list in this order). */
 export const FITTING_KINDS: readonly FittingKind[] = [
@@ -88,7 +153,9 @@ export const FITTING_KINDS: readonly FittingKind[] = [
 	'cross',
 	'coupler',
 	'valve',
-	'flush-end'
+	'flush-end',
+	'check-valve',
+	'air-relief'
 ] as const;
 
 /**
@@ -103,7 +170,9 @@ export const FITTING_PORTS: Readonly<Record<FittingKind, number>> = {
 	cross: 4,
 	coupler: 2,
 	valve: 2,
-	'flush-end': 1
+	'flush-end': 1,
+	'check-valve': 2,
+	'air-relief': 1
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -216,11 +285,11 @@ export const DEVICE_CATALOG: Readonly<Record<DeviceKind, DeviceSpec>> = {
 	},
 	'inline-tape': {
 		flowLphAtPressure: [
-			{ kPa: 28, lph: 1.6 },
+			{ kPa: TAPE_SPEC.minKPa, lph: 1.6 },
 			{ kPa: 40, lph: 1.9 },
-			{ kPa: 55, lph: 2.2 },
+			{ kPa: TAPE_SPEC.nominalKPa, lph: TAPE_SPEC.emitterLph },
 			{ kPa: 70, lph: 2.5 },
-			{ kPa: 103, lph: 3 }
+			{ kPa: TAPE_SPEC.maxKPa, lph: 3 }
 		],
 		pressureCompensating: false,
 		wettedRadiusM: 0.25
@@ -245,7 +314,7 @@ export function deviceSpec(kind: DeviceKind): DeviceSpec {
 }
 
 /** Emitter spacing along drip tape, meters — the spacing its 2.2 Lph outlet is quoted at. */
-export const TAPE_EMITTER_SPACING_M = 0.3;
+export const TAPE_EMITTER_SPACING_M = TAPE_SPEC.emitterSpacingM;
 
 // ---------------------------------------------------------------------------
 // Source
@@ -318,10 +387,10 @@ export interface ControlZoneKit {
 }
 
 /** Default filter for drip: **150 mesh** (150–200 mesh for tape; Rivulis, NRCS CPS 441). */
-export const DEFAULT_FILTER_MESH = 150;
+export const DEFAULT_FILTER_MESH = TAPE_SPEC.filterMeshMin;
 
 /** Tape regulator: **55 kPa (8 psi)** — tape's nominal, and mandatory preset (Rivulis; Penn State). */
-export const TAPE_REGULATOR_KPA = 55;
+export const TAPE_REGULATOR_KPA = TAPE_SPEC.nominalKPa;
 
 /** Point-emitter regulator: **170 kPa (25 psi)** — inside the 15–50 psi emitter window (Rain Bird). */
 export const POINT_EMITTER_REGULATOR_KPA = 170;

@@ -12,11 +12,16 @@ import {
 	POINT_EMITTER_REGULATOR_KPA,
 	TAPE_EMITTER_SPACING_M,
 	TAPE_REGULATOR_KPA,
+	TAPE_SPEC,
 	controlZoneKit,
 	deviceSpec,
 	pipeSpec
 } from './components';
 import type { DeviceKind, PipeClass } from './components';
+import type { Hydrozone, Plot } from './types';
+import { rectRing } from './geometry';
+import { sampleYard } from './fixtures/sample-yard';
+import { layoutSprinklerZone } from './heads';
 
 describe('pipe catalog', () => {
 	it('has a spec for every pipe class, with usable numbers', () => {
@@ -62,7 +67,7 @@ describe('pipe catalog', () => {
 
 describe('fittings', () => {
 	it('has a port count for every fitting kind', () => {
-		expect(FITTING_KINDS).toHaveLength(6);
+		expect(FITTING_KINDS).toHaveLength(8);
 		expect([...FITTING_KINDS].sort()).toEqual(Object.keys(FITTING_PORTS).sort());
 		for (const kind of FITTING_KINDS) expect(FITTING_PORTS[kind], kind).toBeGreaterThan(0);
 	});
@@ -180,5 +185,82 @@ describe('control zone kits', () => {
 	it('exposes the same kits by lookup and by record', () => {
 		expect(controlZoneKit('tape')).toBe(CONTROL_ZONE_KITS.tape);
 		expect(controlZoneKit('point-emitter')).toBe(CONTROL_ZONE_KITS['point-emitter']);
+	});
+});
+
+describe('tape spec', () => {
+	it('pins the tape numbers from irrigation-numbers.md, one by one', () => {
+		expect(TAPE_SPEC.emitterSpacingM).toBe(0.3);
+		expect(TAPE_SPEC.emitterLph).toBe(2.2);
+		expect(TAPE_SPEC.minKPa).toBe(28);
+		expect(TAPE_SPEC.nominalKPa).toBe(55);
+		expect(TAPE_SPEC.maxKPa).toBe(103);
+		expect(TAPE_SPEC.maxRunM).toBe(150);
+		expect(TAPE_SPEC.filterMeshMin).toBe(150);
+		expect(TAPE_SPEC.filterMeshMax).toBe(200);
+	});
+
+	it('is frozen, so nothing can edit the spec out from under a caller', () => {
+		expect(Object.isFrozen(TAPE_SPEC)).toBe(true);
+	});
+
+	it('keeps its pressure window in order: min < nominal < max', () => {
+		expect(TAPE_SPEC.minKPa).toBeLessThan(TAPE_SPEC.nominalKPa);
+		expect(TAPE_SPEC.nominalKPa).toBeLessThan(TAPE_SPEC.maxKPa);
+		expect(TAPE_SPEC.filterMeshMin).toBeLessThanOrEqual(TAPE_SPEC.filterMeshMax);
+	});
+
+	it('is the only copy of the numbers: the pipe class and device agree with it', () => {
+		expect(pipeSpec('drip-tape').maxRunM).toBe(TAPE_SPEC.maxRunM);
+		expect(TAPE_EMITTER_SPACING_M).toBe(TAPE_SPEC.emitterSpacingM);
+		expect(TAPE_REGULATOR_KPA).toBe(TAPE_SPEC.nominalKPa);
+		expect(DEFAULT_FILTER_MESH).toBe(TAPE_SPEC.filterMeshMin);
+
+		const curve = deviceSpec('inline-tape').flowLphAtPressure;
+		expect(curve.find((p) => p.kPa === TAPE_SPEC.nominalKPa)?.lph).toBe(TAPE_SPEC.emitterLph);
+		expect(curve[0].kPa).toBe(TAPE_SPEC.minKPa);
+		expect(curve[curve.length - 1].kPa).toBe(TAPE_SPEC.maxKPa);
+	});
+
+	it("caps tape flow at a full run of outlets at the spec's spacing", () => {
+		const outlets = Math.round(TAPE_SPEC.maxRunM / TAPE_SPEC.emitterSpacingM);
+		expect(outlets).toBe(500);
+		expect(outlets * TAPE_SPEC.emitterLph).toBeCloseTo(pipeSpec('drip-tape').maxFlowLph, 6);
+	});
+});
+
+describe('raised beds', () => {
+	it('reads the fence bed as a 30 cm raised bed', () => {
+		const bed = sampleYard.plots.find((p) => p.id === 'fence-bed');
+		expect(bed?.raisedCm).toBe(30);
+	});
+
+	it('leaves every other sample plot at grade', () => {
+		for (const plot of sampleYard.plots) {
+			if (plot.id === 'fence-bed') continue;
+			expect(plot.raisedCm, plot.id).toBeUndefined();
+		}
+	});
+
+	it('takes a plot with no raisedCm at all — it compiles and it waters', () => {
+		// Compile-time check: the literal below omits `raisedCm` entirely, and
+		// still satisfies `Plot` well enough for an existing consumer.
+		const atGrade: Plot = {
+			id: 'test-lawn',
+			name: 'Test lawn',
+			kind: 'lawn',
+			ring: rectRing(0, 0, 10, 6)
+		};
+		expect(atGrade.raisedCm).toBeUndefined();
+
+		const zone: Hydrozone = {
+			id: 'z-test',
+			name: 'Test',
+			method: 'spray',
+			plotIds: [atGrade.id],
+			regimen: { minutes: 15, runsPerWeek: 3 }
+		};
+		const layout = layoutSprinklerZone(zone, { ...sampleYard, plots: [atGrade] });
+		expect(layout.heads.length).toBeGreaterThan(0);
 	});
 });
