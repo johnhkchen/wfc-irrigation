@@ -54,6 +54,18 @@
  *   after corner the same way for nothing; only a zigzag buys elbows. That
  *   rule lives next to the rest of the bend policy in bends.ts (`turnSign`).
  *
+ * And a ladder can be CLOSED (T-020-03). The reference bed manifolds put a
+ * header at BOTH ends of the rows, so every row is fed from two sides at once —
+ * half the length and half the flow per side, which is the same trade
+ * center-feeding makes, bought with a return header's tubing and its fittings
+ * instead of with a longer walk to the valve. Sometimes that wins and sometimes
+ * it does not, so the looped layout is generated as a candidate of its own and
+ * `installerScore` settles it per bed, pressure term included ({@link
+ * bestLadder}). A loop is not a tree, so it is modelled as the tree the
+ * validator already accepts plus a marked list of the return header's legs
+ * (`DripNetwork.closureSegments`, types.ts): real pipe, bought, dug and drawn,
+ * that the band walk never sees.
+ *
  * The rows are planned in continuous space and the grid is asked afterwards,
  * which is the T-019-01 mechanism: the cells carry the tree, the bands and the
  * diggability `validateNetwork` checks, and the polylines ride along on
@@ -70,10 +82,11 @@
  * Meters and y-down like everything else here.
  */
 import { withTautMeters } from './taut';
-import type { DripCell, DripNetwork, DripRoute, Ring, Vec2 } from './types';
+import type { ClosureSegment, DripCell, DripNetwork, DripRoute, Ring, Vec2 } from './types';
 import { E, N, S, W } from './types';
 import type { DripInput } from './wfc';
-import { OPEN_TRENCH } from './wfc';
+import { OPEN_TRENCH, PARALLEL_RUN_PENALTY, installerScore } from './wfc';
+import { pressureSpreadKPa } from './feed-point';
 import { ADJACENT_COST, OPEN_COST, SHARED_COST } from './steiner';
 import { dist, distToSegment, polylineLength, signedDepth } from './geometry';
 import {
@@ -459,17 +472,88 @@ export function routeHeaderStrips(input: DripInput): DripNetwork | null {
 	// bed's own geometry, before anything is routed, and straight mode is
 	// untouched by it — see {@link wantsCurvedRows}.
 	if (wantsCurvedRows(input)) {
-		const curved = routeCurvedRows(input);
+		const curved = bestLadder(input, routeCurvedRows(input), routeCurvedRows(input, true));
 		if (curved) return curved;
 	}
-	return routeStraightStrips(input);
+	return bestLadder(input, routeStraightStrips(input), routeStraightStrips(input, true));
+}
+
+/**
+ * The pressure a bed's own layouts are compared at, where its input carries
+ * one: the class the run is laid in and the pressure the tap holds, which is
+ * exactly what `buildDripInput` already worked out for the hard loss rail
+ * (`DripInput.lossRail`, T-016-03).
+ *
+ * Absent on a hand-built input that named no rail, and then the loop is judged
+ * on its hardware alone — which is the honest answer when nobody has said what
+ * feeds it.
+ */
+function bedPressure(input: DripInput): { cls: PipeClass; inletKPa: number } | undefined {
+	const rail = input.lossRail;
+	return rail ? { cls: rail.cls, inletKPa: rail.budgetKPa } : undefined;
+}
+
+/**
+ * The open ladder and the looped one, priced against each other, and the one
+ * that earns it shipped.
+ *
+ * The loop is not free and is never taken for granted: `installerScore` with
+ * its pressure term charges the return header's meters and every fitting it
+ * buys ({@link ClosureSegment}) against the unevenness it takes out
+ * (`PRESSURE_PENALTY` × the kPa past the even-watering band). A bed with short
+ * rows loses nothing worth a second header and keeps the open ladder; a bed
+ * with long ones is where a person would really run the return, and the score
+ * says so on its own.
+ *
+ * Ties go to the OPEN ladder: two layouts costing the same are one header and
+ * two, and the simpler install is the better plan.
+ */
+function bestLadder(
+	input: DripInput,
+	open: DripNetwork | null,
+	looped: DripNetwork | null
+): DripNetwork | null {
+	if (!open) return looped;
+	if (!looped || !looped.closureSegments || looped.closureSegments.length === 0) return open;
+	const pressure = bedPressure(input);
+	const penalty = input.parallelRunPenalty ?? PARALLEL_RUN_PENALTY;
+	const openScore = installerScore(open, penalty, input.openGround, pressure);
+	const loopScore = installerScore(looped, penalty, input.openGround, pressure);
+
+	const flows = pressure ? { cls: pressure.cls } : undefined;
+	const openSpread = flows ? pressureSpreadKPa(open, flows) : 0;
+	const loopSpread = flows ? pressureSpreadKPa(looped, flows) : 0;
+	const spread = `spread ${Math.round(openSpread)}→${Math.round(loopSpread)} kPa`;
+	const legs = looped.closureSegments;
+	const returnM = legs.reduce((sum, leg) => sum + leg.lengthM, 0);
+	const joints = legs.flatMap((leg) => [leg.startFitting, leg.endFitting]);
+	const elbows = joints.filter((joint) => joint === 'elbow').length;
+	const tees = joints.filter((joint) => joint === 'tee').length;
+	const hardware =
+		`${returnM.toFixed(2)} m of return header in ${legs.length} leg` +
+		`${legs.length === 1 ? '' : 's'}, ${elbows} elbow${elbows === 1 ? '' : 's'} and ` +
+		`${tees} tee${tees === 1 ? '' : 's'}`;
+
+	if (loopScore < openScore - 1e-9) {
+		looped.notes.push(
+			`looped header: ${spread} — a header at BOTH ends of the rows, so every row is fed ` +
+				`from two sides (half the length, half the flow per side). It costs ${hardware}, and ` +
+				`it earns them: ${loopScore.toFixed(2)} against the open ladder's ${openScore.toFixed(2)}.`
+		);
+		return looped;
+	}
+	open.notes.push(
+		`open ladder kept: closing it would cost ${hardware} and take the ${spread}, which the ` +
+			`score does not buy — ${openScore.toFixed(2)} open against ${loopScore.toFixed(2)} looped.`
+	);
+	return open;
 }
 
 /**
  * Lay one zone as a header with straight strips off it — the layout this
  * module has always laid, unchanged.
  */
-function routeStraightStrips(input: DripInput): DripNetwork | null {
+function routeStraightStrips(input: DripInput, loop = false): DripNetwork | null {
 	const { grid, passable, source, maxBands } = input;
 	const { cols, rows, cellM } = grid;
 	const n = cols * rows;
@@ -516,6 +600,8 @@ function routeStraightStrips(input: DripInput): DripNetwork | null {
 	st.join(srcI, -1);
 
 	const pending = new Set<number>(segments.map((_, k) => k));
+	/** Which corner each rectangle was entered at — where its header starts. */
+	const entryOf = new Map<number, number>();
 	const isEntry = (i: number): boolean => {
 		const k = cornerSeg.get(i);
 		return k !== undefined && pending.has(k);
@@ -535,6 +621,7 @@ function routeStraightStrips(input: DripInput): DripNetwork | null {
 		}
 		const k = cornerSeg.get(target)!;
 		if (!laySegment(st, segments[k], target, cols)) return null;
+		entryOf.set(k, target);
 		pending.delete(k);
 	}
 
@@ -585,6 +672,8 @@ function routeStraightStrips(input: DripInput): DripNetwork | null {
 	}
 
 	const tubingM = (bits / 2) * cellM;
+	const closure = loop ? closeStraightLadder(input, segments, entryOf) : null;
+	if (loop && !closure) return null; // nothing here a return header could close
 	const strips = segments.reduce((sum, s) => sum + s.strips, 0);
 	const shape = segments
 		.map(
@@ -599,6 +688,7 @@ function routeStraightStrips(input: DripInput): DripNetwork | null {
 		cells,
 		emitterLph: input.emitterLph,
 		tubingM,
+		...(closure ? { closureSegments: closure } : {}),
 		fittings: { elbows, tees, crosses },
 		attempts: 1,
 		notes: [
@@ -611,6 +701,79 @@ function routeStraightStrips(input: DripInput): DripNetwork | null {
 			'deterministic: no rng, no sampling, no restarts — one input, one network'
 		]
 	});
+}
+
+/**
+ * Close a straight ladder: a return header along the far end of every
+ * rectangle's strips, so each strip is fed from both ends instead of one.
+ *
+ * The reference bed manifolds all do this. A header runs down the near edge
+ * and a second one down the far edge, and every row between them is fed from
+ * two sides at once — which is the same trade center-feeding makes, half the
+ * length and half the flow per side, bought with a run of tubing and its
+ * fittings rather than with a longer walk to the valve.
+ *
+ * The legs are laid cell to cell along the far edge, so the run is exactly the
+ * ground between two strip ends and the trench ledger can claim it edge by
+ * edge like any other (trenches.ts). The fittings are counted where they are
+ * really cut: a TEE at every strip end the return header passes through, and
+ * the two CLOSING fittings at its ends, where the run stops and turns into the
+ * outermost strip — an elbow each. So a rectangle of `n` strips closes with
+ * `n - 1` legs, `n - 2` tees and 2 elbows.
+ *
+ * Null where there is nothing to close: a rectangle carrying one strip is one
+ * tooth, not a ladder, and strips of no length have no far end to run along.
+ */
+function closeStraightLadder(
+	input: DripInput,
+	segments: readonly StripSegment[],
+	entryOf: ReadonlyMap<number, number>
+): ClosureSegment[] | null {
+	const { cols } = input.grid;
+	const legs: ClosureSegment[] = [];
+
+	/** One step of the return header, and the joints this leg is the one to buy. */
+	const leg = (
+		aC: number,
+		aR: number,
+		bC: number,
+		bR: number,
+		first: boolean,
+		last: boolean
+	): void => {
+		const from = centerOfCell(input, aC, aR);
+		const to = centerOfCell(input, bC, bR);
+		legs.push({
+			from: { col: aC, row: aR },
+			to: { col: bC, row: bR },
+			points: [from, to],
+			lengthM: dist(from, to),
+			// The first leg buys the closing elbow it starts at; every leg buys
+			// the joint it lands on, which is the other closing elbow at the far
+			// end of the run and a tee everywhere in between.
+			...(first ? { startFitting: 'elbow' as const } : {}),
+			endFitting: last ? ('elbow' as const) : ('tee' as const)
+		});
+	};
+
+	segments.forEach((seg, k) => {
+		const entry = entryOf.get(k);
+		if (entry === undefined || seg.strips < 2) return;
+		const ec = entry % cols;
+		const er = (entry / cols) | 0;
+		if (seg.axis === 'col') {
+			// Header along row `er`; the strips end on the opposite row.
+			const far = er === seg.r0 ? seg.r1 : seg.r0;
+			if (far === er) return; // strips of no length: no far end to close
+			for (let c = seg.c0; c < seg.c1; c++) leg(c, far, c + 1, far, c === seg.c0, c + 1 === seg.c1);
+		} else {
+			// Header down column `ec`; the strips end on the opposite column.
+			const far = ec === seg.c0 ? seg.c1 : seg.c0;
+			if (far === ec) return;
+			for (let r = seg.r0; r < seg.r1; r++) leg(far, r, far, r + 1, r === seg.r0, r + 1 === seg.r1);
+		}
+	});
+	return legs.length > 0 ? legs : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -750,6 +913,28 @@ function clipPolylineAt(line: readonly Vec2[], end: Vec2): Vec2[] {
 		walked += leg;
 	}
 	return out.length >= 2 ? out : [...line];
+}
+
+/** The rest of a polyline PAST the point that projects nearest to `start`. */
+function polylineFrom(line: readonly Vec2[], start: Vec2): Vec2[] {
+	const want = alongPolyline(start, line);
+	const out: Vec2[] = [];
+	let walked = 0;
+	for (let i = 1; i < line.length; i++) {
+		const leg = dist(line[i - 1], line[i]);
+		if (walked + leg > want + 1e-9) {
+			if (out.length === 0) {
+				const t = leg < 1e-12 ? 0 : (want - walked) / leg;
+				out.push([
+					line[i - 1][0] + (line[i][0] - line[i - 1][0]) * t,
+					line[i - 1][1] + (line[i][1] - line[i - 1][1]) * t
+				]);
+			}
+			out.push(line[i]);
+		}
+		walked += leg;
+	}
+	return out;
 }
 
 /**
@@ -990,7 +1175,7 @@ function freeChain(
  * its own: a bed with no boundary to read, a level set the header does not cut
  * cleanly in two, and a row the raster cannot carry.
  */
-export function routeCurvedRows(input: DripInput): DripNetwork | null {
+export function routeCurvedRows(input: DripInput, loop = false): DripNetwork | null {
 	const { grid, passable, source, maxBands } = input;
 	const { cols, rows: gridRows, cellM } = grid;
 	const n = cols * gridRows;
@@ -1323,6 +1508,39 @@ export function routeCurvedRows(input: DripInput): DripNetwork | null {
 		if (!joined) return null; // a cell of the bed nothing can reach
 	}
 
+	// -- Closing the loop, where the caller asked for the looped variant.
+	//
+	//    A curved bed's rows are the two halves of a closed level set, cut in
+	//    two by the header — so what closes them is not a second header running
+	//    somewhere new, it is the REST OF THE CONTOUR: each row carried on from
+	//    where the raster ran out, along its own offset curve, back to the
+	//    header's other crossing. Following the boundary offset is the whole
+	//    point; laid that way the level set is a ring again, fed at both cuts,
+	//    and the row's worst path is half of what it was.
+	//
+	//    The curve itself costs nothing to bend (bends.ts: corner after corner
+	//    the same way is a swept bend), so a leg buys exactly one fitting — the
+	//    closing tee where it lands back on the header.
+	const closure: ClosureSegment[] = [];
+	if (loop) {
+		plan.rows.forEach((row, k) => {
+			const at = endAt[k];
+			const tail = polylineFrom(row.points, centerOfCell(input, at % cols, (at / cols) | 0));
+			const lengthM = polylineLength(tail);
+			if (tail.length < 2 || !(lengthM > 1e-6)) return;
+			const land = cellOfPoint(input, tail[tail.length - 1]);
+			if (!inGrid(land.col, land.row)) return;
+			closure.push({
+				from: cellOf(at),
+				to: land,
+				points: tail,
+				lengthM,
+				endFitting: 'tee'
+			});
+		});
+		if (closure.length === 0) return null; // every row already reaches its cut
+	}
+
 	// -- The header's own runs, cut at each take-off so a leg is one run.
 	{
 		const stops = [headerChain[0], ...takeOffAt, headerChain[headerChain.length - 1]];
@@ -1419,6 +1637,7 @@ export function routeCurvedRows(input: DripInput): DripNetwork | null {
 		emitterLph: input.emitterLph,
 		tubingM: (bits / 2) * cellM,
 		routes,
+		...(closure.length > 0 ? { closureSegments: closure } : {}),
 		fittings: { elbows, tees, crosses },
 		attempts: 1,
 		notes: [
@@ -1436,6 +1655,14 @@ export function routeCurvedRows(input: DripInput): DripNetwork | null {
 				? [
 						`${infill} cell${infill === 1 ? '' : 's'} of the bed sat off every row and was ` +
 							`joined from the nearest pipe`
+					]
+				: []),
+			...(closure.length > 0
+				? [
+						`looped: ${closure.length} row${closure.length === 1 ? '' : 's'} carried on along ` +
+							`their own offset curve back to the header's other crossing, ` +
+							`${closure.reduce((sum, leg) => sum + leg.lengthM, 0).toFixed(2)} m of return ` +
+							`header closing every level set into the ring it already was`
 					]
 				: []),
 			...plan.notes,

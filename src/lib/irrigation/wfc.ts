@@ -570,8 +570,41 @@ function pricedScore(
 		prices.nonEmitter * t.nonEmitter +
 		prices.depth * t.deepest +
 		parallelPenalty * parallelRunPairs(net) +
-		pressurePenalty(net, pressure)
+		pressurePenalty(net, pressure) +
+		closureCost(net, prices, openGround)
 	);
+}
+
+/**
+ * What the RETURN HEADER of a looped ladder costs, in the same meters
+ * everything else here is quoted in: its own pipe, less the meters it lays in
+ * ground somebody already opened, plus every fitting it buys.
+ *
+ * It has to be charged here or the loop is free, and a free loop would win on
+ * every bed in the yard. `DripNetwork.closureSegments` is deliberately outside
+ * the cell tree — the validator's band walk never sees it (types.ts) — so
+ * `tallyNetwork` cannot find it, and this is the one place it is priced.
+ *
+ * Zero for every open layout, which is every layout without a return header.
+ */
+function closureCost(net: DripNetwork, prices: PriceList, openGround?: Uint8Array): number {
+	const closures = net.closureSegments;
+	if (!closures || closures.length === 0) return 0;
+	const { cols } = net.grid;
+	let cost = 0;
+	for (const leg of closures) {
+		// Trench sharing, exactly as the cell tally does it: a leg running
+		// between two cells the yard has already dug is pipe dropped into a
+		// trench somebody else paid for (trenches.ts).
+		const from = leg.from.row * cols + leg.from.col;
+		const to = leg.to.row * cols + leg.to.col;
+		const shared = openGround && openGround[from] === OPEN_TRENCH && openGround[to] === OPEN_TRENCH;
+		const joints = [leg.startFitting, leg.endFitting];
+		for (const joint of joints)
+			cost += joint === 'elbow' ? prices.elbow : joint === 'tee' ? prices.tee : 0;
+		cost += shared ? 0 : leg.lengthM;
+	}
+	return cost;
 }
 
 /**
