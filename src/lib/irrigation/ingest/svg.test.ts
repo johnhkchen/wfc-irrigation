@@ -47,6 +47,17 @@ describe('ingestSvg — a drawn yard', () => {
 		expect(yard.id).toBe('back-yard');
 	});
 
+	it('follows the marker when the tap has been moved and the drawing written back', () => {
+		// The same drawing with data-poc moved onto the house's north-west
+		// corner: a re-import has to respect where the tap was left, not where
+		// it first was.
+		const moved = yardSvg().replace('cx="4" cy="10"', 'cx="2" cy="12"');
+		const yard = yardOf(ingestSvg(moved));
+
+		expect(yard.poc[0]).toBeCloseTo(2, 6);
+		expect(yard.poc[1]).toBeCloseTo(12, 6);
+	});
+
 	it('notes the flow and soil it had to assume', () => {
 		const result = ingestSvg(yardSvg());
 		if (!result.ok) throw new Error(result.error.message);

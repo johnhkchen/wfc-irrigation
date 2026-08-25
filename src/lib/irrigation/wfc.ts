@@ -366,6 +366,66 @@ export function buildDripInput(
 }
 
 // ---------------------------------------------------------------------------
+// Why a zone came back empty
+// ---------------------------------------------------------------------------
+
+/**
+ * What stopped a drip zone from solving. These are exactly the pre-checks
+ * `solveDrip` refuses on, named — the solver returns a bare `null`, which is
+ * the right answer for a solver and a useless one for a person looking at a
+ * plan and asking why the bed has no pipe in it.
+ */
+export type DripTroubleKind =
+	/** Nothing in the zone asked for water. */
+	| 'nothing-to-water'
+	/** The cell nearest the tap is ground no trench may open. */
+	| 'source-blocked'
+	/** Something that needs water has no diggable path from the tap at all. */
+	| 'unreachable'
+	/** There is a path, but it is longer than one drip run may be. */
+	| 'too-far';
+
+/** The trouble, and the two lengths that make `too-far` worth saying out loud. */
+export interface DripTrouble {
+	kind: DripTroubleKind;
+	/** Pipe to the farthest thing needing water, meters — `too-far` only. */
+	farthestM?: number;
+	/** What one run may be, meters — `too-far` only. */
+	budgetM?: number;
+}
+
+/**
+ * Say why this input cannot be solved, or null when nothing here is the
+ * reason. Reads the same BFS from the same source `solveDrip` does, so the two
+ * can never disagree about whether a zone is reachable; a null answer means
+ * the zone is feasible on paper and the solver ran out of attempts instead.
+ */
+export function dripTrouble(input: DripInput): DripTrouble | null {
+	const { grid, passable, source, maxBands } = input;
+	const { cols, rows, cellM } = grid;
+	const inGrid = (c: number, r: number): boolean => c >= 0 && c < cols && r >= 0 && r < rows;
+
+	if (input.emitters.length === 0) return { kind: 'nothing-to-water' };
+	const srcI = source.row * cols + source.col;
+	if (!inGrid(source.col, source.row) || !passable[srcI]) return { kind: 'source-blocked' };
+	for (const e of input.emitters) {
+		if (!inGrid(e.col, e.row) || !passable[e.row * cols + e.col]) return { kind: 'unreachable' };
+	}
+
+	const { dist: fullDist } = gridBfs(cols, rows, passable, [srcI]);
+	let farthest = -1;
+	for (const e of input.emitters) {
+		const d = fullDist[e.row * cols + e.col];
+		if (d < 0) return { kind: 'unreachable' };
+		if (d > farthest) farthest = d;
+	}
+	if (farthest > maxBands) {
+		return { kind: 'too-far', farthestM: farthest * cellM, budgetM: maxBands * cellM };
+	}
+	return null;
+}
+
+// ---------------------------------------------------------------------------
 // solveDrip
 // ---------------------------------------------------------------------------
 

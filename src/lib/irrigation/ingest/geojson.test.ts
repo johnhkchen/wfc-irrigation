@@ -118,6 +118,20 @@ describe('ingestGeojson — a walked yard', () => {
 		expect(result.ok && result.notes.some((n) => n.includes('guessed the tap'))).toBe(false);
 	});
 
+	it('takes a plain properties.poc flag as the tap too, so a moved tap can be written back', () => {
+		const marker = {
+			type: 'Feature',
+			properties: { poc: true },
+			geometry: { type: 'Point', coordinates: [LON0, LAT0] }
+		};
+		const result = ingestGeojson(collection([polygon('lawn', LON0, LAT0), marker]));
+		const yard = yardOf(result);
+
+		expect(yard.poc[0]).toBeCloseTo(1, 4);
+		expect(yard.poc[1]).toBeCloseTo(11, 6);
+		expect(result.ok && result.notes.some((n) => n.includes('guessed the tap'))).toBe(false);
+	});
+
 	it('names the yard after the collection, or calls it imported-geojson', () => {
 		const named = yardOf(
 			ingestGeojson(collection([polygon('lawn', LON0, LAT0)], { name: 'back-yard' }))

@@ -8,6 +8,7 @@ import {
 	CONTOUR_GRADE,
 	STEEP_WEIGHT,
 	buildDripInput,
+	dripTrouble,
 	scoreNetwork,
 	solveDrip,
 	validateNetwork
@@ -523,5 +524,44 @@ describe('the sample yard is untouched by the keep-out model', () => {
 		expect(net).not.toBeNull();
 		expect(net).toEqual(solveDrip(control));
 		expect(validateNetwork(net!, input, sampleYard)).toEqual([]);
+	});
+});
+
+describe('dripTrouble', () => {
+	it('stays quiet about a zone that solves', () => {
+		const input = openInput(10, 1, { emitters: [{ col: 9, row: 0 }], maxBands: 12 });
+		expect(solveDrip(input)).not.toBeNull();
+		expect(dripTrouble(input)).toBeNull();
+	});
+
+	it('says when nothing in the zone asked for water', () => {
+		expect(dripTrouble(openInput(6, 6))).toEqual({ kind: 'nothing-to-water' });
+	});
+
+	it('says when the ground at the tap may not be opened', () => {
+		const input = openInput(6, 6, { emitters: [{ col: 5, row: 5 }] });
+		input.passable[0] = 0;
+		expect(solveDrip(input)).toBeNull();
+		expect(dripTrouble(input)).toEqual({ kind: 'source-blocked' });
+	});
+
+	it('says when a wall of never-dig ground cuts the emitters off', () => {
+		const input = openInput(6, 6, { emitters: [{ col: 5, row: 5 }] });
+		for (let r = 0; r < 6; r++) input.passable[r * 6 + 3] = 0;
+		expect(solveDrip(input)).toBeNull();
+		expect(dripTrouble(input)).toEqual({ kind: 'unreachable' });
+	});
+
+	it('says when the emitter itself sits on ground no pipe may cross', () => {
+		const input = openInput(6, 6, { emitters: [{ col: 5, row: 5 }] });
+		input.passable[5 * 6 + 5] = 0;
+		expect(dripTrouble(input)).toEqual({ kind: 'unreachable' });
+	});
+
+	it('measures the run when the far end is past what one drip line holds', () => {
+		const input = openInput(20, 1, { emitters: [{ col: 19, row: 0 }], maxBands: 8 });
+		expect(solveDrip(input)).toBeNull();
+		// 19 cells of half a meter out, against a budget of 8 cells.
+		expect(dripTrouble(input)).toEqual({ kind: 'too-far', farthestM: 9.5, budgetM: 4 });
 	});
 });

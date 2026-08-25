@@ -13,8 +13,10 @@
  * - `Polygon` features become plots: the EXTERIOR ring only (holes are
  *   ignored), with GeoJSON's repeated closing vertex dropped — our `Ring` is
  *   not closed.
- * - `Point` features are markers; a Point with `properties.kind === 'poc'`
- *   places the tap.
+ * - `Point` features are markers; a Point carrying `properties.kind === 'poc'`
+ *   or `properties.poc` places the tap. Either spelling works, so a yard whose
+ *   tap has been moved can be written back with a plain flag on the feature
+ *   that was already there and read again with the tap where it was left.
  * - Any other geometry type (`MultiPolygon`, `LineString`, …) is
  *   `bad-geometry`, as is a ring that is too short or carries a coordinate
  *   that is not a finite number.
@@ -195,7 +197,9 @@ function read(root: unknown): GeojsonIngestResult {
 		}
 		const props = isObject(raw.properties) ? raw.properties : {};
 		const kind = kindOf(props);
-		const isPoc = typeof props.kind === 'string' && props.kind.trim().toLowerCase() === 'poc';
+		const isPoc =
+			(typeof props.kind === 'string' && props.kind.trim().toLowerCase() === 'poc') ||
+			flagOf(props.poc);
 		const keepOut = flagOf(props.keepOut);
 		const id = textOf(raw.id) ?? textOf(props.id);
 		const name = textOf(props.name);
