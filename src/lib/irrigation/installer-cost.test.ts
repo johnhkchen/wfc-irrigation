@@ -16,7 +16,7 @@
  * that the whole sample yard cuts fewer junctions than the control.
  */
 import { describe, expect, it } from 'vitest';
-import type { DripCell, DripNetwork, GridSpec, Hydrozone } from './types';
+import type { DripCell, DripNetwork, GridSpec, Hydrozone, Yard } from './types';
 import { E, N, S, W } from './types';
 import {
 	buildDripInput,
@@ -39,6 +39,7 @@ import { buildLateralInput, lateralStations } from './laterals';
 import { buildPlan } from './plan';
 import { buildStations } from './stations';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
+import { madronaYard, madronaZones } from './fixtures/madrona-yard';
 
 // ---------------------------------------------------------------------------
 // The price list
@@ -249,38 +250,51 @@ describe('a bed with teeth in it', () => {
 // The sample yard, against the yard as it was priced before
 // ---------------------------------------------------------------------------
 
-/** Every routable network in the sample yard: the drip zones and every station. */
-function sampleInputs(): { label: string; zone: Hydrozone | null; input: DripInput }[] {
-	const plan = buildPlan(sampleYard, sampleZones, { seed: 7 });
-	const stations = buildStations(plan.sprinklers, plan.dripNets, sampleYard.supplyLpm);
+/** Every routable network in a yard: the drip zones and every station. */
+function yardInputs(
+	yard: Yard,
+	zones: readonly Hydrozone[]
+): { label: string; zone: Hydrozone | null; input: DripInput }[] {
+	const plan = buildPlan(yard, [...zones], { seed: 7 });
+	const stations = buildStations(plan.sprinklers, plan.dripNets, yard.supplyLpm);
 	const out: { label: string; zone: Hydrozone | null; input: DripInput }[] = [];
-	for (const zone of sampleZones)
+	for (const zone of zones)
 		if (zone.method === 'drip')
 			out.push({
 				label: `drip ${zone.id}`,
 				zone,
-				input: buildDripInput(zone, sampleYard, { seed: 7 })
+				input: buildDripInput(zone, yard, { seed: 7 })
 			});
 	for (const station of lateralStations(stations, plan.sprinklers))
 		out.push({
 			label: `station ${station.id}`,
 			zone: null,
-			input: buildLateralInput(station, sampleYard, { seed: 7, manifold: plan.manifold })
+			input: buildLateralInput(station, yard, { seed: 7, manifold: plan.manifold })
 		});
 	return out;
 }
 
+/** The two yards this file prices, each with the inputs that route it. */
+const YARDS = [
+	['the sample yard', sampleYard, sampleZones],
+	['the Madrona yard', madronaYard, madronaZones]
+] as const;
+
 /** Whether a zone's emitters ARE the bed — the one shape worth sampling for. */
-function isEmitterField(zone: Hydrozone | null): boolean {
+function isEmitterField(yard: Yard, zone: Hydrozone | null): boolean {
 	return (
 		zone !== null &&
-		sampleYard.plots.some((plot) => plot.kind === 'bed' && zone.plotIds.includes(plot.id))
+		yard.plots.some((plot) => plot.kind === 'bed' && zone.plotIds.includes(plot.id))
 	);
 }
 
 /** Route one network the way the plan routes it: sampler for a field, deterministic for a run. */
-function routeLikeThePlan(zone: Hydrozone | null, input: DripInput): DripNetwork | null {
-	return isEmitterField(zone) ? solveDrip(input) : routeSupply(input);
+function routeLikeThePlan(
+	yard: Yard,
+	zone: Hydrozone | null,
+	input: DripInput
+): DripNetwork | null {
+	return isEmitterField(yard, zone) ? solveDrip(input) : routeSupply(input);
 }
 
 describe('the refinement pass and the score agree on a number', () => {
@@ -288,8 +302,14 @@ describe('the refinement pass and the score agree on a number', () => {
 		// improveSteiner reads its candidates straight off the standing tree
 		// rather than emitting a network for each one. Same terms, same number —
 		// and if the two ever part company, the note it wrote says so.
+		// Both yards, because since T-014-02 the direction-aware search lays a
+		// tree the refinement pass cannot improve on any of the SAMPLE yard's
+		// networks — there is no note to read there any more. The Madrona yard
+		// is still knotty enough that the pass buys something, which is what
+		// keeps this pin pinning a live number.
 		let checked = 0;
-		for (const { label, input } of sampleInputs()) {
+		const all = YARDS.flatMap(([, yard, zones]) => yardInputs(yard, zones));
+		for (const { label, input } of all) {
 			const greedy = routeSteiner(input);
 			expect(greedy, `${label}: greedy tree`).not.toBeNull();
 			const refined = improveSteiner(greedy!, input);
@@ -311,22 +331,34 @@ describe('the refinement pass and the score agree on a number', () => {
 	});
 });
 
-describe('the sample yard against the yard as it was priced', () => {
+describe('the yards against the yard as it was priced', () => {
 	it('cuts strictly fewer junctions than the control', { timeout: 600_000 }, () => {
+		// Both yards, added up. Since T-014-02 the direction-aware search reaches
+		// the same tree under either price list on every sample-yard network, so
+		// the sample yard alone no longer separates the two lists; the Madrona
+		// yard, with its keep-outs and its five valves, still does. Neither yard
+		// may go BACKWARDS, which is the part worth holding.
 		let shippedJunctions = 0,
 			controlJunctions = 0,
 			routed = 0;
-		for (const { label, zone, input } of sampleInputs()) {
-			const shipped = routeLikeThePlan(zone, input);
-			// The control is the same yard with every selector reading the price
-			// list this ticket replaced: `scoreNetwork`, 1.5 a tee, 1.5 a bend.
-			const control = routeLikeThePlan(zone, { ...input, selectBy: 'surveyor' });
-			expect(shipped, `${label}: routed`).not.toBeNull();
-			expect(control, `${label}: control routed`).not.toBeNull();
-			expect(validateNetwork(shipped!, input, sampleYard), label).toEqual([]);
-			shippedJunctions += shipped!.fittings.tees + shipped!.fittings.crosses;
-			controlJunctions += control!.fittings.tees + control!.fittings.crosses;
-			routed++;
+		for (const [name, yard, zones] of YARDS) {
+			let shippedHere = 0,
+				controlHere = 0;
+			for (const { label, zone, input } of yardInputs(yard, zones)) {
+				const shipped = routeLikeThePlan(yard, zone, input);
+				// The control is the same yard with every selector reading the price
+				// list T-014-01 replaced: `scoreNetwork`, 1.5 a tee, 1.5 a bend.
+				const control = routeLikeThePlan(yard, zone, { ...input, selectBy: 'surveyor' });
+				expect(shipped, `${name} ${label}: routed`).not.toBeNull();
+				expect(control, `${name} ${label}: control routed`).not.toBeNull();
+				expect(validateNetwork(shipped!, input, yard), `${name} ${label}`).toEqual([]);
+				shippedHere += shipped!.fittings.tees + shipped!.fittings.crosses;
+				controlHere += control!.fittings.tees + control!.fittings.crosses;
+				routed++;
+			}
+			expect(shippedHere, `${name}: no worse than the control`).toBeLessThanOrEqual(controlHere);
+			shippedJunctions += shippedHere;
+			controlJunctions += controlHere;
 		}
 		expect(routed).toBeGreaterThan(2);
 		expect(controlJunctions).toBeGreaterThan(0);

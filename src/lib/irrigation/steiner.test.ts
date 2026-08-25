@@ -185,6 +185,25 @@ function crossInput(over: Partial<DripInput> = {}): DripInput {
 	});
 }
 
+/**
+ * Two terminals sitting one row either side of the source's row, off to the
+ * east. Greedy runs one line out and tees the second off it; two straight runs
+ * off the source cost half a meter more tape and no cut at all, so this is the
+ * fixture where the refinement pass still has something to buy — and the
+ * second straight run hangs two bands deeper, which is what `maxBands` gets to
+ * refuse.
+ */
+function elbowInput(maxBands: number): DripInput {
+	return openInput(8, 5, {
+		source: { col: 4, row: 1 },
+		maxBands,
+		emitters: [
+			{ col: 6, row: 0 },
+			{ col: 6, row: 2 }
+		]
+	});
+}
+
 /** Every fixture in this file that routes at all, for the invariant sweeps. */
 function refinableInputs(): { label: string; input: DripInput }[] {
 	return [
@@ -229,16 +248,33 @@ describe('improveSteiner', () => {
 		expect(refined.tubingM).toBeCloseTo((10 - 1) * 1.0, 9);
 	});
 
-	it('beats the raw greedy tree on the cross, and says so in the notes', () => {
+	it('lays the cross as a spine and two rails in one pass, with nothing left to buy', () => {
+		// Before T-014-02 the turn-blind search spent 14.00 m here — four L's out
+		// of the middle, whichever corner was joined first getting the grid to
+		// itself — and the refinement pass bought that back down to 12.00 m. The
+		// direction-aware search lays the 12.00 m tree itself: one spine across
+		// the yard and a rail up each end, no bend anywhere on it. So there is
+		// nothing left for the refinement to find, and it hands the tree back.
 		const input = crossInput();
 		const greedy = routeSteiner(input)!;
 		const refined = improveSteiner(greedy, input);
-		expect(refined.tubingM).toBeLessThan(greedy.tubingM - 1e-9);
-		expect(greedy.tubingM).toBeCloseTo(14, 9); // four L's out of the middle
-		expect(refined.tubingM).toBeCloseTo(12, 9); // one spine and two rails
+		expect(greedy.tubingM).toBeCloseTo(12, 9);
+		expect(greedy.fittings).toEqual({ elbows: 0, tees: 2, crosses: 0 });
+		expect(refined).toEqual(greedy);
 		expect(validateNetwork(refined, input)).toEqual([]);
-		expect(refined.notes).toContain('refined: 14.00 m → 12.00 m');
+	});
+
+	it('says what it bought, and in which insertion order, when it does buy something', () => {
+		// The elbow fixture below: greedy tees a branch off a straight run where
+		// two straight runs off the source cost the installer less.
+		const input = elbowInput(6);
+		const greedy = routeSteiner(input)!;
+		const refined = improveSteiner(greedy, input);
+		expect(refined).not.toEqual(greedy);
+		expect(refined.notes.some((n) => n.startsWith('refined: '))).toBe(true);
+		expect(refined.notes.some((n) => n.startsWith('installer cost: '))).toBe(true);
 		expect(refined.notes.some((n) => n.startsWith('insertion-order duel:'))).toBe(true);
+		expect(validateNetwork(refined, input)).toEqual([]);
 	});
 
 	it('never lays more pipe than it was handed, and every tree it hands back validates', () => {
@@ -304,35 +340,29 @@ describe('improveSteiner', () => {
 	});
 
 	it('rejects a refinement that would outrun the band budget', () => {
-		// This spread lays 4.00 m either way, but the refined tree trades a tee
-		// for a straight run and costs the installer 9.40 against the greedy
-		// tree's 14.85 — while hanging its last terminal at band 8 where the
-		// greedy one stops at 7. Give the zone a budget of 7 and the saving is
-		// simply not available: the pass hands back the tree it was given,
-		// exactly as it does when there is nothing to save at all.
-		const spread = (maxBands: number): DripInput =>
-			openInput(7, 7, {
-				source: { col: 4, row: 4 },
-				maxBands,
-				emitters: [
-					{ col: 0, row: 1 },
-					{ col: 4, row: 1 },
-					{ col: 0, row: 2 }
-				]
-			});
-		const tight = spread(7);
+		// Two terminals a row either side of the source's own row. Greedy runs
+		// one line out and tees the second off it: 2.00 m, one tee, and its
+		// deepest cell at band 3. The installer would rather have two straight
+		// runs off the source — half a meter more tape, two swept bends and no
+		// cut at all, 7.75 against 10.15 — but the second of them hangs at band
+		// 5. Give the zone a budget of 4 and the saving is simply not available:
+		// the pass hands back the tree it was given, exactly as it does when
+		// there is nothing to save at all.
+		const tight = elbowInput(4);
 		const greedyTight = routeSteiner(tight)!;
 		const refinedTight = improveSteiner(greedyTight, tight);
-		expect(refinedTight, 'maxBands 7').toEqual(greedyTight);
+		expect(refinedTight, 'maxBands 4').toEqual(greedyTight);
+		expect(Math.max(...greedyTight.cells.map((c) => c.band))).toBe(3);
 		expect(validateNetwork(refinedTight, tight)).toEqual([]);
 
-		const roomy = spread(8);
+		const roomy = elbowInput(5);
 		const greedy = routeSteiner(roomy)!;
 		const refined = improveSteiner(greedy, roomy);
-		expect(greedy.tubingM).toBeCloseTo(4, 9);
-		expect(refined.tubingM).toBeCloseTo(4, 9);
+		expect(greedy.tubingM).toBeCloseTo(2, 9);
+		expect(refined.tubingM).toBeCloseTo(2.5, 9);
+		expect(refined.fittings).toEqual({ elbows: 2, tees: 0, crosses: 0 });
 		expect(installerScore(refined)).toBeLessThan(installerScore(greedy) - 1e-9);
-		expect(Math.max(...refined.cells.map((c) => c.band))).toBe(8);
+		expect(Math.max(...refined.cells.map((c) => c.band))).toBe(5);
 		expect(validateNetwork(refined, roomy)).toEqual([]);
 	});
 

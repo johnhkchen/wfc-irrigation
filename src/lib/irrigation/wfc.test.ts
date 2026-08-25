@@ -727,7 +727,12 @@ describe('the parallel-run price', () => {
 			// its tees, and the parallel-run term no longer moves which sample of
 			// it wins. A supply run is where doubling back is still the whole
 			// question, and it is where an installer would notice.
-			const input = sampleInputs().find(({ label }) => label === 'station z-back-s3')!.input;
+			//
+			// It is the biggest station rather than the smallest: since T-014-02
+			// the deterministic tree the sampler is shaped toward runs straighter,
+			// and on a run as short as z-back-s3 both arms now sample the same one
+			// pair. z-front-s1 is long enough that the penalty still decides.
+			const input = sampleInputs().find(({ label }) => label === 'station z-front-s1')!.input;
 			const priced = solveDrip({ ...input, tubingBound: Infinity })!;
 			const control = solveDrip({ ...input, tubingBound: Infinity, parallelRunPenalty: 0 })!;
 			expect(parallelRunPairs(priced)).toBeLessThan(parallelRunPairs(control));
