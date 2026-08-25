@@ -315,6 +315,47 @@ export interface DripRoute {
 	points: Vec2[];
 }
 
+/**
+ * One leg of a RETURN HEADER — the run that closes a looped ladder (T-020-03).
+ *
+ * A looped bed has a header at BOTH ends of its rows: every row is fed from
+ * two sides at once, so the worst path down it is half as long and carries
+ * half the flow. That is a genuinely better hydraulic shape, and it is also a
+ * LOOP — and a `DripNetwork` is a tree, which is what `validateNetwork`
+ * enforces cell by cell and what every band, parent and flow rollup in this
+ * folder rests on.
+ *
+ * So a looped network is modelled as the tree the validator already accepts
+ * (the open ladder: one header, rows hanging off it) plus this marked list of
+ * the return header's legs. The legs are PIPE — they are bought, they are
+ * drawn, they are dug, and they are priced into `installerScore` — but they
+ * carry no cells and no bands, so the band walk never sees them and the tree
+ * contract is untouched. Where the pressure they buy is spent is
+ * `worstPathLossKPa` (feed-point.ts), which prices a closed row as fed from
+ * both ends.
+ *
+ * `from` and `to` name the cells the leg's two ends fall in, exactly as
+ * {@link DripRoute} does, so a consumer walking the network's cells can find
+ * the leg that lands on one.
+ */
+export interface ClosureSegment {
+	from: { col: number; row: number };
+	to: { col: number; row: number };
+	/** The leg as it is laid, `from` end first. */
+	points: Vec2[];
+	/** What it lays, meters — the arc of `points`, not a cell count. */
+	lengthM: number;
+	/**
+	 * Elbows this leg buys: the corners it turns, plus the CLOSING fitting at
+	 * either end of the return header, where the run stops and turns into the
+	 * outermost row. Every leg names only the joints no earlier leg has already
+	 * bought, so the list adds up without double counting.
+	 */
+	elbows: number;
+	/** Tees this leg buys: one at every row end the return header passes. */
+	tees: number;
+}
+
 /** A solved drip network for one zone. */
 export interface DripNetwork {
 	zoneId: string;
@@ -343,7 +384,38 @@ export interface DripNetwork {
 	 * one place the choice is made.
 	 */
 	routes?: DripRoute[];
+	/**
+	 * The return header that closes this network into a looped ladder, leg by
+	 * leg — see {@link ClosureSegment}. Absent on every open layout, which is
+	 * every layout this planner laid before T-020-03, and a reader that does
+	 * not know about loops simply never sees one.
+	 */
+	closureSegments?: ClosureSegment[];
 	fittings: { elbows: number; tees: number; crosses: number };
+	/**
+	 * Set where this network is a WANDERING LINE (wandering.ts): one continuous
+	 * coil from the valve, walked plant to plant, with a button dripper punched
+	 * in at each stop rather than a uniform lattice of outlets over the bed.
+	 *
+	 * It is the discriminator the layers downstream need, and there is nothing
+	 * else in a `DripNetwork` that says it: the parts list buys drippers instead
+	 * of tape outlets, the drawing names the line "drip line, drippers at
+	 * plants", and the counts here are what a reader is owed about a layout
+	 * whose whole claim is that it costs no fittings. Absent on every other
+	 * network, and every reader treats absent as "the layout it always was".
+	 */
+	wanderingLine?: {
+		/** Plants the line itself stops at, in the order water reaches them. */
+		visits: number;
+		/** Button drippers punched in altogether — one or two per plant. */
+		drippers: number;
+		/** Plants reached by a short 6 mm spur because the coil could not bend into them. */
+		spurs: number;
+		/** How many branches the tour was laid as; 1 is the shipped shape. */
+		branches: number;
+		/** Tees the pressure-and-length ladder earned by splitting the tour: `branches - 1`. */
+		earnedTees: number;
+	};
 	/** Solver attempts consumed (restarts + samples). */
 	attempts: number;
 	notes: string[];

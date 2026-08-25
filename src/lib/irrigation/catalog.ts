@@ -45,6 +45,26 @@ export function pickHeadModel(shortDimM: number): HeadModel {
 export const EMITTER_LPH = 4;
 
 /**
+ * The BUTTON DRIPPER a wandering line punches in at each plant, liters/hour.
+ *
+ * The same pressure-compensating button {@link EMITTER_LPH} already names —
+ * this is a second name for it rather than a second number, said in the words
+ * the plant-by-plant layout uses (wandering.ts): a plant gets drippers, a bed
+ * gets outlets, and both are this piece of hardware.
+ */
+export const DRIPPER_LPH = EMITTER_LPH;
+
+/**
+ * The most button drippers one plant is given: **two**.
+ *
+ * One dripper on a shrub, a pair on a tree — that is the whole low-volume
+ * guidance, and it is what `PLANT_FLOW_LPH` below is written in. A plant
+ * thirstier than two buttons wants a bubbler flooding a basin, which is a
+ * different piece of hardware and a different layout.
+ */
+export const MAX_DRIPPERS_PER_PLANT = 2;
+
+/**
  * Emitter/dripline spacing by soil, meters. Water spreads sideways in clay and
  * straight down in sand, so sandy soil needs tighter spacing.
  */

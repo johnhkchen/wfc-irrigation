@@ -34,6 +34,7 @@ import type {
 } from './components';
 import { DEVICE_CATALOG, POINT_EMITTER_REGULATOR_KPA, controlZoneKit } from './components';
 import type { SourceSpec } from './components';
+import { DRIPPER_LPH } from './catalog';
 import type { DripCell, DripNetwork, Hydrozone, PlotKind, Vec2, Yard } from './types';
 import { E, emitterFlowLph, N, S, W } from './types';
 import { angleOfDeg, dist, distToSegment, normDeg, pointInRing } from './geometry';
@@ -315,6 +316,7 @@ export function materialize(
 	}
 
 	// Devices, by the plot the emitter cell's center falls in.
+	const wandering = net.wanderingLine !== undefined;
 	const zonePlots = yard.plots.filter((p) => zone.plotIds.includes(p.id));
 	const kindAt = (p: Vec2): PlotKind | null => {
 		for (const plot of zonePlots) if (pointInRing(p, plot.ring)) return plot.kind;
@@ -336,7 +338,7 @@ export function materialize(
 		let kind: DeviceKind;
 		if (override) kind = override.kind;
 		else if (plotKind === 'tree-well') kind = 'bubbler';
-		else if (plotKind === 'bed') kind = 'inline-tape';
+		else if (plotKind === 'bed') kind = wandering ? 'emitter-pc' : 'inline-tape';
 		else kind = 'emitter-pc';
 		const flowLph = override
 			? override.flowLph
@@ -345,18 +347,26 @@ export function materialize(
 				: emitterFlowLph(net, cell);
 
 		// A point emitter jumps off the lateral on a short ¼″ stub; bubblers and
-		// tape sit on the line itself.
+		// tape sit on the line itself. So does a BUTTON DRIPPER on a wandering
+		// line — it is a barb pushed through the wall of the coil where the coil
+		// already stops at the plant, which is the whole reason that layout buys
+		// no fittings.
 		let parent = host;
 		let pos = at;
-		if (kind === 'emitter-pc') {
+		if (kind === 'emitter-pc' && !wandering) {
 			const stubDir = stubDirection(cell, parentDirOf(cell));
 			pos = [at[0] + DC[stubDir] * FEEDER_STUB_M, at[1] + DR[stubDir] * FEEDER_STUB_M];
 			parent = addSegment('feeder-6mm', at, pos, FEEDER_STUB_M, host);
 		}
 
-		const ref: DripPartRef = { kind: 'device', id: `dev-${devices.length + 1}` };
-		devices.push({ id: ref.id, kind, at: pos, flowLph });
-		edges.push({ child: ref, parent });
+		// One cell, one dripper — unless the plant asked for two, and then the
+		// parts list buys two, because two buttons at one shrub is two buttons.
+		const count = wandering && !override ? Math.max(1, Math.round(flowLph / DRIPPER_LPH)) : 1;
+		for (let k = 0; k < count; k++) {
+			const ref: DripPartRef = { kind: 'device', id: `dev-${devices.length + 1}` };
+			devices.push({ id: ref.id, kind, at: pos, flowLph: flowLph / count });
+			edges.push({ child: ref, parent });
+		}
 	}
 
 	// Tape wants 55 kPa and cannot survive the point-emitter regulator, so one
