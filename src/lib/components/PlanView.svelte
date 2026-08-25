@@ -29,6 +29,7 @@
 	import type { HeadworksPart, TapDeltaRow, TapWall } from '#lib';
 	import { Planner, plantable } from '../planner.svelte.ts';
 	import { PLANTING_GLYPHS, PLANTING_LABELS } from '../planting.ts';
+	import CardSlot from './CardSlot.svelte';
 	import HeadworksStrip from './HeadworksStrip.svelte';
 	import PipeRun from './PipeRun.svelte';
 
@@ -287,31 +288,53 @@
 	);
 
 	function onPlantingClick(event: MouseEvent): void {
-		const rect = (event.currentTarget as SVGImageElement).getBoundingClientRect();
+		const layer = event.currentTarget as SVGImageElement;
+		const rect = layer.getBoundingClientRect();
 		const [w, h] = yard.size;
-		planner.pickPatchAt([
-			((event.clientX - rect.left) / rect.width) * w,
-			((event.clientY - rect.top) / rect.height) * h
-		]);
+		planner.pickPatchAt(
+			[
+				((event.clientX - rect.left) / rect.width) * w,
+				((event.clientY - rect.top) / rect.height) * h
+			],
+			layer
+		);
 	}
 
 	/** Enter on the layer picks whatever the pointer is over. */
 	function onPlantingKeydown(event: KeyboardEvent): void {
 		if ((event.key === 'Enter' || event.key === ' ') && hover) {
 			event.preventDefault();
-			planner.pickPatchAt(hover);
+			planner.pickPatchAt(hover, event.currentTarget as Element);
 		}
 	}
 
 	function onPatchKeydown(event: KeyboardEvent, index: number): void {
 		if (event.key === 'Enter' || event.key === ' ') {
 			event.preventDefault();
-			planner.pickPatch(labelled[index]);
+			planner.pickPatch(labelled[index], event.currentTarget as Element);
 		}
 	}
 
-	/** The part of the assembly at the tap whose card is open. */
-	let pickedPart: HeadworksPart | null = $state.raw(null);
+	/**
+	 * Where a part of the assembly stands in plan meters — the strip is laid in
+	 * its own units, and the card has to hang beside the glyph as drawn.
+	 */
+	function partAt(part: HeadworksPart): Vec2 {
+		const { origin, unitM } = planner.headworksPlacement;
+		return [origin[0] + part.at[0] * unitM, origin[1] + part.at[1] * unitM];
+	}
+
+	/** The part of the assembly at the tap whose card is open, if that is the card. */
+	const pickedPart: HeadworksPart | null = $derived.by(() => {
+		const card = planner.card;
+		if (card?.kind !== 'part') return null;
+		return planner.headworks.parts.find((part) => part.id === card.id) ?? null;
+	});
+
+	/** Open a part's card, or put it away again if it was the one showing. */
+	function pickPart(part: HeadworksPart, opener: Element): void {
+		planner.toggleCard({ kind: 'part', id: part.id, at: partAt(part) }, opener);
+	}
 
 	/**
 	 * The panel the assembly sits on, plan meters. It is a drawn object rather
@@ -481,6 +504,13 @@
 	/** Escape drops the box being drawn, then puts the tool down. */
 	function onWindowKeydown(event: KeyboardEvent): void {
 		if (event.key !== 'Escape' || preview) return;
+		// The card is the topmost thing on the surface, so it goes first. (Its
+		// own handler catches Escape while focus is inside it; this is the same
+		// key pressed from anywhere else on the page.)
+		if (planner.cardOpen) {
+			planner.closeCard();
+			return;
+		}
 		if (draw) {
 			draw = null;
 			return;
@@ -558,6 +588,36 @@
 		planner.toggleTool('move-tap');
 	}
 
+	/**
+	 * What the one floating card is showing right now, resolved down to the
+	 * words and the spot on the plan it hangs beside. Null is a calm surface.
+	 *
+	 * The comparison card is held back while the pipe is still being laid: until
+	 * the solve lands it would be comparing the old plan with itself, and a card
+	 * that says "nothing changed" and then changes its mind is worse than no
+	 * card at all.
+	 */
+	const card = $derived.by(() => {
+		const open = preview ? null : planner.card;
+		if (!open) return null;
+		if (open.kind === 'part') {
+			const part = pickedPart;
+			return part ? { kind: 'part' as const, label: part.label, at: partAt(part) } : null;
+		}
+		if (open.kind === 'patch') {
+			const patch = planner.pickedPatch;
+			return patch
+				? {
+						kind: 'patch' as const,
+						label: `${PLANTING_LABELS[patch.class]} — what could grow here`,
+						at: patch.center
+					}
+				: null;
+		}
+		if (!planner.tapDelta || planner.busy) return null;
+		return { kind: 'tap-delta' as const, label: 'What moving the tap did', at: null };
+	});
+
 	/** One figure of the comparison, signed, so a saving reads as a saving. */
 	function signed(row: TapDeltaRow): string {
 		const n = row.unit === 'each' ? Math.round(row.delta) : Math.round(row.delta * 10) / 10;
@@ -584,7 +644,7 @@
 				class="clay-chip tool"
 				aria-pressed={planner.tool === 'keep-out'}
 				aria-label="Keep out — {KEEP_OUT_TIP}"
-				title={KEEP_OUT_TIP}
+				title={planner.cardOpen ? undefined : KEEP_OUT_TIP}
 				onclick={() => planner.toggleTool('keep-out')}
 			>
 				Keep out
@@ -593,7 +653,7 @@
 				class="clay-chip tool"
 				aria-pressed={planner.tool === 'move-tap'}
 				aria-label="Move the tap — {MOVE_TAP_TIP}"
-				title={MOVE_TAP_TIP}
+				title={planner.cardOpen ? undefined : MOVE_TAP_TIP}
 				onclick={() => planner.toggleTool('move-tap')}
 			>
 				Move the tap
@@ -754,7 +814,7 @@
 							aria-label="{PLANTING_LABELS[patch.class]} — read this patch"
 							aria-pressed={planner.pickedPatchId === patch.id}
 							pointer-events={planner.tool === 'keep-out' ? 'none' : 'auto'}
-							onclick={() => planner.pickPatch(patch)}
+							onclick={(event) => planner.pickPatch(patch, event.currentTarget as Element)}
 							onkeydown={(event) => onPatchKeydown(event, i)}
 						>
 							<circle cx={patch.center[0]} cy={patch.center[1]} r="0.55" fill="transparent" />
@@ -1125,6 +1185,7 @@
 					onclick={() => planner.toggleTool('move-tap')}
 					onkeydown={onTapKeydown}
 				>
+					{#if !planner.cardOpen}<title>{MOVE_TAP_TIP}</title>{/if}
 					{@render tapGlyph()}
 				</g>
 			{/if}
@@ -1169,8 +1230,9 @@
 					<HeadworksStrip
 						works={planner.headworks}
 						picked={pickedPart?.id ?? null}
+						tooltips={!planner.cardOpen}
 						zoneColor={(zoneId) => planner.zoneColor(zoneId).hex}
-						onpick={(part) => (pickedPart = part)}
+						onpick={pickPart}
 					/>
 				</g>
 			{/if}
@@ -1195,23 +1257,26 @@
 			<div class="busy clay-chip" role="status">Laying pipe…</div>
 		{/if}
 
-		{#if !preview && planner.pickedPatch}
-			<aside class="patch-card clay-surface">
-				<p class="note">
-					<span class="glyph-chip" aria-hidden="true"
-						>{PLANTING_GLYPHS[planner.pickedPatch.class]}</span
-					>{planner.pickedPatchNote}
-				</p>
-				<button
-					class="clay-button clay-button--soft close"
-					onclick={() => (planner.pickedPatchId = null)}>Close</button
-				>
-			</aside>
-		{/if}
-
-		{#if pickedPart}
-			<aside class="part-card clay-surface" aria-live="polite">
-				<div class="words">
+		<!--
+			The one floating card. Whatever the plan has to say at length says it
+			here, one thing at a time — see CardSlot for where it lands and how it
+			behaves while it is up.
+		-->
+		{#if card}
+			<CardSlot
+				label={card.label}
+				at={card.at}
+				size={yard.size}
+				opener={planner.cardOpener}
+				onclose={() => planner.closeCard()}
+			>
+				{#if card.kind === 'patch' && planner.pickedPatch}
+					<p class="note">
+						<span class="glyph-chip" aria-hidden="true"
+							>{PLANTING_GLYPHS[planner.pickedPatch.class]}</span
+						>{planner.pickedPatchNote}
+					</p>
+				{:else if card.kind === 'part' && pickedPart}
 					<p class="what">
 						<span class="glyph-chip" aria-hidden="true">{pickedPart.glyph}</span>{pickedPart.label}
 					</p>
@@ -1225,28 +1290,7 @@
 					{:else}
 						<p class="line">Not a line of its own on the parts list — it comes with the kit.</p>
 					{/if}
-				</div>
-				<button class="clay-button clay-button--soft close" onclick={() => (pickedPart = null)}
-					>Close</button
-				>
-			</aside>
-		{/if}
-
-		<!--
-			The right-hand column: what the last move did, over what the plan cannot
-			reach. One column rather than two opposite corners, so a short board
-			never stacks one card on top of the other. The column itself is not a
-			target — only the cards in it are.
-		-->
-		<div class="stack">
-			<!--
-			What the move did. Held back while the pipe is still being laid: until
-			the solve lands this would be comparing the old plan with itself, and a
-			card that says "nothing changed" and then changes its mind is worse than
-			no card at all.
-		-->
-			{#if !preview && planner.tapDelta && !planner.busy}
-				<aside class="tap-card clay-surface" role="status" aria-live="polite">
+				{:else if card.kind === 'tap-delta' && planner.tapDelta}
 					<p class="what">{planner.tapDelta.sentence}</p>
 					{#if planner.tapNote}
 						<p class="note">{planner.tapNote}</p>
@@ -1259,26 +1303,27 @@
 							</div>
 						{/each}
 					</dl>
-					<button
-						class="clay-button clay-button--soft close"
-						onclick={() => planner.dismissTapDelta()}>Close</button
-					>
-				</aside>
-			{/if}
+				{/if}
+			</CardSlot>
+		{/if}
 
-			{#if !preview && planner.blockedNotes.length > 0}
-				<aside class="blocked-card clay-surface" role="status" aria-live="polite">
-					<p class="what">No pipe can get there</p>
-					<ul>
-						{#each planner.blockedNotes as note (note)}
-							<li>{note}</li>
-						{/each}
-					</ul>
-				</aside>
-			{/if}
-		</div>
+		<!--
+			What the marking costs: ground a zone waters that no trench can reach.
+			It steps aside while a card is up — the card is what you just asked
+			for, and two things floating over the yard is one too many.
+		-->
+		{#if !preview && !planner.cardOpen && planner.blockedNotes.length > 0}
+			<aside class="blocked-card clay-surface" role="status" aria-live="polite">
+				<p class="what">No pipe can get there</p>
+				<ul>
+					{#each planner.blockedNotes as note (note)}
+						<li>{note}</li>
+					{/each}
+				</ul>
+			</aside>
+		{/if}
 
-		{#if readout}
+		{#if readout && !planner.cardOpen}
 			<div class="readout clay-chip" style="left: {readout.px + 14}px; top: {readout.py + 14}px">
 				<strong>{readout.name}</strong>
 				<span>{readout.water}</span>
@@ -1369,68 +1414,68 @@
 		dominant-baseline: central;
 	}
 
-	.patch-card {
-		position: absolute;
-		left: 0.6rem;
-		bottom: 0.6rem;
-		display: flex;
-		align-items: flex-start;
-		gap: 0.75rem;
-		max-width: min(26rem, calc(100% - 1.2rem));
-		padding: 0.75rem 0.9rem;
-	}
-	.patch-card .note {
-		margin: 0;
-		font-size: 0.92rem;
-		line-height: 1.45;
-		color: var(--clay-ink);
-	}
-	.glyph-chip {
-		margin-right: 0.4em;
-		font-size: 1.05em;
-	}
-	.patch-card .close {
-		flex: none;
-		padding: 0.3em 0.8em;
-		font-size: 0.8rem;
-	}
-
 	/*
-	 * Top-left, and drawn before the hover readout in the markup — so the
-	 * readout that follows the pointer over the tap always paints on top of
-	 * this card, never under it.
+	 * What goes inside the one floating card (CardSlot). The slot itself owns
+	 * where it lands and its Close button; these are the words in it.
 	 */
-	.part-card {
-		position: absolute;
-		left: 0.6rem;
-		top: 0.6rem;
-		display: flex;
-		align-items: flex-start;
-		gap: 0.75rem;
-		max-width: min(28rem, calc(100% - 1.2rem));
-		padding: 0.7rem 0.9rem;
-	}
-	.part-card .what {
+	.what {
 		margin: 0;
 		font-size: 0.92rem;
 		font-weight: 700;
 		line-height: 1.4;
 		color: var(--clay-ink);
 	}
-	.part-card .line {
+	.note {
+		margin: 0;
+		font-size: 0.9rem;
+		line-height: 1.45;
+		color: var(--clay-ink);
+	}
+	.what + .note {
+		margin-top: 0.3rem;
+		font-size: 0.82rem;
+		color: var(--clay-ink-soft);
+	}
+	.line {
 		margin: 0.25rem 0 0;
 		font-size: 0.82rem;
 		line-height: 1.4;
 		color: var(--clay-ink-soft);
 	}
-	.part-card .line strong {
+	.line strong {
 		color: var(--clay-ink);
 	}
-	.part-card .close {
-		flex: none;
-		margin-left: auto;
-		padding: 0.3em 0.8em;
-		font-size: 0.8rem;
+	.glyph-chip {
+		margin-right: 0.4em;
+		font-size: 1.05em;
+	}
+
+	/* The five figures a tap move changes, each on its own pressed pill. */
+	dl {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.3rem 0.5rem;
+		margin: 0.55rem 0 0;
+	}
+	dl div {
+		display: flex;
+		align-items: baseline;
+		gap: 0.35em;
+		border-radius: var(--clay-radius-pill);
+		padding: 0.15em 0.7em;
+		background: var(--clay-surface-raised);
+		box-shadow: var(--clay-shadow-pressed);
+	}
+	dt {
+		font-size: 0.76rem;
+		color: var(--clay-ink-soft);
+	}
+	dd {
+		margin: 0;
+		font-size: 0.82rem;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+		color: var(--clay-ink);
 	}
 
 	/* The plan's own toolbar — what a click on the board does. */
@@ -1506,79 +1551,12 @@
 		stroke-width: 3px;
 	}
 
-	/*
-	 * The right-hand column. Down the right so the parts card and the patch card
-	 * keep the left; see-through between the cards, so the plan under the gap
-	 * still answers the pointer.
-	 */
-	.stack {
+	/* What the marking costs: ground a zone waters that no trench can reach. */
+	.blocked-card {
 		position: absolute;
 		right: 0.6rem;
 		top: 0.6rem;
-		bottom: 0.6rem;
-		display: flex;
-		flex-direction: column;
-		justify-content: space-between;
-		gap: 0.6rem;
 		max-width: min(24rem, calc(100% - 1.2rem));
-		pointer-events: none;
-	}
-	.stack > * {
-		pointer-events: auto;
-	}
-
-	/* What the move did — the top of that column. */
-	.tap-card {
-		padding: 0.7rem 0.9rem;
-	}
-	.tap-card .what {
-		margin: 0;
-		font-size: 0.9rem;
-		font-weight: 700;
-		line-height: 1.4;
-		color: var(--clay-ink);
-	}
-	.tap-card .note {
-		margin: 0.3rem 0 0;
-		font-size: 0.82rem;
-		line-height: 1.4;
-		color: var(--clay-ink-soft);
-	}
-	.tap-card dl {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.3rem 0.5rem;
-		margin: 0.55rem 0 0;
-	}
-	.tap-card dl div {
-		display: flex;
-		align-items: baseline;
-		gap: 0.35em;
-		border-radius: var(--clay-radius-pill);
-		padding: 0.15em 0.7em;
-		background: var(--clay-surface-raised);
-		box-shadow: var(--clay-shadow-pressed);
-	}
-	.tap-card dt {
-		font-size: 0.76rem;
-		color: var(--clay-ink-soft);
-	}
-	.tap-card dd {
-		margin: 0;
-		font-size: 0.82rem;
-		font-weight: 700;
-		font-variant-numeric: tabular-nums;
-		color: var(--clay-ink);
-	}
-	.tap-card .close {
-		margin-top: 0.6rem;
-		padding: 0.3em 0.8em;
-		font-size: 0.8rem;
-	}
-
-	/* What the marking costs: ground a zone waters that no trench can reach. */
-	.blocked-card {
-		margin-top: auto;
 		padding: 0.7rem 0.9rem;
 	}
 	.blocked-card .what {

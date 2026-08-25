@@ -190,6 +190,29 @@ export function plantable(plot: Plot): boolean {
 	return TARGET_MM_PER_WEEK[plot.kind] > 0;
 }
 
+/**
+ * The one thing the plan may float over itself.
+ *
+ * A card is always about something you can see on the plan, so it carries
+ * where that something sits (plan meters) and the slot hangs the card beside
+ * it. `tap-delta` is the exception with nothing to point at — the move it is
+ * pricing has already happened — so it docks in a corner instead.
+ */
+export type PlanCard =
+	| { kind: 'part'; id: string; at: Vec2 }
+	| { kind: 'patch'; id: number; at: Vec2 }
+	| { kind: 'tap-delta' };
+
+/** What a card is about, when it is about something with a name. */
+const cardId = (card: PlanCard): string | number | null => ('id' in card ? card.id : null);
+
+/** The same card again — the second click on a glyph, not a different one. */
+const sameCard = (a: PlanCard | null, b: PlanCard): boolean =>
+	a !== null && a.kind === b.kind && cardId(a) === cardId(b);
+
+/** Anything that can hand focus back — an SVG glyph as readily as a button. */
+type Opener = Element & { focus?: () => void };
+
 export class Planner {
 	/**
 	 * The ground being planned. Swapped wholesale by `setYard` when a plan is
@@ -210,6 +233,72 @@ export class Planner {
 	 * fence off a piece that belongs to no plot.
 	 */
 	tool = $state<PlanTool>('select');
+
+	/**
+	 * The one floating card the plan is showing, or null for a calm surface.
+	 * Every card on the plan goes through this slot, so opening one always puts
+	 * the last one away — see `openCard`.
+	 */
+	card = $state.raw<PlanCard | null>(null);
+
+	/** Whether anything is floating over the plan right now. */
+	cardOpen: boolean = $derived(this.card !== null);
+
+	/**
+	 * What was clicked to open the card. Kept off the reactive graph on purpose
+	 * — it is a handle to hand focus back to when the card closes, not state
+	 * anything paints from.
+	 */
+	#opener: Opener | null = null;
+
+	/** The glyph or button the open card came from, for the slot's own use. */
+	get cardOpener(): Opener | null {
+		return this.#opener;
+	}
+
+	/**
+	 * Show a card. Whatever was open goes away first — one card at a time is the
+	 * whole point of the slot — and the thing that opened this one is remembered
+	 * so closing can hand focus back to it.
+	 */
+	openCard(card: PlanCard, opener?: Opener | null): void {
+		this.#clearCard();
+		this.card = card;
+		this.#opener = opener ?? null;
+	}
+
+	/** Click a glyph whose card is already open: put it away instead. */
+	toggleCard(card: PlanCard, opener?: Opener | null): void {
+		if (sameCard(this.card, card)) this.closeCard();
+		else this.openCard(card, opener);
+	}
+
+	/** Put the card away and give focus back to whatever opened it. */
+	closeCard(): void {
+		if (!this.card) return;
+		const opener = this.#opener;
+		this.#clearCard();
+		if (opener?.isConnected) opener.focus?.();
+	}
+
+	/** Put a card away only if it is that kind — the layer going out, say. */
+	closeCardOf(kind: PlanCard['kind']): void {
+		if (this.card?.kind === kind) this.closeCard();
+	}
+
+	/**
+	 * Empty the slot, and undo what the card standing in it was holding open.
+	 * The tap comparison is the only card with anything behind it: putting it
+	 * away is what "I have read this" means, so the before-snapshot goes too.
+	 */
+	#clearCard(): void {
+		if (this.card?.kind === 'tap-delta') {
+			this.tapBefore = null;
+			this.tapNote = null;
+		}
+		this.card = null;
+		this.#opener = null;
+	}
 
 	/**
 	 * Where the tap was before the last move, and what the plan cost there.
@@ -555,7 +644,7 @@ export class Planner {
 		for (const zone of this.zones) this.colorIndex[zone.id] = this.#nextColor++;
 		this.#nextZoneNum = 1;
 		this.selectedPlotId = null;
-		this.pickedPatchId = null;
+		this.closeCard();
 		this.tapBefore = null;
 		this.tapNote = null;
 		this.#targetRaster = null;
@@ -609,7 +698,7 @@ export class Planner {
 
 	toggleLayer(key: 'heads' | 'pipes' | 'drip' | 'water' | 'plants'): void {
 		this.layers[key] = !this.layers[key];
-		if (key === 'plants' && !this.layers.plants) this.pickedPatchId = null;
+		if (key === 'plants' && !this.layers.plants) this.closeCardOf('patch');
 	}
 
 	// -----------------------------------------------------------------------
@@ -623,8 +712,12 @@ export class Planner {
 	 */
 	plantingSeed = $state(1);
 
-	/** Which patch the card is talking about, by its stable cell id. */
-	pickedPatchId = $state<number | null>(null);
+	/**
+	 * Which patch the card is talking about, by its stable cell id. It reads
+	 * off the shared card slot rather than keeping a second copy: the patch is
+	 * picked exactly while its card is the one showing.
+	 */
+	pickedPatchId: number | null = $derived(this.card?.kind === 'patch' ? this.card.id : null);
 
 	/**
 	 * The planting itself, laid off the current soil clock and planting seed.
@@ -672,22 +765,23 @@ export class Planner {
 	});
 
 	/** Click the plan while the planting is showing: pick the patch under it. */
-	pickPatchAt(point: Vec2): void {
+	pickPatchAt(point: Vec2, opener?: Opener | null): void {
 		const map = this.patchMap;
 		if (!map) return;
 		const patch = patchAtPoint(map, point);
-		this.pickedPatchId = patch && patch.id !== this.pickedPatchId ? patch.id : null;
+		if (patch) this.pickPatch(patch, opener);
+		else this.closeCardOf('patch');
 	}
 
 	/** Pick a patch outright — the plan's own glyph buttons use this. */
-	pickPatch(patch: Patch): void {
-		this.pickedPatchId = this.pickedPatchId === patch.id ? null : patch.id;
+	pickPatch(patch: Patch, opener?: Opener | null): void {
+		this.toggleCard({ kind: 'patch', id: patch.id, at: patch.center }, opener);
 	}
 
 	/** New planting seed, new arrangement. No pipe moves. */
 	reshufflePlanting(): void {
 		this.plantingSeed += 1;
-		this.pickedPatchId = null;
+		this.closeCardOf('patch');
 	}
 
 	// -----------------------------------------------------------------------
@@ -770,13 +864,21 @@ export class Planner {
 		const spot = snapTap(this.yard, at);
 		this.tool = 'select';
 		if (dist(spot.at, this.yard.poc) < 1e-6) return;
+		// The last card goes away without handing focus anywhere: the pointer is
+		// on the yard, and the comparison card takes focus for itself.
+		this.#clearCard();
 		this.tapBefore = { at: this.yard.poc, tally: this.tally };
 		this.tapNote = spot.note ?? null;
 		this.#editYard({ ...this.yard, poc: spot.at });
+		this.card = { kind: 'tap-delta' };
 	}
 
 	/** Put the comparison card away. The tap stays where it was put. */
 	dismissTapDelta(): void {
+		if (this.card?.kind === 'tap-delta') {
+			this.closeCard();
+			return;
+		}
 		this.tapBefore = null;
 		this.tapNote = null;
 	}

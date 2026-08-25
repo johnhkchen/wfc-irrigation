@@ -219,3 +219,105 @@ describe('why a drip zone came back empty', () => {
 		expect(dripTroubleNote('Fence bed', null)).toContain('try Reshuffle, or move the tap');
 	});
 });
+
+describe('one card at a time', () => {
+	/** A stand-in for the glyph that opened a card: something focus can land on. */
+	function glyph(): HTMLButtonElement {
+		const button = document.createElement('button');
+		document.body.append(button);
+		return button;
+	}
+
+	it('shows one card, and the next one puts the last away', () => {
+		const planner = new Planner();
+		expect(planner.card).toBeNull();
+		expect(planner.cardOpen).toBe(false);
+
+		planner.openCard({ kind: 'part', id: 'timer', at: [1, 2] });
+		expect(planner.card).toEqual({ kind: 'part', id: 'timer', at: [1, 2] });
+
+		planner.openCard({ kind: 'patch', id: 7, at: [3, 4] });
+		expect(planner.card).toEqual({ kind: 'patch', id: 7, at: [3, 4] });
+		expect(planner.cardOpen).toBe(true);
+	});
+
+	it('clicking the same glyph again puts its card away', () => {
+		const planner = new Planner();
+		planner.toggleCard({ kind: 'part', id: 'timer', at: [1, 2] });
+		planner.toggleCard({ kind: 'part', id: 'timer', at: [1, 2] });
+		expect(planner.card).toBeNull();
+
+		planner.toggleCard({ kind: 'part', id: 'timer', at: [1, 2] });
+		planner.toggleCard({ kind: 'part', id: 'backflow', at: [2, 2] });
+		expect(planner.card).toEqual({ kind: 'part', id: 'backflow', at: [2, 2] });
+	});
+
+	it('hands focus back to whatever opened the card', () => {
+		const planner = new Planner();
+		const opener = glyph();
+		planner.openCard({ kind: 'part', id: 'timer', at: [1, 2] }, opener);
+		expect(planner.cardOpener).toBe(opener);
+
+		opener.blur();
+		planner.closeCard();
+		expect(document.activeElement).toBe(opener);
+		expect(planner.cardOpener).toBeNull();
+		opener.remove();
+	});
+
+	it('does not go looking for an opener that has left the page', () => {
+		const planner = new Planner();
+		const opener = glyph();
+		planner.openCard({ kind: 'part', id: 'timer', at: [1, 2] }, opener);
+		opener.remove();
+		planner.closeCard(); // the glyph is gone; closing is still just closing
+		expect(planner.card).toBeNull();
+	});
+
+	it('picks a patch through the same slot, and puts it away with the layer', () => {
+		const planner = new Planner();
+		planner.pickPatch({ id: 7, class: 'meadow', cells: 40, center: [3, 4] } as never);
+		expect(planner.pickedPatchId).toBe(7);
+		expect(planner.card).toEqual({ kind: 'patch', id: 7, at: [3, 4] });
+
+		planner.toggleLayer('plants'); // on
+		planner.toggleLayer('plants'); // and off again
+		expect(planner.card).toBeNull();
+		expect(planner.pickedPatchId).toBeNull();
+	});
+
+	it('closeCardOf leaves a card of another kind alone', () => {
+		const planner = new Planner();
+		planner.openCard({ kind: 'part', id: 'timer', at: [1, 2] });
+		planner.closeCardOf('patch');
+		expect(planner.card).toEqual({ kind: 'part', id: 'timer', at: [1, 2] });
+	});
+
+	it('a tap move takes the slot, and closing it is dismissing the comparison', async () => {
+		const planner = new Planner();
+		await laid();
+		planner.openCard({ kind: 'part', id: 'timer', at: [1, 2] });
+
+		planner.moveTap([0.6, 0.4]);
+		await laid();
+		expect(planner.card).toEqual({ kind: 'tap-delta' });
+		expect(planner.tapDelta).not.toBeNull();
+
+		planner.closeCard();
+		expect(planner.card).toBeNull();
+		expect(planner.tapBefore).toBeNull();
+		expect(planner.tapDelta).toBeNull();
+	});
+
+	it('opening another card while the comparison is up puts the comparison away', async () => {
+		const planner = new Planner();
+		await laid();
+		planner.moveTap([6, 3]);
+		await laid();
+		expect(planner.tapNote).toBe(SUPPLY_STUB_NOTE);
+
+		planner.openCard({ kind: 'part', id: 'timer', at: [1, 2] });
+		expect(planner.tapDelta).toBeNull();
+		expect(planner.tapNote).toBeNull();
+	});
+});

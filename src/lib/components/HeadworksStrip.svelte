@@ -19,6 +19,7 @@
 		works,
 		picked = null,
 		highlightStation,
+		tooltips = true,
 		zoneColor,
 		onpick
 	}: {
@@ -27,10 +28,19 @@
 		picked?: string | null;
 		/** Ring the valve of this timer slot — what a station card points at. */
 		highlightStation?: number;
+		/**
+		 * Whether a glyph may show its own hover tooltip. Off while a card is
+		 * open: the card already says more than the tooltip would, and two
+		 * things talking at once is the thing the card slot exists to stop.
+		 */
+		tooltips?: boolean;
 		/** The zone palette, when the caller has one; ink otherwise. */
 		zoneColor?: (zoneId: string) => string;
-		/** Click, hover or Enter on a glyph. Absent means the strip is a picture. */
-		onpick?: (part: HeadworksPart | null) => void;
+		/**
+		 * Click or Enter on a glyph, with the glyph itself so the caller can hand
+		 * focus back to it. Absent means the strip is a picture, not a control.
+		 */
+		onpick?: (part: HeadworksPart, opener: Element) => void;
 	} = $props();
 
 	/** Side of a glyph box, strip units — one box is one unit by definition. */
@@ -62,7 +72,7 @@
 	function onKeydown(event: KeyboardEvent, part: HeadworksPart): void {
 		if (event.key === 'Enter' || event.key === ' ') {
 			event.preventDefault();
-			onpick?.(picked === part.id ? null : part);
+			onpick?.(part, event.currentTarget as Element);
 		}
 	}
 </script>
@@ -162,6 +172,11 @@
 		{@const on = picked === part.id}
 		{@const ringed = part.kind === 'valve' && part.station === highlightStation}
 		{#if onpick}
+			<!--
+				A glyph opens its card on a real ask — a click, or Enter. Hover and
+				focus only show the part's name, because a card that opens itself
+				under the pointer steals the surface from the card already up.
+			-->
 			<g
 				class="part live"
 				class:on
@@ -170,11 +185,10 @@
 				tabindex="0"
 				aria-label={part.label}
 				aria-pressed={on}
-				onclick={() => onpick(part)}
+				onclick={(event) => onpick(part, event.currentTarget as Element)}
 				onkeydown={(event) => onKeydown(event, part)}
-				onpointerenter={() => onpick(part)}
-				onfocus={() => onpick(part)}
 			>
+				{#if tooltips}<title>{part.label}</title>{/if}
 				{@render box(part, on, ringed)}
 			</g>
 		{:else}
