@@ -1,0 +1,7 @@
+{
+  "disposition": "note",
+  "reason": null,
+  "criterion_quote": "madrona byte-identical",
+  "evidence_citation": "src/lib/irrigation/grain.test.ts",
+  "summary": "Madrona's plan hash moves because the twist term the same decision keeps changes which candidate wins the open-versus-looped duel; measured, forcing TWIST_COST to 0 returns all four fixture plans to their pre-grain hashes and disabling the tie-break moves none, so routing itself lays exactly what it laid before the grain existed."
+}
