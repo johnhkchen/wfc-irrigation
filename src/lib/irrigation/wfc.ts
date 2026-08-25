@@ -31,6 +31,8 @@ import { elevationAt } from './terrain';
 import { tautNote, withTautMeters } from './taut';
 import { improveSteiner, routeSteiner } from './steiner';
 import type { PortalGate } from './portals';
+import type { PipeClass } from './components';
+import { bandExcessKPa } from './feed-point';
 
 export interface DripInput {
 	zoneId: string;
@@ -133,6 +135,24 @@ export interface DripInput {
 	 * judged a tree by the same rules whether it was gated or not.
 	 */
 	portals?: PortalGate;
+}
+
+/**
+ * What a network is fed at, and in what, so its PRESSURE can be priced as well
+ * as its pipe (T-016-02).
+ *
+ * Deliberately not a field of {@link DripInput}. The deterministic router's
+ * refinement pass judges candidate trees with an incremental score of its own
+ * that never builds a network to ask, and a term needing a whole tree walked
+ * cannot live there. So pressure is asked of a FINISHED layout, by the caller
+ * choosing between finished layouts — the feed-point pass in feed-choice.ts —
+ * and the router below it keeps optimizing the pipe.
+ */
+export interface PressureContext {
+	/** The pipe class the run is laid in. */
+	cls: PipeClass;
+	/** Pressure at the network's source, kPa. */
+	inletKPa: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -451,7 +471,8 @@ function pricedScore(
 	net: DripNetwork,
 	prices: PriceList,
 	parallelPenalty: number,
-	openGround?: Uint8Array
+	openGround?: Uint8Array,
+	pressure?: PressureContext
 ): number {
 	const t = tallyNetwork(net, openGround);
 	return (
@@ -463,8 +484,24 @@ function pricedScore(
 		prices.kinkPair * t.kinkPairs +
 		prices.nonEmitter * t.nonEmitter +
 		prices.depth * t.deepest +
-		parallelPenalty * parallelRunPairs(net)
+		parallelPenalty * parallelRunPairs(net) +
+		pressurePenalty(net, pressure)
 	);
+}
+
+/**
+ * What a layout's UNEVENNESS costs, in meters of tubing: {@link
+ * PRESSURE_PENALTY} for every kPa its devices are further apart in pressure
+ * than the even-watering band allows, and nothing at all while it is inside
+ * that band.
+ *
+ * Zero without a {@link PressureContext}, and zero for every network already
+ * watering evenly — so this term only ever speaks up about the layout it has
+ * something to say about.
+ */
+function pressurePenalty(net: DripNetwork, pressure?: PressureContext): number {
+	if (!pressure) return 0;
+	return PRESSURE_PENALTY * bandExcessKPa(net, { cls: pressure.cls }, pressure.inletKPa);
 }
 
 /**
@@ -544,6 +581,14 @@ export const DEPTH_WEIGHT = 0.05;
  * did. {@link DEPTH_WEIGHT} × the deepest band is a tiebreak-scale nudge
  * toward shallower trees.
  *
+ * Since T-016-02 there is one more term, and it is the only one that is not
+ * about hardware: {@link PRESSURE_PENALTY} × the kPa by which the layout's
+ * device pressures are further apart than the even-watering band allows
+ * (feed-point.ts `bandExcessKPa`). It is zero without a `pressure` context and
+ * zero for every layout already inside the band, so it changes nothing about
+ * the runs it has nothing to say about — and where it does speak up, a tee
+ * that pays for itself in pressure finally reads as the bargain it is.
+ *
  * The one term that does not survive: `scoreNetwork`'s 0.3 per non-emitting
  * pipe cell. It is a second, quieter charge for laying pipe on top of
  * `tubingM`, and with fittings priced honestly it only muddies what a meter
@@ -553,10 +598,25 @@ export const DEPTH_WEIGHT = 0.05;
 export function installerScore(
 	net: DripNetwork,
 	parallelPenalty = PARALLEL_RUN_PENALTY,
-	openGround?: Uint8Array
+	openGround?: Uint8Array,
+	pressure?: PressureContext
 ): number {
-	return pricedScore(net, INSTALLER_PRICES, parallelPenalty, openGround);
+	return pricedScore(net, INSTALLER_PRICES, parallelPenalty, openGround, pressure);
 }
+
+/**
+ * What a kPa of unevenness costs, in meters of tubing: **1.5**.
+ *
+ * The band is `ZONE_VARIATION_FRACTION` (hydraulic-audit.ts) of what a zone's devices see on
+ * average, and everything inside it is free — a layout watering evenly owes
+ * nothing here. Past it the charge is deliberately steep enough to buy the
+ * fitting that fixes it: at 1.5 a kPa, six kPa of excess spread pays for a
+ * {@link TEE_COST} tee, which is about what teeing into the middle of a long
+ * run saves on any lateral long enough for the question to come up. Below
+ * that, a tee still loses — and it should, because a tee nobody's pressure
+ * needed is a tee nobody should cut.
+ */
+export const PRESSURE_PENALTY = 1.5;
 
 /**
  * What everything but the pipe costs, in meters of tubing. Two of these exist
