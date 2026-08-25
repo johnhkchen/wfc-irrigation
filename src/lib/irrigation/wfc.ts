@@ -22,18 +22,24 @@
  * odd-parity offsets that can never reach the source.
  */
 import type { DripCell, DripNetwork, GridSpec, Hydrozone, Vec2, Yard } from './types';
-import { E, N, S, W } from './types';
+import { E, emitterFlowLph, N, S, W } from './types';
 import { EMITTER_LPH, EMITTER_SPACING_M, MAX_RUN_M } from './catalog';
+import { TAPE_SPEC } from './components';
 import { dist, makeRng, pointInRing, ringCentroid } from './geometry';
+import { diggableMask, isDiggable } from './keep-out';
 import { elevationAt } from './terrain';
-import { tapeHeaderAnchor } from './tape';
 
 export interface DripInput {
 	zoneId: string;
 	grid: GridSpec; // over the whole yard
 	passable: Uint8Array; // row-major r*cols+c; 1 = tubing may occupy
 	source: { col: number; row: number };
-	emitters: Array<{ col: number; row: number }>; // cells that MUST be pipe, flagged emitter
+	/**
+	 * Cells that MUST be pipe, flagged emitter. `lph` overrides `emitterLph`
+	 * for that one cell — an in-bed cell is a dripline outlet, a tree well a
+	 * point emitter — and rides through to `DripCell.emitterLph`.
+	 */
+	emitters: Array<{ col: number; row: number; lph?: number }>;
 	maxBands: number;
 	emitterLph: number;
 	/**
@@ -163,9 +169,45 @@ const BLANK_WEIGHT = 20;
 function maskWeight(mask: number): number {
 	const p = popc4(mask);
 	if (p === 1) return 4;
-	if (p === 2) return mask === (N | S) || mask === (E | W) ? 3 : 1.5;
+	// Straight continuation is strongly preferred over turning (14:1): poly
+	// runs want long straight pulls, and staircase zigzags read as noise on
+	// the plan. Turns still happen wherever constraints demand them.
+	if (p === 2) return mask === (N | S) || mask === (E | W) ? 7 : 0.5;
 	if (p === 3) return 0.5;
 	return 0.1;
+}
+
+const isElbowMask = (m: number | undefined): boolean =>
+	m !== undefined && popc4(m) === 2 && m !== (N | S) && m !== (E | W);
+
+/**
+ * Cost of a solved network, lower is better. Turns are priced like the real
+ * hardware: a lone 90° turn in poly is a swept bend (cheap but not free), a
+ * tee is a fitting, and two CONNECTED turn cells are a staircase kink — poly
+ * can't zigzag at cell scale without fittings, so kinked pairs cost extra on
+ * top of their elbows. Exported so tests re-derive the exact same number.
+ */
+export function scoreNetwork(net: DripNetwork): number {
+	const { cols } = net.grid;
+	let elbows = 0,
+		tees = 0,
+		crosses = 0,
+		nonEmitter = 0,
+		kinkPairs = 0;
+	const connOf = new Map<number, number>();
+	for (const c of net.cells) connOf.set(c.row * cols + c.col, c.connections);
+	for (const c of net.cells) {
+		const p = popc4(c.connections);
+		if (isElbowMask(c.connections)) elbows++;
+		else if (p === 3) tees++;
+		else if (p === 4) crosses++;
+		if (!c.emitter) nonEmitter++;
+		if (isElbowMask(c.connections)) {
+			if (c.connections & E && isElbowMask(connOf.get(c.row * cols + c.col + 1))) kinkPairs++;
+			if (c.connections & S && isElbowMask(connOf.get((c.row + 1) * cols + c.col))) kinkPairs++;
+		}
+	}
+	return net.tubingM + 1.5 * elbows + 1.5 * tees + 3 * crosses + 2 * kinkPairs + 0.3 * nonEmitter;
 }
 
 const popcnt32 = (x: number): number => {
@@ -235,46 +277,29 @@ export function buildDripInput(
 	const grid: GridSpec = { origin: [0, 0], cellM, cols, rows };
 	const center = (c: number, r: number): Vec2 => [(c + 0.5) * cellM, (r + 0.5) * cellM];
 
-	const solid = yard.plots.filter((p) => p.kind === 'structure' || p.kind === 'paving');
-	const passable = new Uint8Array(cols * rows);
-	for (let r = 0; r < rows; r++)
-		for (let c = 0; c < cols; c++) {
-			const p = center(c, r);
-			passable[r * cols + c] = solid.some((s) => pointInRing(p, s.ring)) ? 0 : 1;
-		}
+	// What may be dug is not this module's call: keep-out.ts owns it, so the
+	// house, the paving, a flagged plot and a standalone keep-out all land here
+	// as one mask.
+	const passable = diggableMask(grid, yard);
 
-	const emitterSet = new Set<number>();
+	// Every required cell, with what it will discharge. A bed — raised or at
+	// grade — gets its whole in-bed lattice at the soil's emitter spacing, so
+	// the serpentine dripline comes out of the solver rather than a template;
+	// those cells run as inline dripline, one 2.2 Lph outlet per cell.
+	const emitterLphAt = new Map<number, number>();
 	for (const plot of yard.plots) {
 		if (!zone.plotIds.includes(plot.id)) continue;
-		if (plot.kind === 'bed' && (plot.raisedCm ?? 0) > 0) {
-			// A raised bed is laid out in tape (tape.ts), not solved cell by cell:
-			// the rows are already decided by the bed's long axis. All the solver
-			// owes it is supply, so the whole bed collapses to ONE required cell —
-			// the in-bed cell nearest where the header connects.
-			const anchor = tapeHeaderAnchor(plot, yard);
-			let best = -1,
-				bestD = Infinity;
-			for (let r = 0; r < rows; r++)
-				for (let c = 0; c < cols; c++) {
-					const p = center(c, r);
-					if (!pointInRing(p, plot.ring)) continue;
-					const d = dist(p, anchor);
-					if (d < bestD) {
-						bestD = d;
-						best = r * cols + c;
-					}
-				}
-			if (best >= 0) emitterSet.add(best);
-		} else if (plot.kind === 'bed') {
+		if (plot.kind === 'bed') {
 			for (let r = 0; r < rows; r++)
 				for (let c = 0; c < cols; c++)
-					if (pointInRing(center(c, r), plot.ring)) emitterSet.add(r * cols + c);
+					if (pointInRing(center(c, r), plot.ring))
+						emitterLphAt.set(r * cols + c, TAPE_SPEC.emitterLph);
 		} else if (plot.kind === 'tree-well') {
 			const ctr = ringCentroid(plot.ring);
 			for (let r = 0; r < rows; r++)
 				for (let c = 0; c < cols; c++) {
 					const i = r * cols + c;
-					if (passable[i] && dist(center(c, r), ctr) <= 0.55) emitterSet.add(i);
+					if (passable[i] && dist(center(c, r), ctr) <= 0.55) emitterLphAt.set(i, EMITTER_LPH);
 				}
 		}
 	}
@@ -293,9 +318,9 @@ export function buildDripInput(
 		}
 	const source = srcI >= 0 ? { col: srcI % cols, row: (srcI / cols) | 0 } : { col: 0, row: 0 };
 
-	const emitters = [...emitterSet]
+	const emitters = [...emitterLphAt.keys()]
 		.sort((a, b) => a - b)
-		.map((i) => ({ col: i % cols, row: (i / cols) | 0 }));
+		.map((i) => ({ col: i % cols, row: (i / cols) | 0, lph: emitterLphAt.get(i)! }));
 
 	const input: DripInput = {
 		zoneId: zone.id,
@@ -359,11 +384,14 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	if (!passable[srcI]) return null;
 
 	const emitterFlag = new Uint8Array(n);
+	/** Per-cell discharge, 0 = "use the network default" (see DripCell.emitterLph). */
+	const emitterLph = new Float64Array(n);
 	for (const e of input.emitters) {
 		if (!inGrid(e.col, e.row)) return null;
 		const i = e.row * cols + e.col;
 		if (!passable[i]) return null; // must be pipe but cannot be
 		emitterFlag[i] = 1;
+		if (e.lph !== undefined && e.lph !== input.emitterLph) emitterLph[i] = e.lph;
 	}
 
 	// -- Pre-check: BFS from the source over passable cells.
@@ -594,7 +622,8 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 				row: (i / cols) | 0,
 				connections: TILE_MASK[t],
 				band: wdist[i] + TILE_OFF[t],
-				emitter: emitterFlag[i] === 1
+				emitter: emitterFlag[i] === 1,
+				...(emitterLph[i] > 0 ? { emitterLph: emitterLph[i] } : {})
 			});
 		}
 
@@ -650,7 +679,6 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 			if (!c.emitter) nonEmitter++;
 		}
 		const tubingM = (bits / 2) * cellM;
-		const score = tubingM + 0.5 * elbows + tees + 2 * crosses + 0.3 * nonEmitter;
 		const net: DripNetwork = {
 			zoneId: input.zoneId,
 			grid,
@@ -662,7 +690,7 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 			attempts: 0,
 			notes: pruned > 0 ? [`pruned ${pruned} dead-end cells`] : []
 		};
-		return { score, net };
+		return { score: scoreNetwork(net), net };
 	};
 
 	// -- Attempt loop: restart on contradiction, collect samples, keep the best.
@@ -726,8 +754,8 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	net.notes = [
 		`grid ${cols}x${rows} @ ${cellM} m; working region ${workCells}/${n} cells (corridor margin ${CORRIDOR_MARGIN} around source->emitter BFS paths)`,
 		`samples ${solutions.length}/${samples} in ${attempts} attempts`,
-		`score ${best.score.toFixed(2)} (worst sample ${worst.score.toFixed(2)}); score = tubingM + 0.5*elbows + tees + 2*crosses + 0.3*non-emitter pipe cells`,
-		`heuristics: bands limited to [bfs, bfs+${OFFS - 1}]; forced-pipe cells collapse first (farthest from source first, so chains grow emitter->source), then free cells by min-domain with ascending-BFS tie-break; shape weights blank 20 / end 4 / straight 3 / elbow 1.5 / tee 0.5 / cross 0.1, uniform over parent+band within a shape`
+		`score ${best.score.toFixed(2)} (worst sample ${worst.score.toFixed(2)}); score = tubingM + 1.5*elbows + 1.5*tees + 3*crosses + 2*kinked elbow pairs + 0.3*non-emitter pipe cells`,
+		`heuristics: bands limited to [bfs, bfs+${OFFS - 1}]; forced-pipe cells collapse first (farthest from source first, so chains grow emitter->source), then free cells by min-domain with ascending-BFS tie-break; shape weights blank 20 / end 4 / straight 7 / elbow 0.5 / tee 0.5 / cross 0.1, uniform over parent+band within a shape`
 	];
 	if (pcw)
 		net.notes.push(
@@ -770,11 +798,23 @@ const orInto = (dst: Uint32Array, src: Uint32Array): void => {
 // validateNetwork — rechecks everything from first principles.
 // ---------------------------------------------------------------------------
 
-export function validateNetwork(net: DripNetwork, input: DripInput): string[] {
+/**
+ * Recheck a solved network against the input it claims to satisfy.
+ *
+ * Pass `yard` to also re-ask keep-out.ts where digging is allowed, cell by
+ * cell, instead of trusting `input.passable`. That catches a mask built from
+ * the wrong yard as well as pipe laid on ground the mask already forbade.
+ */
+export function validateNetwork(net: DripNetwork, input: DripInput, yard?: Yard): string[] {
 	const v: string[] = [];
 	const { cols, rows, cellM } = input.grid;
+	const origin = input.grid.origin;
 	const inGrid = (c: number, r: number): boolean =>
 		Number.isInteger(c) && Number.isInteger(r) && c >= 0 && c < cols && r >= 0 && r < rows;
+	const cellCenter = (c: number, r: number): Vec2 => [
+		origin[0] + (c + 0.5) * cellM,
+		origin[1] + (r + 0.5) * cellM
+	];
 
 	if (net.grid.cols !== cols || net.grid.rows !== rows || net.grid.cellM !== cellM)
 		v.push('network grid does not match input grid');
@@ -797,6 +837,8 @@ export function validateNetwork(net: DripNetwork, input: DripInput): string[] {
 		}
 		byIdx.set(i, cell);
 		if (!input.passable[i]) v.push(`${label} sits on an impassable cell`);
+		else if (yard && !isDiggable(cellCenter(cell.col, cell.row), yard))
+			v.push(`${label} sits on ground that may not be dug`);
 		if (!Number.isInteger(cell.connections) || cell.connections < 1 || cell.connections > 15)
 			v.push(`${label} has invalid connections mask ${cell.connections}`);
 		if (!Number.isInteger(cell.band) || cell.band < 0 || cell.band > input.maxBands)
@@ -869,10 +911,21 @@ export function validateNetwork(net: DripNetwork, input: DripInput): string[] {
 		const cell = byIdx.get(e.row * cols + e.col);
 		if (!cell) v.push(`emitter (${e.col},${e.row}) carries no pipe`);
 		else if (!cell.emitter) v.push(`emitter (${e.col},${e.row}) is not flagged as an emitter`);
+		else if (emitterFlowLph(net, cell) !== (e.lph ?? net.emitterLph))
+			v.push(
+				`emitter (${e.col},${e.row}) discharges ${emitterFlowLph(net, cell)} Lph, the input asked for ${e.lph ?? net.emitterLph}`
+			);
 	}
-	for (const [i, cell] of byIdx)
+	for (const [i, cell] of byIdx) {
 		if (cell.emitter && !emitterIdx.has(i))
 			v.push(`cell (${cell.col},${cell.row}) is flagged emitter but is not an input emitter`);
+		if (!cell.emitter && cell.emitterLph !== undefined)
+			v.push(`cell (${cell.col},${cell.row}) carries no emitter but names a discharge`);
+		if (cell.emitterLph !== undefined && !(cell.emitterLph > 0))
+			v.push(
+				`cell (${cell.col},${cell.row}) discharges ${cell.emitterLph} Lph, which is not a flow`
+			);
+	}
 
 	// Explicit BFS over pipe edges: everything reachable, edges == cells - 1.
 	if (src) {

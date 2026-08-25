@@ -15,7 +15,6 @@
 
 import type { Terrain } from './terrain';
 import type { RegimeFit } from './regime';
-import type { TapeLayout } from './tape';
 
 export type Vec2 = readonly [number, number];
 
@@ -36,6 +35,14 @@ export interface Plot {
 	 * at grade.
 	 */
 	raisedCm?: number;
+	/**
+	 * "Never trench here", said out loud rather than guessed from `kind`. A
+	 * deck is off limits forever; a paving slab might be sleeved one day. Set
+	 * it on any plot — a corner of lawn kept clear for a future pool counts
+	 * just as much as the patio. See `isDiggable` in keep-out.ts, which is the
+	 * only place this flag is read.
+	 */
+	keepOut?: boolean;
 }
 
 export type SoilTexture = 'sand' | 'loam' | 'clay';
@@ -91,6 +98,13 @@ export interface Yard {
 	 * to worry about".
 	 */
 	terrain?: Terrain;
+	/**
+	 * Places nothing may be trenched through that are not a plot at all — the
+	 * septic field, the neighbor's tree roots, the strip the utility company
+	 * keeps clear. Plain rings, no name and no kind; anything with a name and
+	 * a kind is a plot carrying `keepOut` instead.
+	 */
+	keepOuts?: Ring[];
 	soil: SoilTexture;
 }
 
@@ -207,6 +221,24 @@ export interface DripCell {
 	band: number;
 	/** True if this cell hosts a drip emitter. */
 	emitter: boolean;
+	/**
+	 * What this emitter discharges, liters/hour, when it differs from the
+	 * network's default `emitterLph` — an in-bed cell is a dripline outlet
+	 * (2.2 Lph) where a tree well is a point emitter. Decided once, in
+	 * `buildDripInput`, which is the only layer that knows which plot a cell
+	 * sits in; everything downstream reads it through `emitterFlowLph`.
+	 * Absent means "the network default", so a hand-built cell stays valid.
+	 */
+	emitterLph?: number;
+}
+
+/**
+ * What one emitter cell puts out, liters/hour — the single answer every
+ * consumer (analysis, stations, materialization) reads, so the heatmap, the
+ * valve draw and the parts list can never disagree about the same dripper.
+ */
+export function emitterFlowLph(net: DripNetwork, cell: DripCell): number {
+	return cell.emitterLph ?? net.emitterLph;
 }
 
 /** A solved drip network for one zone. */
@@ -284,11 +316,5 @@ export interface IrrigationPlan {
 	zones: Hydrozone[];
 	sprinklers: SprinklerLayout[];
 	dripNets: DripNetwork[];
-	/**
-	 * Raised beds laid out in straight tape rows (tape.ts) rather than solved
-	 * cell by cell. Optional so a hand-built plan stays a valid plan; `buildPlan`
-	 * always sets it, empty when no bed in the plan is raised.
-	 */
-	tapes?: TapeLayout[];
 	report: WaterReport;
 }
