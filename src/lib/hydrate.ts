@@ -13,6 +13,11 @@
  * implementations that have to be kept in step — they are one run of one piece
  * of code, stopped in different places. `hydrate.test.ts` pins that.
  *
+ * Since T-018-02 the steps do not have to be generated HERE, either: hand in
+ * {@link HydrationHooks.steps} and they arrive from a worker instead
+ * (`solve.ts`), one `postMessage` at a time. Same commits, same stages, same
+ * order — the orchestrator below cannot tell, which is the point.
+ *
  * Nothing here is Svelte, and nothing here is DOM: the yielding itself arrives
  * from outside as {@link HydrationHooks.breathe}, the way `profile.ts` takes
  * its clock. A test hands in `() => Promise.resolve()` and the whole thing
@@ -20,6 +25,7 @@
  */
 import { planSteps } from './irrigation/plan.ts';
 import type { PlanCommit, PlanOptions, PlanStep } from './irrigation/plan.ts';
+import type { PlanSteps } from './solve-protocol.ts';
 import type { Hydrozone, IrrigationPlan, Yard } from './irrigation/types.ts';
 
 /**
@@ -91,6 +97,17 @@ export interface HydrationHooks {
 	 * was swapped — in which case it stops where it is and commits nothing more.
 	 */
 	cancelled?(): boolean;
+	/**
+	 * Where the stages come from. Left off, they come from {@link planSteps}
+	 * right here, which is the T-018-01 path and what every test drives.
+	 *
+	 * A worker is the other source (T-018-02): `solve.ts` hands in a reader
+	 * whose `next()` resolves as each stage lands over a `postMessage`. That is
+	 * the ONLY difference between solving on the thread and solving off it —
+	 * everything below this line, the commits and the stages and the painting,
+	 * is the same code either way, which is what stops the two from drifting.
+	 */
+	steps?: PlanSteps;
 }
 
 /** The default breathe: one macrotask, and nothing about a screen. */
@@ -110,18 +127,23 @@ export async function hydratePlan(
 	hooks: HydrationHooks = {}
 ): Promise<IrrigationPlan | null> {
 	const breathe = hooks.breathe ?? macrotask;
-	const steps = planSteps(yard, zones, opts);
+	const steps: PlanSteps = hooks.steps ?? planSteps(yard, zones, opts);
+	/** Nothing more is wanted from the source — it may be a worker. */
+	const stop = (): null => {
+		steps.stop?.();
+		return null;
+	};
 
 	for (;;) {
-		if (hooks.cancelled?.()) return null;
-		const next = steps.next();
+		if (hooks.cancelled?.()) return stop();
+		const next = await steps.next();
 		if (next.done) {
 			// The generator's last yield IS the finished plan, so by the time it
 			// returns the page is already showing everything the plan holds. All
 			// that is left is the derived work the stages below unlock.
 			for (const stage of ['plants', 'settled'] as const) {
 				await breathe(null);
-				if (hooks.cancelled?.()) return null;
+				if (hooks.cancelled?.()) return stop();
 				hooks.stage?.(stage);
 			}
 			return next.value;
