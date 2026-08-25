@@ -171,7 +171,14 @@ describe('materialize over the sample yard', () => {
 			const laid = system.segments
 				.filter((s) => s.class === 'lateral-13mm')
 				.reduce((sum, s) => sum + s.lengthM, 0);
-			expect(Math.abs(laid - dripNet.tubingM), `${dripNet.zoneId} tubing`).toBeLessThan(1e-6);
+			// Taut, not rectilinear (T-015-03): what is laid is the pulled-taut
+			// length of every run, which is never more than the grid's own
+			// cell-to-cell count and is less wherever a staircase collapsed.
+			expect(laid, `${dripNet.zoneId} tubing`).toBeGreaterThan(0);
+			expect(laid, `${dripNet.zoneId} tubing`).toBeLessThanOrEqual(dripNet.tubingM + 1e-6);
+			expect(laid, `${dripNet.zoneId} tubing`).toBeGreaterThanOrEqual(
+				(dripNet.tautM ?? dripNet.tubingM) - 1e-6
+			);
 
 			expect(system.devices.length, `${dripNet.zoneId} devices`).toBeGreaterThan(0);
 			for (const d of system.devices) {

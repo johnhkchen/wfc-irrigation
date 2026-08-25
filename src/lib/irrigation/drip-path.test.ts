@@ -104,9 +104,11 @@ describe('dripDrawing', () => {
 		expect(drawing.fittings).toEqual([]);
 	});
 
-	it('keeps a staircase square, with a fitting dot per turn', () => {
-		// Two turn cells back to back: the tubing cannot make that, so both
-		// corners stay elbows — the same call bends.ts makes for the parts list.
+	it('draws a staircase as the diagonal it always was', () => {
+		// Two turn cells back to back are not two corners the tubing has to
+		// make — they are the grid's way of writing a diagonal. Since T-015-03
+		// the run is pulled taut inside its own cells first, so the picture is
+		// one straight leg with nothing to buy and nothing to round.
 		const drawing = dripDrawing(
 			net([
 				[0, 0, E],
@@ -117,10 +119,13 @@ describe('dripDrawing', () => {
 		);
 
 		expect(sweeps(drawing.runs.map((r) => r.d).join(' '))).toBe(0);
-		expect(drawing.fittings.map(([x, y]) => [Number(x.toFixed(3)), Number(y.toFixed(3))])).toEqual([
-			[0.6, 0.2],
-			[0.6, 0.6]
-		]);
+		expect(drawing.fittings).toEqual([]);
+		expect(drawing.runs).toHaveLength(1);
+		expect(drawing.runs[0].points).toHaveLength(4); // still covers four cells
+		expect(drawing.runs[0].taut).toHaveLength(2);
+		expect(drawing.runs[0].taut[0]).toEqual([0.2, 0.2]);
+		expect(drawing.runs[0].taut[1][0]).toBeCloseTo(1.0, 9);
+		expect(drawing.runs[0].taut[1][1]).toBeCloseTo(0.6, 9);
 	});
 
 	it('never rounds a turn the source cell sits on — that is the kit', () => {
@@ -199,7 +204,12 @@ describe('dripDrawing', () => {
 		const elbows = materialize(solved!, zone, sampleYard).fittings.filter(
 			(f) => f.kind === 'elbow'
 		);
-		expect(dripDrawing(solved!).fittings).toHaveLength(elbows.length);
+		// Same yard on both sides: materialize samples keep-outs when it pulls a
+		// run taut, and a drawing that skipped them would round corners the
+		// parts list still buys.
+		expect(dripDrawing(solved!, undefined, undefined, sampleYard).fittings).toHaveLength(
+			elbows.length
+		);
 	});
 
 	it('covers every laid cell exactly once across the runs', () => {

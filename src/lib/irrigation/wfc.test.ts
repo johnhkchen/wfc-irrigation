@@ -10,6 +10,7 @@ import {
 	STEEP_WEIGHT,
 	TRUNK_WEIGHT,
 	TUBING_BOUND,
+	laidM,
 	buildDripInput,
 	dripTrouble,
 	installerScore,
@@ -751,7 +752,10 @@ describe('adaptive sampling against the Steiner bound', () => {
 			const net = solveDrip(input);
 			expect(net, `${label}: solved`).not.toBeNull();
 			expect(validateNetwork(net!, input, sampleYard), label).toEqual([]);
-			expect(net!.tubingM / baseline!.tubingM, `${label}: tubing ratio`).toBeLessThanOrEqual(
+			// Taut meters on BOTH sides (T-015-03): the bound is a ratio between
+			// two networks measured the same way, and both are measured the way
+			// they are laid rather than the way the grid stepped them out.
+			expect(laidM(net!) / laidM(baseline!), `${label}: tubing ratio`).toBeLessThanOrEqual(
 				TUBING_BOUND + 1e-9
 			);
 		}
@@ -763,11 +767,11 @@ describe('adaptive sampling against the Steiner bound', () => {
 		const bound = net.notes.find((n) => n.startsWith('tubing bound'));
 		expect(bound).toBeDefined();
 		const m = bound!.match(
-			/tubing bound 1\.25x the greedy tree = ([\d.]+) m; shipped ([\d.]+) m at ratio ([\d.]+) after (\d+) samples in (\d+)\/(\d+) attempts/
+			/tubing bound 1\.25x the greedy tree = ([\d.]+) m of taut pipe; shipped ([\d.]+) m at ratio ([\d.]+) after (\d+) samples in (\d+)\/(\d+) attempts/
 		);
 		expect(m, bound).not.toBeNull();
 		const [boundM, shipped, ratio, samples, used, budget] = m!.slice(1).map(Number);
-		expect(shipped).toBeCloseTo(net.tubingM, 2);
+		expect(shipped).toBeCloseTo(laidM(net), 2);
 		expect(shipped).toBeLessThanOrEqual(boundM + 1e-9);
 		expect(ratio).toBeLessThanOrEqual(TUBING_BOUND + 1e-9);
 		expect(samples).toBeGreaterThan(0);

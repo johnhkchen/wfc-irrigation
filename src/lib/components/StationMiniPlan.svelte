@@ -97,7 +97,7 @@
 				return {
 					stationId: lateral.stationId,
 					own: lateral.stationId === station.id,
-					drawing: dripDrawing(net, undefined, LATERAL_PIPE_CLASS),
+					drawing: dripDrawing(net, undefined, LATERAL_PIPE_CLASS, yard),
 					risers: lateral.heads.flatMap((feed) => {
 						const head = headById.get(feed.headId);
 						if (!head) return [];
@@ -125,7 +125,7 @@
 		return runs.map((run, i) => ({
 			key: `${run.fromId}->${run.toId}`,
 			own: upto >= 0 && i <= upto,
-			drawing: dripDrawing(run.net!, undefined, MAINLINE_PIPE_CLASS)
+			drawing: dripDrawing(run.net!, undefined, MAINLINE_PIPE_CLASS, yard)
 		}));
 	});
 </script>

@@ -259,17 +259,29 @@ const emptyPlan = (): IrrigationPlan => ({
 });
 
 describe('materialize over a staircase run', () => {
-	it('keeps the elbows, notes the kink, and buys no swept bends', () => {
+	// Since T-015-03 a staircase does not survive materialization: the three
+	// turn cells are one junction-to-junction run, the taut pass pulls it to the
+	// diagonal it was always drawing, and a diagonal has no corners to kink. The
+	// kink rules themselves are unchanged — see the `applyBendRules` cases
+	// above, which is where a chain that DOES survive is still priced.
+	it('pulls the staircase taut, so there is nothing left to kink', () => {
 		const system = materialize(staircase, stairZone, bareYard);
 
-		expect(system.fittings.filter((f) => f.kind === 'elbow')).toHaveLength(3);
+		expect(system.fittings).toHaveLength(0);
 		expect(system.bends).toBe(0);
-		expect(system.notes).toHaveLength(1);
-		// The chain is named by its most upstream turn — cell (1,0)'s center.
-		expect(system.notes[0]).toBe(kinkNote([0.6, 0.2], 3));
+		expect(system.notes).toHaveLength(0);
+
+		// One straight leg, source cell centre to emitter cell centre.
+		const laterals = system.segments.filter((s) => s.class === 'lateral-13mm');
+		expect(laterals).toHaveLength(1);
+		expect(laterals[0].from).toEqual([0.2, 0.2]);
+		expect(laterals[0].to).toEqual([1.0, 1.0]);
+		expect(laterals[0].lengthM).toBeCloseTo(Math.hypot(0.8, 0.8), 9);
+		// The staircase billed 1.6 m for a 1.13 m diagonal — 41% long.
+		expect(laterals[0].lengthM).toBeLessThan(staircase.tubingM);
 
 		const bom = billOfMaterials(emptyPlan(), [system]);
-		expect(bom.find((l) => l.item === 'elbow')?.quantity).toBe(3);
+		expect(bom.find((l) => l.item === 'elbow')).toBeUndefined();
 		expect(bom.find((l) => l.item === 'swept bends in poly')).toBeUndefined();
 	});
 });

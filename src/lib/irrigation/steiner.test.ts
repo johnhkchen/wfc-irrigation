@@ -4,6 +4,7 @@ import {
 	buildDripInput,
 	INSTALLER_SCORE_TERMS,
 	installerScore,
+	laidM,
 	PARALLEL_RUN_PENALTY,
 	validateNetwork
 } from './wfc';
@@ -418,13 +419,25 @@ describe('compareRouters on the sample yard', () => {
 				expect(ratio, `${label}: ratio`).not.toBeNull();
 				expect(validateNetwork(steiner!, input, sampleYard)).toEqual([]);
 				results.push({ label, steiner: steiner!, wfc: wfc!, ratio: ratio! });
+				// Both figures, because since T-015-03 they are different questions.
+				// `tubingM` is what the grid stepped out; the taut column is what is
+				// actually laid, and the taut ratio is the one TUBING_BOUND holds.
+				const tautRatio = laidM(steiner!) > 0 ? laidM(wfc!) / laidM(steiner!) : NaN;
 				rows.push(
 					`${label.padEnd(20)} steiner ${steiner!.tubingM.toFixed(2).padStart(8)} m  ` +
-						`wfc ${wfc!.tubingM.toFixed(2).padStart(8)} m  ratio ${ratio!.toFixed(3)}`
+						`wfc ${wfc!.tubingM.toFixed(2).padStart(8)} m  ratio ${ratio!.toFixed(3)}  ` +
+						`taut ${laidM(steiner!).toFixed(2).padStart(8)} / ${laidM(wfc!)
+							.toFixed(2)
+							.padStart(8)} m  ratio ${tautRatio.toFixed(3)}`
 				);
 			}
 
-			const table = ['', 'tubing, WFC vs the greedy Steiner bound', ...rows, ''].join('\n');
+			const table = [
+				'',
+				'tubing, WFC vs the greedy Steiner bound (rectilinear, then as laid taut)',
+				...rows,
+				''
+			].join('\n');
 			// Print it for real AND assert it went out: the numbers are the point of
 			// this ticket, so a silent run is a failed run.
 			const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {

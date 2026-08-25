@@ -160,7 +160,7 @@
 					const box = station ? valveBoxOf(planner.manifold, station.id) : null;
 					return {
 						net,
-						drawing: dripDrawing(net),
+						drawing: dripDrawing(net, undefined, undefined, yard),
 						system: planner.dripSystems.find((s) => s.zoneId === net.zoneId),
 						kitAt: [
 							net.grid.origin[0] + (net.source.col + 0.5) * net.grid.cellM,
@@ -192,7 +192,7 @@
 					.filter((run) => run.net !== null)
 					.map((run) => ({
 						key: `${run.fromId}->${run.toId}`,
-						drawing: dripDrawing(run.net!, undefined, MAINLINE_PIPE_CLASS),
+						drawing: dripDrawing(run.net!, undefined, MAINLINE_PIPE_CLASS, yard),
 						lengthM: run.lengthM
 					}))
 	);
@@ -221,7 +221,7 @@
 						const net = lateral.net!;
 						return {
 							stationId: lateral.stationId,
-							drawing: dripDrawing(net, undefined, LATERAL_PIPE_CLASS),
+							drawing: dripDrawing(net, undefined, LATERAL_PIPE_CLASS, yard),
 							risers: lateral.heads.flatMap((feed) => {
 								const head = headById.get(feed.headId);
 								if (!head) return [];
