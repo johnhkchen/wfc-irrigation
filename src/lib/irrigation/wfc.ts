@@ -28,6 +28,7 @@ import { TAPE_SPEC } from './components';
 import { dist, makeRng, pointInRing, ringCentroid } from './geometry';
 import { diggableMask, isDiggable } from './keep-out';
 import { elevationAt } from './terrain';
+import { routeSteiner } from './steiner';
 
 export interface DripInput {
 	zoneId: string;
@@ -61,6 +62,20 @@ export interface DripInput {
 	samples?: number; // successful solves to collect, pick best (default 6)
 	maxAttempts?: number; // total restart budget across samples (default 60)
 	seed?: number; // default 1
+	/**
+	 * What a parallel run costs when scoring a sample, overriding
+	 * {@link PARALLEL_RUN_PENALTY}. Only a test wanting the no-penalty control
+	 * solve has any business setting this; leaving it absent is the shipping
+	 * behavior. Scoring only — no hard rule reads it.
+	 */
+	parallelRunPenalty?: number;
+	/**
+	 * How much more tubing than the greedy Steiner baseline a sample may spend
+	 * and still ship, overriding {@link TUBING_BOUND}. `Infinity` turns the
+	 * deterministic fallback off, which is what a test comparing two sampled
+	 * networks wants and what nothing shipping a plan wants.
+	 */
+	tubingBound?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -181,13 +196,90 @@ const isElbowMask = (m: number | undefined): boolean =>
 	m !== undefined && popc4(m) === 2 && m !== (N | S) && m !== (E | W);
 
 /**
+ * What a cell on the greedy Steiner baseline's tree is worth when sampling:
+ * **3x** its flat weight, in every direction. Composed with (not substituted
+ * for) slope shaping, so a trunk cell on a bank is still discouraged from
+ * running up the bank — it is just more likely to carry pipe at all.
+ *
+ * A preference, not a rule: nothing in the tile model, the propagator or
+ * `validateNetwork` reads it, so the WFC still explores every layout it
+ * always could. It only explores the deterministic router's corridor first.
+ */
+export const TRUNK_WEIGHT = 3;
+
+/**
+ * What one parallel run costs when scoring a sample: **+0.6** per pair of
+ * side-by-side pipe cells that never join.
+ *
+ * Why it is worth paying attention to: an installer pulls ONE trunk down a
+ * corridor and tees off it. Two lines running the length of the same corridor,
+ * a cell apart, touching nowhere, is two trenches, two pulls and twice the
+ * fittings for water that could have shared a pipe — and on the plan it reads
+ * as a mistake even when the tubing total happens to come out the same. The
+ * band/parent rules cannot forbid it (both runs are legitimately rooted at the
+ * source), so it has to be priced instead.
+ */
+export const PARALLEL_RUN_PENALTY = 0.6;
+
+/**
+ * How much more tubing than the greedy Steiner baseline a sampled network may
+ * spend and still ship: **1.25x**. The WFC buys straight pulls, few turns and
+ * no staircases with that quarter; past it the shaping is no longer worth what
+ * it costs in pipe, and `solveDrip` keeps sampling (or falls back to the
+ * deterministic tree) rather than shipping it.
+ */
+export const TUBING_BOUND = 1.25;
+
+/**
+ * The caller's sampling weights with every cell of `trunk` boosted by
+ * {@link TRUNK_WEIGHT} in all four directions.
+ *
+ * Composed, never substituted: an absent `perCellWeight` starts from all-ones,
+ * and a supplied one is copied (the caller's array is left alone) so slope
+ * shaping and trunk bias multiply together — a trunk cell on a bank is more
+ * likely to carry pipe AND still discouraged from running up the bank.
+ */
+export function trunkBiasedWeights(input: DripInput, trunk: DripNetwork): Float32Array {
+	const { cols, rows } = input.grid;
+	const w = input.perCellWeight
+		? Float32Array.from(input.perCellWeight)
+		: new Float32Array(cols * rows * 4).fill(1);
+	for (const c of trunk.cells) {
+		const i = c.row * cols + c.col;
+		for (let d = 0; d < 4; d++) w[i * 4 + d] *= TRUNK_WEIGHT;
+	}
+	return w;
+}
+
+/**
+ * Pairs of laterally adjacent cells that are both pipe and not connected to
+ * each other — the parallel runs {@link PARALLEL_RUN_PENALTY} prices. Each
+ * unordered pair is counted once (east and south neighbors only).
+ */
+export function parallelRunPairs(net: DripNetwork): number {
+	const { cols } = net.grid;
+	const connOf = new Map<number, number>();
+	for (const c of net.cells) connOf.set(c.row * cols + c.col, c.connections);
+	let pairs = 0;
+	for (const c of net.cells) {
+		const i = c.row * cols + c.col;
+		// East and south only, so each unordered pair is seen once. The column
+		// guard matters: `i + 1` on the last column is the next row's first cell,
+		// which shares no wall with it.
+		if (c.col + 1 < cols && connOf.has(i + 1) && !(c.connections & E)) pairs++;
+		if (connOf.has(i + cols) && !(c.connections & S)) pairs++;
+	}
+	return pairs;
+}
+
+/**
  * Cost of a solved network, lower is better. Turns are priced like the real
  * hardware: a lone 90° turn in poly is a swept bend (cheap but not free), a
  * tee is a fitting, and two CONNECTED turn cells are a staircase kink — poly
  * can't zigzag at cell scale without fittings, so kinked pairs cost extra on
  * top of their elbows. Exported so tests re-derive the exact same number.
  */
-export function scoreNetwork(net: DripNetwork): number {
+export function scoreNetwork(net: DripNetwork, parallelPenalty = PARALLEL_RUN_PENALTY): number {
 	const { cols } = net.grid;
 	let elbows = 0,
 		tees = 0,
@@ -207,7 +299,15 @@ export function scoreNetwork(net: DripNetwork): number {
 			if (c.connections & S && isElbowMask(connOf.get((c.row + 1) * cols + c.col))) kinkPairs++;
 		}
 	}
-	return net.tubingM + 1.5 * elbows + 1.5 * tees + 3 * crosses + 2 * kinkPairs + 0.3 * nonEmitter;
+	return (
+		net.tubingM +
+		1.5 * elbows +
+		1.5 * tees +
+		3 * crosses +
+		2 * kinkPairs +
+		0.3 * nonEmitter +
+		parallelPenalty * parallelRunPairs(net)
+	);
 }
 
 const popcnt32 = (x: number): number => {
@@ -435,6 +535,7 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	const n = cols * rows;
 	const samples = input.samples ?? 6;
 	const maxAttempts = input.maxAttempts ?? 60;
+	const penalty = input.parallelRunPenalty ?? PARALLEL_RUN_PENALTY;
 	const rng = makeRng(input.seed ?? 1);
 
 	const inGrid = (c: number, r: number): boolean => c >= 0 && c < cols && r >= 0 && r < rows;
@@ -484,6 +585,18 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	for (let i = 0; i < n; i++) if (emitterFlag[i] && !work[i]) return null; // defensive; cannot happen
 	let workCells = 0;
 	for (let i = 0; i < n; i++) if (work[i]) workCells++;
+
+	// -- Trunk bias: route the deterministic Steiner tree first and let its
+	//    cells pull the sampler toward them. The greedy router already solved
+	//    "where does one shared trunk go"; there is no reason for every WFC
+	//    sample to rediscover that from scratch. Every direction of a cell on
+	//    that tree samples at TRUNK_WEIGHT of its flat weight, COMPOSED onto
+	//    whatever slope shaping the caller supplied rather than replacing it —
+	//    a trunk cell on a bank is still discouraged from running up the bank.
+	//    Nothing here is a rule: the domains, the propagator and the validator
+	//    never see it.
+	const baseline = routeSteiner(input);
+	const pcw = baseline ? trunkBiasedWeights(input, baseline) : input.perCellWeight;
 
 	// -- Initial domains (identical for every attempt).
 	const dom0 = new Uint32Array(n * NW);
@@ -601,9 +714,8 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	// -- Observe: weighted collapse. Shape (blank / mask) is picked with the
 	//    spec weights; parent+band within the chosen shape uniformly.
 	const shapeW = new Float64Array(16);
-	const pcw = input.perCellWeight;
-	/** Slope shaping: one factor per leg the mask actually puts pipe in. */
-	const slopeFactor = (i: number, mask: number): number => {
+	/** Weight shaping: one factor per leg the mask actually puts pipe in. */
+	const weightFactor = (i: number, mask: number): number => {
 		if (!pcw) return 1;
 		let f = 1;
 		for (let d = 0; d < 4; d++) if (mask & DIR_BITS[d]) f *= pcw[i * 4 + d];
@@ -619,7 +731,7 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 		}
 		for (let m = 1; m <= 15; m++)
 			if (intersectsAt(dom, off, T_OFMASK[m])) {
-				shapeW[m] = maskWeight(m) * slopeFactor(i, m);
+				shapeW[m] = maskWeight(m) * weightFactor(i, m);
 				total += shapeW[m];
 			}
 		let r = rng() * total;
@@ -750,13 +862,24 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 			attempts: 0,
 			notes: pruned > 0 ? [`pruned ${pruned} dead-end cells`] : []
 		};
-		return { score: scoreNetwork(net), net };
+		return { score: scoreNetwork(net, penalty), net };
 	};
 
 	// -- Attempt loop: restart on contradiction, collect samples, keep the best.
+	//
+	//    Adaptive: the floor is `samples` good solves as before, but a run whose
+	//    best sample still spends more than TUBING_BOUND x the greedy tree's
+	//    tubing keeps sampling on whatever restart budget is left. Cheap pipe is
+	//    the one axis the baseline is authoritative on, so it is the one axis
+	//    worth spending the leftover budget chasing.
 	const solutions: { score: number; net: DripNetwork }[] = [];
+	const boundM = baseline ? (input.tubingBound ?? TUBING_BOUND) * baseline.tubingM : Infinity;
+	const withinBound = (): boolean => {
+		for (const sol of solutions) if (sol.net.tubingM <= boundM + 1e-9) return true;
+		return false;
+	};
 	let attempts = 0;
-	while (attempts < maxAttempts && solutions.length < samples) {
+	while (attempts < maxAttempts && (solutions.length < samples || !withinBound())) {
 		attempts++;
 		const dom = baseDom.slice();
 		cnt.set(baseCnt);
@@ -809,15 +932,45 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 		if (s.score < best.score) best = s;
 		if (s.score > worst.score) worst = s;
 	}
-	const net = best.net;
+	// -- What ships. Inside the bound, the best-scoring sample: the shaping was
+	//    paid for and the pipe bill stayed close to the deterministic tree's.
+	//    Outside it, the better of that sample and the baseline BY TUBING —
+	//    the axis the baseline is authoritative on — so the plan never ships a
+	//    network that costs more pipe than the greedy router already proved was
+	//    enough. (Its own score would be the wrong judge here: it prices turns
+	//    and staircases too, which is exactly the taste the bound is holding to
+	//    account.)
+	const held = withinBound();
+	let net = best.net;
+	let fellBack = false;
+	if (!held && baseline && baseline.tubingM < net.tubingM - 1e-9) {
+		net = baseline;
+		fellBack = true;
+	}
+	const shippedScore = scoreNetwork(net, penalty);
+	const ratio = baseline && baseline.tubingM > 0 ? net.tubingM / baseline.tubingM : null;
+	const baselineNotes = fellBack ? net.notes : [];
 	net.attempts = attempts;
 	net.notes = [
 		`grid ${cols}x${rows} @ ${cellM} m; working region ${workCells}/${n} cells (corridor margin ${CORRIDOR_MARGIN} around source->emitter BFS paths)`,
-		`samples ${solutions.length}/${samples} in ${attempts} attempts`,
-		`score ${best.score.toFixed(2)} (worst sample ${worst.score.toFixed(2)}); score = tubingM + 1.5*elbows + 1.5*tees + 3*crosses + 2*kinked elbow pairs + 0.3*non-emitter pipe cells`,
-		`heuristics: bands limited to [bfs, bfs+${OFFS - 1}]; forced-pipe cells collapse first (farthest from source first, so chains grow emitter->source), then free cells by min-domain with ascending-BFS tie-break; shape weights blank 20 / end 4 / straight 7 / elbow 0.5 / tee 0.5 / cross 0.1, uniform over parent+band within a shape`
+		`samples ${solutions.length}/${samples} in ${attempts} attempts (budget ${maxAttempts})`,
+		`score ${shippedScore.toFixed(2)} (worst sample ${worst.score.toFixed(2)}); score = tubingM + 1.5*elbows + 1.5*tees + 3*crosses + 2*kinked elbow pairs + 0.3*non-emitter pipe cells + ${penalty}*parallel-run pairs`,
+		`heuristics: bands limited to [bfs, bfs+${OFFS - 1}]; forced-pipe cells collapse first (farthest from source first, so chains grow emitter->source), then free cells by min-domain with ascending-BFS tie-break; shape weights blank 20 / end 4 / straight 7 / elbow 0.5 / tee 0.5 / cross 0.1, uniform over parent+band within a shape`,
+		...baselineNotes
 	];
-	if (pcw)
+	if (baseline)
+		net.notes.push(
+			`trunk bias on: the ${baseline.cells.length} cells of the greedy Steiner tree (${baseline.tubingM.toFixed(2)} m) sample at ${TRUNK_WEIGHT}x their flat weight`,
+			`tubing bound ${input.tubingBound ?? TUBING_BOUND}x the greedy tree = ${boundM.toFixed(2)} m; ` +
+				`shipped ${net.tubingM.toFixed(2)} m at ratio ${ratio === null ? 'n/a' : ratio.toFixed(3)} ` +
+				`after ${solutions.length} samples in ${attempts}/${maxAttempts} attempts — ` +
+				(held
+					? 'inside the bound'
+					: fellBack
+						? 'budget spent above the bound, so the deterministic tree ships instead'
+						: 'budget spent above the bound, and the best sample still beat the greedy tree')
+		);
+	if (input.perCellWeight)
 		net.notes.push(
 			`slope shaping on: pipe directions steeper than ${(CONTOUR_GRADE * 100).toFixed(1)}% grade (8 degrees) sample at ${STEEP_WEIGHT} of their flat weight`
 		);

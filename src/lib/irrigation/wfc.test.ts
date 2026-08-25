@@ -6,13 +6,22 @@ import { hillyYard, hillyZones } from './fixtures/hilly-yard';
 import { elevationAt, makeTerrain } from './terrain';
 import {
 	CONTOUR_GRADE,
+	PARALLEL_RUN_PENALTY,
 	STEEP_WEIGHT,
+	TRUNK_WEIGHT,
+	TUBING_BOUND,
 	buildDripInput,
 	dripTrouble,
+	parallelRunPairs,
 	scoreNetwork,
 	solveDrip,
+	trunkBiasedWeights,
 	validateNetwork
 } from './wfc';
+import { routeSteiner } from './steiner';
+import { buildLateralInput, lateralStations } from './laterals';
+import { buildPlan } from './plan';
+import { buildStations } from './stations';
 import type { DripInput } from './wfc';
 import type { DripNetwork, Hydrozone, Plot, Ring, Yard } from './types';
 import { E, N, S, W } from './types';
@@ -450,7 +459,17 @@ describe('validateNetwork against the ground itself', () => {
 		expect(net).not.toBeNull();
 		expect(validateNetwork(net!, input, openYard)).toEqual([]);
 
-		const closedYard = keepOutYard({ keepOut: true });
+		// Close a small square around a cell this network actually occupies. (It
+		// used to be enough to flag the middle of the yard; since T-011-02 the
+		// trunk bias keeps the pipe off it, so the keep-out is aimed at the
+		// route rather than at a square the solver no longer visits.)
+		const { cols, cellM } = input.grid;
+		const laid = net!.cells.find(
+			(c) => c.row * cols + c.col !== input.source.row * cols + input.source.col
+		)!;
+		const closedYard = keepOutYard({}, [
+			rectRing(laid.col * cellM, laid.row * cellM, cellM, cellM)
+		]);
 		const complaints = validateNetwork(net!, input, closedYard);
 		expect(complaints.length).toBeGreaterThan(0);
 		expect(complaints.every((c) => c.includes('may not be dug'))).toBe(true);
@@ -563,5 +582,217 @@ describe('dripTrouble', () => {
 		expect(solveDrip(input)).toBeNull();
 		// 19 cells of half a meter out, against a budget of 8 cells.
 		expect(dripTrouble(input)).toEqual({ kind: 'too-far', farthestM: 9.5, budgetM: 4 });
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Trunk bias, the parallel-run price, and the tubing bound (T-011-02)
+// ---------------------------------------------------------------------------
+
+const bedZone = sampleZones.find((z) => z.id === 'z-bed')!;
+
+/** The fence bed, freshly built each time so no two solves share an input. */
+function fenceBedInput(seed: number, over: Partial<DripInput> = {}): DripInput {
+	return Object.assign(buildDripInput(bedZone, sampleYard, { seed }), over);
+}
+
+/** Every routable network in the sample yard: the drip zones and every station. */
+function sampleInputs(): { label: string; input: DripInput }[] {
+	const plan = buildPlan(sampleYard, sampleZones, { seed: 7 });
+	const stations = buildStations(plan.sprinklers, plan.dripNets, sampleYard.supplyLpm);
+	const out: { label: string; input: DripInput }[] = [];
+	for (const zone of sampleZones)
+		if (zone.method === 'drip')
+			out.push({ label: `drip ${zone.id}`, input: buildDripInput(zone, sampleYard, { seed: 7 }) });
+	for (const station of lateralStations(stations, plan.sprinklers))
+		out.push({
+			label: `station ${station.id}`,
+			input: buildLateralInput(station, sampleYard, { seed: 7, manifold: plan.manifold })
+		});
+	return out;
+}
+
+describe('trunk bias', () => {
+	it('boosts every direction of a Steiner-tree cell and leaves the rest alone', () => {
+		const input = openInput(12, 6, {
+			maxBands: 40,
+			emitters: [
+				{ col: 11, row: 1 },
+				{ col: 11, row: 4 }
+			]
+		});
+		const trunk = routeSteiner(input)!;
+		const w = trunkBiasedWeights(input, trunk);
+		expect(w.length).toBe(12 * 6 * 4);
+		const onTrunk = new Set(trunk.cells.map((c) => c.row * 12 + c.col));
+		expect(onTrunk.size).toBeGreaterThan(0);
+		for (let i = 0; i < 12 * 6; i++)
+			for (let d = 0; d < 4; d++)
+				expect(w[i * 4 + d], `cell ${i} dir ${d}`).toBeCloseTo(
+					onTrunk.has(i) ? TRUNK_WEIGHT : 1,
+					9
+				);
+	});
+
+	it('composes with slope shaping instead of overwriting it', () => {
+		// Every leg depressed to the slope factor, so the boost has something to
+		// multiply: a trunk cell must come out at STEEP_WEIGHT * TRUNK_WEIGHT,
+		// not at TRUNK_WEIGHT with the slope thrown away.
+		const input = openInput(12, 6, {
+			maxBands: 40,
+			emitters: [
+				{ col: 11, row: 1 },
+				{ col: 11, row: 4 }
+			]
+		});
+		const slope = new Float32Array(12 * 6 * 4).fill(STEEP_WEIGHT);
+		input.perCellWeight = slope;
+		const trunk = routeSteiner(input)!;
+		const onTrunk = new Set(trunk.cells.map((c) => c.row * 12 + c.col));
+		const w = trunkBiasedWeights(input, trunk);
+		for (let i = 0; i < 12 * 6; i++)
+			for (let d = 0; d < 4; d++)
+				expect(w[i * 4 + d], `cell ${i} dir ${d}`).toBeCloseTo(
+					STEEP_WEIGHT * (onTrunk.has(i) ? TRUNK_WEIGHT : 1),
+					6
+				);
+		// The caller's array is left exactly as it was handed over.
+		expect(input.perCellWeight).toBe(slope);
+		expect(slope).toEqual(new Float32Array(12 * 6 * 4).fill(STEEP_WEIGHT));
+	});
+
+	it('keeps slope shaping switched on in the notes when the caller supplied it', () => {
+		const input = buildDripInput(bankZone, hillyYard, { seed: 1 });
+		expect(input.perCellWeight).toBeDefined();
+		const net = solveDrip(input)!;
+		expect(validateNetwork(net, input, hillyYard)).toEqual([]);
+		expect(net.notes.some((n) => n.startsWith('trunk bias on:'))).toBe(true);
+		expect(net.notes.some((n) => n.startsWith('slope shaping on:'))).toBe(true);
+	});
+
+	it('shapes without ruling: the network still validates and the notes say so', () => {
+		const input = fenceBedInput(7);
+		const net = solveDrip(input)!;
+		expect(validateNetwork(net, input, sampleYard)).toEqual([]);
+		expect(net.notes.some((n) => n.startsWith('trunk bias on:'))).toBe(true);
+	});
+});
+
+describe('the parallel-run price', () => {
+	it('counts each unconnected side-by-side pair once', () => {
+		// Two three-cell columns a wall apart, joined only at the top row.
+		const grid: GridSpec = { origin: [0, 0], cellM: 0.5, cols: 2, rows: 3 };
+		const net: DripNetwork = {
+			zoneId: 'z',
+			grid,
+			source: { col: 0, row: 0 },
+			cells: [
+				{ col: 0, row: 0, connections: E | S, band: 0, emitter: false },
+				{ col: 1, row: 0, connections: W | S, band: 1, emitter: false },
+				{ col: 0, row: 1, connections: N | S, band: 1, emitter: false },
+				{ col: 1, row: 1, connections: N | S, band: 2, emitter: false },
+				{ col: 0, row: 2, connections: N, band: 2, emitter: true },
+				{ col: 1, row: 2, connections: N, band: 3, emitter: true }
+			],
+			emitterLph: 4,
+			tubingM: 2.5,
+			fittings: { elbows: 2, tees: 0, crosses: 0 },
+			attempts: 1,
+			notes: []
+		};
+		// Rows 1 and 2 each run side by side without joining; row 0 is joined.
+		expect(parallelRunPairs(net)).toBe(2);
+		expect(scoreNetwork(net) - scoreNetwork(net, 0)).toBeCloseTo(2 * PARALLEL_RUN_PENALTY, 9);
+		expect(PARALLEL_RUN_PENALTY).toBeCloseTo(0.6, 9);
+	});
+
+	it('is zero for a network that never doubles back on itself', () => {
+		const input = openInput(10, 1, { emitters: [{ col: 9, row: 0 }], maxBands: 12 });
+		expect(parallelRunPairs(solveDrip(input)!)).toBe(0);
+	});
+
+	it(
+		'pulls one trunk down the fence bed instead of two, against a no-penalty control',
+		{ timeout: 120_000 },
+		() => {
+			// Both arms sample the identical networks — the rng never reads the
+			// score — so the only thing that moves is which sample is kept. The
+			// bound is relaxed for both: at the shipping bound the fence bed falls
+			// back to the deterministic tree (see review.md), and two identical
+			// fallbacks would compare nothing.
+			const priced = solveDrip(fenceBedInput(9, { tubingBound: Infinity }))!;
+			const control = solveDrip(
+				fenceBedInput(9, { tubingBound: Infinity, parallelRunPenalty: 0 })
+			)!;
+			expect(parallelRunPairs(priced)).toBeLessThan(parallelRunPairs(control));
+		}
+	);
+});
+
+describe('adaptive sampling against the Steiner bound', () => {
+	it('every sample-yard network ships within 1.25x the greedy tree', { timeout: 300_000 }, () => {
+		expect(TUBING_BOUND).toBeCloseTo(1.25, 9);
+		const inputs = sampleInputs();
+		expect(inputs.length).toBeGreaterThan(2);
+		for (const { label, input } of inputs) {
+			const baseline = routeSteiner(input);
+			expect(baseline, `${label}: greedy baseline`).not.toBeNull();
+			const net = solveDrip(input);
+			expect(net, `${label}: solved`).not.toBeNull();
+			expect(validateNetwork(net!, input, sampleYard), label).toEqual([]);
+			expect(net!.tubingM / baseline!.tubingM, `${label}: tubing ratio`).toBeLessThanOrEqual(
+				TUBING_BOUND + 1e-9
+			);
+		}
+	});
+
+	it('reports the bound, the samples it used and the ratio it landed on', () => {
+		const input = fenceBedInput(7);
+		const net = solveDrip(input)!;
+		const bound = net.notes.find((n) => n.startsWith('tubing bound'));
+		expect(bound).toBeDefined();
+		const m = bound!.match(
+			/tubing bound 1\.25x the greedy tree = ([\d.]+) m; shipped ([\d.]+) m at ratio ([\d.]+) after (\d+) samples in (\d+)\/(\d+) attempts/
+		);
+		expect(m, bound).not.toBeNull();
+		const [boundM, shipped, ratio, samples, used, budget] = m!.slice(1).map(Number);
+		expect(shipped).toBeCloseTo(net.tubingM, 2);
+		expect(shipped).toBeLessThanOrEqual(boundM + 1e-9);
+		expect(ratio).toBeLessThanOrEqual(TUBING_BOUND + 1e-9);
+		expect(samples).toBeGreaterThan(0);
+		expect(used).toBeLessThanOrEqual(budget);
+		expect(net.attempts).toBe(used);
+	});
+
+	it('spends more than the sample floor when the first samples run fat', () => {
+		// The fence bed cannot reach the bound, so the loop runs the budget out
+		// rather than stopping at the six-sample floor.
+		const input = fenceBedInput(7, { maxAttempts: 24 });
+		const net = solveDrip(input)!;
+		expect(net.attempts).toBe(24);
+		expect(net.notes.some((n) => n.includes('budget spent above the bound'))).toBe(true);
+	});
+
+	it('never ships more pipe than the deterministic router', () => {
+		for (const seed of [1, 3, 7]) {
+			const input = fenceBedInput(seed);
+			const baseline = routeSteiner(input)!;
+			const net = solveDrip(input)!;
+			expect(net.tubingM, `seed ${seed}`).toBeLessThanOrEqual(baseline.tubingM + 1e-9);
+			expect(validateNetwork(net, input, sampleYard)).toEqual([]);
+		}
+	});
+
+	it('is still deterministic per seed, and different seeds still differ', () => {
+		const a = solveDrip(fenceBedInput(3))!;
+		const b = solveDrip(fenceBedInput(3))!;
+		expect(b).toEqual(a);
+		const c = solveDrip(
+			openInput(14, 14, { seed: 5, maxBands: 60, emitters: [{ col: 13, row: 13 }] })
+		)!;
+		const d = solveDrip(
+			openInput(14, 14, { seed: 5, maxBands: 60, emitters: [{ col: 13, row: 13 }] })
+		)!;
+		expect(d).toEqual(c);
 	});
 });
