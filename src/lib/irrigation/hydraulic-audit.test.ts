@@ -3,13 +3,19 @@ import {
 	KPA_PER_M_HEAD,
 	POINT_EMITTER_MIN_KPA,
 	TAPE_MIN_KPA,
+	SPRAY_MIN_KPA,
 	auditDrip,
+	auditLateral,
 	auditSprinklers,
 	elevationHeadKPa,
 	frictionLossKPa
 } from './hydraulic-audit';
 import type { DripSystem } from './components';
-import { controlZoneKit } from './components';
+import { PIPE_CLASSES, controlZoneKit } from './components';
+import { buildPlan } from './plan';
+import { materializeLaterals } from './laterals';
+import { sampleYard, sampleZones } from './fixtures/sample-yard';
+import { dist } from './geometry';
 import { KIT_NODE_ID, materialize } from './materialize';
 import { makeTerrain } from './terrain';
 import type { SprinklerLayout, Yard } from './types';
@@ -318,5 +324,92 @@ describe('auditSprinklers', () => {
 		expect(empty.nodePressures.size).toBe(0);
 		expect(empty.violations).toHaveLength(0);
 		expect(empty.worstPath).toEqual({ nodeId: '', kPa: STATIC_KPA, lengthM: 0 });
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Routed sprinkler laterals (T-009-02): the pipe as laid, not a straight line.
+// ---------------------------------------------------------------------------
+
+describe('auditLateral', () => {
+	const plan = buildPlan(sampleYard, sampleZones, { seed: 1 });
+	const systems = plan.laterals
+		.filter((lateral) => lateral.net !== null)
+		.map((lateral) => materializeLaterals(lateral, sampleYard));
+
+	it('walks the routed pipe from the valve out to the farthest head', () => {
+		expect(systems.length).toBeGreaterThan(0);
+		for (const system of systems) {
+			const audit = auditLateral(system, sampleYard, 300);
+			// The valve is the kit node, and pressure starts there.
+			expect(audit.nodePressures.get(KIT_NODE_ID)).toBe(300);
+			// The worst head is a real head, at the end of real routed pipe — and
+			// that length is the trench, so it beats the straight line to it.
+			const worst = system.devices.find((d) => d.id === audit.worstPath.nodeId)!;
+			expect(worst.kind).toBe('sprinkler-head');
+			expect(audit.worstPath.lengthM).toBeGreaterThan(dist(system.segments[0].from, worst.at));
+			for (const device of system.devices) {
+				expect(audit.nodePressures.get(device.id)!).toBeLessThanOrEqual(300);
+			}
+		}
+	});
+
+	it('is comfortable off a healthy tap and starves off a weak one', () => {
+		const system = systems[0];
+		expect(auditLateral(system, sampleYard, 400).violations).toEqual([]);
+
+		const starved = auditLateral(system, sampleYard, SPRAY_MIN_KPA);
+		const ends = starved.violations.filter((v) => v.kind === 'end-of-run');
+		expect(ends).toHaveLength(1);
+		expect(ends[0].nodeId).toBe(starved.worstPath.nodeId);
+		expect(ends[0].message).toContain(String(SPRAY_MIN_KPA));
+		expect(starved.worstPath.kPa).toBeLessThan(SPRAY_MIN_KPA);
+	});
+
+	it('flags a run asked to carry more than its pipe class is rated for', () => {
+		// One 19 mm lateral, one head, and a head drawing well past the class cap.
+		const cap = PIPE_CLASSES['lateral-19mm'].maxFlowLph;
+		const over: DripSystem = {
+			zoneId: 'z-greedy-s1',
+			kit: controlZoneKit('point-emitter'),
+			segments: [{ id: 'seg-1', class: 'lateral-19mm', from: [0, 0], to: [5, 0], lengthM: 5 }],
+			fittings: [],
+			bends: 0,
+			devices: [{ id: 'dev-1', kind: 'sprinkler-head', at: [5, 0], flowLph: cap * 2 }],
+			edges: [
+				{ child: { kind: 'segment', id: 'seg-1' }, parent: { kind: 'kit', id: KIT_NODE_ID } },
+				{ child: { kind: 'device', id: 'dev-1' }, parent: { kind: 'segment', id: 'seg-1' } }
+			],
+			notes: []
+		};
+		const audit = auditLateral(over, runYard(), 400);
+		const caps = audit.violations.filter((v) => v.kind === 'flow-cap');
+		expect(caps).toHaveLength(1);
+		expect(caps[0].nodeId).toBe('seg-1');
+		expect(caps[0].zoneId).toBe('z-greedy-s1');
+		expect(caps[0].message).toContain('lateral-19mm');
+	});
+
+	it('picks up the lay of the land the same way the drip audit does', () => {
+		const system = systems[0];
+		const flat = auditLateral(system, sampleYard, 300);
+		const uphill = auditLateral(system, { ...sampleYard, terrain: risingTerrain }, 300);
+		expect(uphill.worstPath.kPa).not.toBeCloseTo(flat.worstPath.kPa, 3);
+	});
+
+	it('copes with a system that has no heads on it at all', () => {
+		const bare: DripSystem = {
+			zoneId: 'z-empty-s1',
+			kit: controlZoneKit('point-emitter'),
+			segments: [],
+			fittings: [],
+			bends: 0,
+			devices: [],
+			edges: [],
+			notes: []
+		};
+		const audit = auditLateral(bare, runYard(), 300);
+		expect(audit.violations).toEqual([]);
+		expect(audit.worstPath).toEqual({ nodeId: '', kPa: 300, lengthM: 0 });
 	});
 });
