@@ -1,0 +1,7 @@
+{
+  "disposition": "note",
+  "reason": null,
+  "criterion_quote": "its tee count is exactly the strip count per rectangular segment (plus at most one corner joint for the L)",
+  "evidence_citation": "src/lib/irrigation/strips.test.ts",
+  "summary": "The fence bed ships 3 strips with 2 tees and one corner elbow, because the far end of a straight header in a tree has nothing beyond it to tee against."
+}
