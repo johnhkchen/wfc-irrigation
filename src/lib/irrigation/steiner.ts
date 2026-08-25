@@ -49,7 +49,17 @@
 import type { DripCell, DripNetwork } from './types';
 import { E, N, S, W } from './types';
 import type { DripInput } from './wfc';
-import { OPEN_TRENCH, solveDrip } from './wfc';
+import {
+	CROSS_COST,
+	DEPTH_WEIGHT,
+	ELBOW_COST,
+	INSTALLER_SCORE_TERMS,
+	installerScore,
+	OPEN_TRENCH,
+	PARALLEL_RUN_PENALTY,
+	solveDrip,
+	TEE_COST
+} from './wfc';
 
 const DIR_BITS = [N, E, S, W] as const;
 const DC = [0, 1, 0, -1] as const; // N E S W column deltas
@@ -561,6 +571,82 @@ function freshSize(st: RouteState): number {
 }
 
 /**
+ * {@link installerScore} of the tree standing in `st`, without building the
+ * network to ask.
+ *
+ * Same number, same terms, one pass over the grid and no allocation: the
+ * refinement pass asks this once per candidate re-route, which is far too
+ * often to be emitting a whole `DripNetwork` and walking it with a Map. The
+ * equality with `installerScore(emitNetwork(...))` is pinned by a test — if
+ * one of the two ever moves, the test says so rather than the router quietly
+ * choosing by a stale price list.
+ *
+ * `conn` is scratch the caller owns and this fills; it must be `st.n` long.
+ */
+function stateInstallerScore(st: RouteState, cellM: number, conn: Uint8Array): number {
+	const { cols, n } = st;
+	conn.fill(0);
+	let bits = 0,
+		elbows = 0,
+		tees = 0,
+		crosses = 0,
+		kinkPairs = 0,
+		parallelPairs = 0,
+		deepest = 0,
+		sharedCells = 0;
+	for (let i = 0; i < n; i++) {
+		if (!st.inTree[i]) continue;
+		const p = st.parent[i];
+		if (p < 0) continue;
+		const pc = p % cols,
+			pr = (p / cols) | 0;
+		for (let d = 0; d < 4; d++) {
+			if ((pr + DR[d]) * cols + (pc + DC[d]) !== i) continue;
+			conn[p] |= DIR_BITS[d];
+			conn[i] |= DIR_BITS[OPP[d]];
+			break;
+		}
+	}
+	const isElbow = (m: number): boolean => popc4(m) === 2 && m !== (N | S) && m !== (E | W);
+	for (let i = 0; i < n; i++) {
+		if (!st.inTree[i]) continue;
+		const mask = conn[i];
+		const deg = popc4(mask);
+		bits += deg;
+		if (isElbow(mask)) elbows++;
+		else if (deg === 3) tees++;
+		else if (deg === 4) crosses++;
+		if (st.band[i] > deepest) deepest = st.band[i];
+		if (st.open[i] === OPEN_TRENCH) sharedCells++;
+		const col = i % cols;
+		// East and south only, so each unordered pair of neighbours is seen
+		// once; the column guard keeps `i + 1` on the last column from being
+		// read as the next row's first cell, which shares no wall with it.
+		if (col + 1 < cols && st.inTree[i + 1]) {
+			if (mask & E) {
+				if (isElbow(mask) && isElbow(conn[i + 1])) kinkPairs++;
+			} else parallelPairs++;
+		}
+		if (i + cols < n && st.inTree[i + cols]) {
+			if (mask & S) {
+				if (isElbow(mask) && isElbow(conn[i + cols])) kinkPairs++;
+			} else parallelPairs++;
+		}
+	}
+	const tubingM = (bits / 2) * cellM;
+	return (
+		tubingM -
+		sharedCells * cellM +
+		ELBOW_COST * elbows +
+		TEE_COST * tees +
+		CROSS_COST * crosses +
+		2 * kinkPairs +
+		PARALLEL_RUN_PENALTY * parallelPairs +
+		DEPTH_WEIGHT * deepest
+	);
+}
+
+/**
  * Delete-and-reroute sweeps, in place.
  *
  * For each terminal in a fixed order — ascending cell index, so the sweep is
@@ -573,7 +659,9 @@ function freshSize(st: RouteState): number {
  * original — otherwise two equally good routes could trade places forever.
  * Sweep until a whole pass changes nothing.
  */
-function refineTree(st: RouteState, t: Terminals, maxBands: number): void {
+function refineTree(st: RouteState, t: Terminals, maxBands: number, cellM: number): void {
+	const conn = new Uint8Array(st.n);
+	const score = (): number => stateInstallerScore(st, cellM, conn);
 	const terminals: number[] = [];
 	for (let i = 0; i < st.n; i++) if (t.emitterFlag[i] && i !== t.srcI) terminals.push(i);
 
@@ -592,6 +680,7 @@ function refineTree(st: RouteState, t: Terminals, maxBands: number): void {
 			if (anchor < 0) continue; // the source itself; nothing to re-route
 
 			const oldParents = branch.map((i) => st.parent[i]);
+			const was = score(); // the tree as it stands, branch included
 			for (const i of branch) st.drop(i); // leaf-first, so each drop is childless
 
 			const reached = st.dijkstra((i) => i === term);
@@ -601,11 +690,6 @@ function refineTree(st: RouteState, t: Terminals, maxBands: number): void {
 				if (
 					root >= 0 &&
 					st.inTree[root] &&
-					// Strictly cheaper to DIG, or it was not worth it: fewer meters of
-					// fresh ground first, fewer meters of pipe to break that tie. With
-					// no open ground in hand the two are the same number, and this is
-					// the plain "strictly shorter" rule it has always been.
-					cheaperToDig(st, path, branch) &&
 					st.band[root] + path.length <= maxBands // a refinement past the budget is no refinement
 				) {
 					let prev = root;
@@ -613,8 +697,18 @@ function refineTree(st: RouteState, t: Terminals, maxBands: number): void {
 						st.join(i, prev);
 						prev = i;
 					}
-					changed = true;
-					continue;
+					// Accept iff the INSTALLER is better off: meters of fresh ground
+					// and pipe, plus what the fittings the re-route lands on cost to
+					// cut. A shorter run that arrives as a tee into the middle of a
+					// straight trunk is not an improvement, and priced this way it no
+					// longer reads as one. A tie keeps the original — otherwise two
+					// equally good routes could trade places forever.
+					if (score() < was - 1e-9) {
+						changed = true;
+						continue;
+					}
+					// Worse or a wash: take the new run back out, leaf-first.
+					for (let k = path.length - 1; k >= 0; k--) st.drop(path[k]);
 				}
 			}
 			// Nothing better: put the branch back exactly as it stood.
@@ -653,15 +747,15 @@ export function improveSteiner(net: DripNetwork, input: DripInput): DripNetwork 
 	const tubing = (st: RouteState): number => (st.size - 1) * cellM;
 	/** Meters of ground a tree opens itself — its pipe, less what is already dug. */
 	const digM = (st: RouteState): number => Math.max(0, freshSize(st) - 1) * cellM;
-	/** Cheaper to dig: fresh ground first, pipe to break the tie. */
-	const cheaper = (a: RouteState, b: RouteState): boolean =>
-		digM(a) < digM(b) - 1e-9 || (Math.abs(digM(a) - digM(b)) <= 1e-9 && a.size < b.size);
+	/** What a tree costs the person installing it — the only judge in this pass. */
+	const conn = new Uint8Array(input.grid.cols * input.grid.rows);
+	const cost = (st: RouteState): number => stateInstallerScore(st, cellM, conn);
 
 	const near = stateFromNetwork(input, net, t);
 	if (!near) return net; // not a tree this pass knows how to read; leave it alone
 	const wasDigM = digM(near);
-	const wasSize = near.size;
-	refineTree(near, t, input.maxBands);
+	const wasCost = installerScore(net, PARALLEL_RUN_PENALTY, input.openGround);
+	refineTree(near, t, input.maxBands, cellM);
 	const nearM = tubing(near);
 
 	let best = near;
@@ -669,18 +763,21 @@ export function improveSteiner(net: DripNetwork, input: DripInput): DripNetwork 
 	let farM: number | null = null;
 	const far = growTree(input, 'farthest', t);
 	if (far) {
-		refineTree(far, t, input.maxBands);
+		refineTree(far, t, input.maxBands, cellM);
 		farM = tubing(far);
-		if (cheaper(far, near)) {
+		// The duel is settled on the installer's bill, not on meters: the tree
+		// that lays a little more tape off two tees beats the tighter one that
+		// cuts five. A tie keeps nearest-first, the order that was already here.
+		if (cost(far) < cost(near) - 1e-9) {
 			best = far;
 			winner = 'farthest';
 		}
 	}
 
 	// Nothing gained: hand back what came in.
+	const bestCost = cost(best);
+	if (!(bestCost < wasCost - 1e-9)) return net;
 	const bestDigM = digM(best);
-	if (!(bestDigM < wasDigM - 1e-9 || (bestDigM <= wasDigM + 1e-9 && best.size < wasSize)))
-		return net;
 
 	const duel =
 		farM === null
@@ -696,6 +793,7 @@ export function improveSteiner(net: DripNetwork, input: DripInput): DripNetwork 
 		emitNetwork(input, best, t, (deepest, tubingM, cellCount) => [
 			`refined Steiner tree: ${input.emitters.length} terminals, ${cellCount} pipe cells, ${tubingM.toFixed(2)} m of tubing, deepest band ${deepest}/${input.maxBands}`,
 			`refined: ${net.tubingM.toFixed(2)} m → ${tubingM.toFixed(2)} m`,
+			`installer cost: ${wasCost.toFixed(2)} → ${bestCost.toFixed(2)} — ${INSTALLER_SCORE_TERMS}`,
 			...dug,
 			'delete-and-reroute swept every terminal in index order until a whole pass changed nothing',
 			duel,
@@ -716,16 +814,29 @@ export interface RouterComparison {
 	 * the greedy tree measures zero meters, since neither is a ratio.
 	 */
 	ratio: number | null;
+	/** What the greedy tree costs the installer, or null where there is none. */
+	steinerScore: number | null;
+	/** What the WFC tree costs the installer, or null where there is none. */
+	wfcScore: number | null;
+	/**
+	 * Which tree the installer is better off with — the one with the lower
+	 * {@link installerScore}. `'steiner'` on a tie, the answer that was already
+	 * here. Null when either router came back empty and there is nothing to
+	 * compare.
+	 */
+	cheaper: SupplyRouter | null;
 }
 
 /**
  * Route one zone both ways and price the difference.
  *
  * The deterministic tree is the yardstick, and it is the REFINED one: it
- * optimizes tubing and nothing else, where WFC also pays for turns, tees and
- * kinks, so the tighter it is the more honest the ratio. A ratio near 1.0 says
- * the pretty layout costs nothing extra in pipe; a large one says the shaping
- * is being paid for in meters.
+ * optimizes the installer's bill and nothing else, so the tighter it is the
+ * more honest the comparison. Two numbers come back for it. `ratio` is the
+ * old one — meters against meters, which says how much pipe the sampled
+ * layout costs. `cheaper` is the one that decides anything: both trees priced
+ * by {@link installerScore}, so a layout that saves a meter of tape by cutting
+ * a tee reads as what it is, which is more expensive.
  */
 export function compareRouters(input: DripInput, steiner?: DripNetwork | null): RouterComparison {
 	// A caller that has already routed this input deterministically hands the
@@ -739,7 +850,17 @@ export function compareRouters(input: DripInput, steiner?: DripNetwork | null): 
 				})();
 	const wfc = solveDrip(input);
 	const ratio = tree && wfc && tree.tubingM > 0 ? wfc.tubingM / tree.tubingM : null;
-	return { steiner: tree, wfc, ratio };
+	const score = (net: DripNetwork | null): number | null =>
+		net ? installerScore(net, PARALLEL_RUN_PENALTY, input.openGround) : null;
+	const steinerScore = score(tree);
+	const wfcScore = score(wfc);
+	const cheaper: SupplyRouter | null =
+		steinerScore === null || wfcScore === null
+			? null
+			: wfcScore < steinerScore - 1e-9
+				? 'wfc'
+				: 'steiner';
+	return { steiner: tree, wfc, ratio, steinerScore, wfcScore, cheaper };
 }
 
 // ---------------------------------------------------------------------------
@@ -804,12 +925,18 @@ export function routeSupply(input: DripInput, opts: SupplyRouteOptions = {}): Dr
 		);
 	}
 
-	const { wfc, ratio } = compareRouters(input, net);
+	const { wfc, ratio, steinerScore, wfcScore, cheaper } = compareRouters(input, net);
 	net.notes.push(
 		wfc === null || ratio === null
 			? 'banded WFC found nothing to price this against, so there is no comparison ratio (information only)'
 			: `banded WFC would lay ${wfc.tubingM.toFixed(2)} m against this ${net.tubingM.toFixed(2)} m — ` +
 					`ratio ${ratio.toFixed(3)} (information only; the deterministic tree ships)`
 	);
+	if (steinerScore !== null && wfcScore !== null)
+		net.notes.push(
+			`priced the way it gets installed, that is ${steinerScore.toFixed(2)} against ` +
+				`${wfcScore.toFixed(2)} — the ${cheaper === 'wfc' ? 'sampler' : 'deterministic tree'} is ` +
+				`the cheaper install (${INSTALLER_SCORE_TERMS})`
+		);
 	return net;
 }

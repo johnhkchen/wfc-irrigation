@@ -337,23 +337,31 @@ export function parallelRunPairs(net: DripNetwork): number {
 }
 
 /**
- * Cost of a solved network, lower is better. Turns are priced like the real
- * hardware: a lone 90° turn in poly is a swept bend (cheap but not free), a
- * tee is a fitting, and two CONNECTED turn cells are a staircase kink — poly
- * can't zigzag at cell scale without fittings, so kinked pairs cost extra on
- * top of their elbows. Exported so tests re-derive the exact same number.
+ * What a network is made of: the fittings, the staircase kinks, the pipe cells
+ * that water nothing, the deepest band, and the meters of it laid in ground an
+ * earlier run already opened. One pass, shared by both scores below so they
+ * can never drift apart on what they are counting.
  */
-export function scoreNetwork(
+function tallyNetwork(
 	net: DripNetwork,
-	parallelPenalty = PARALLEL_RUN_PENALTY,
 	openGround?: Uint8Array
-): number {
+): {
+	elbows: number;
+	tees: number;
+	crosses: number;
+	nonEmitter: number;
+	kinkPairs: number;
+	deepest: number;
+	sharedM: number;
+} {
 	const { cols, cellM } = net.grid;
 	let elbows = 0,
 		tees = 0,
 		crosses = 0,
 		nonEmitter = 0,
-		kinkPairs = 0;
+		kinkPairs = 0,
+		deepest = 0,
+		sharedM = 0;
 	const connOf = new Map<number, number>();
 	for (const c of net.cells) connOf.set(c.row * cols + c.col, c.connections);
 	for (const c of net.cells) {
@@ -362,31 +370,146 @@ export function scoreNetwork(
 		else if (p === 3) tees++;
 		else if (p === 4) crosses++;
 		if (!c.emitter) nonEmitter++;
+		if (c.band > deepest) deepest = c.band;
 		if (isElbowMask(c.connections)) {
 			if (c.connections & E && isElbowMask(connOf.get(c.row * cols + c.col + 1))) kinkPairs++;
 			if (c.connections & S && isElbowMask(connOf.get((c.row + 1) * cols + c.col))) kinkPairs++;
 		}
+		// Pipe laid in ground somebody has already opened is pipe nobody digs
+		// for, so those meters come back off the tubing term: with `openGround`
+		// in hand the first line of a score stops being "pipe laid" and becomes
+		// "ground this run opens", which is the number the trencher quotes.
+		if (openGround && openGround[c.row * cols + c.col] === OPEN_TRENCH) sharedM += cellM;
 	}
-	// Pipe laid in ground somebody has already opened is pipe nobody digs for,
-	// so those meters come back off the tubing term: with `openGround` in hand
-	// the first line of the score stops being "pipe laid" and becomes "ground
-	// this run opens", which is the number the trencher quotes.
-	let sharedM = 0;
-	if (openGround)
-		for (const c of net.cells)
-			if (openGround[c.row * cols + c.col] === OPEN_TRENCH) sharedM += cellM;
+	return { elbows, tees, crosses, nonEmitter, kinkPairs, deepest, sharedM };
+}
 
+/**
+ * Cost of a solved network, lower is better. Turns are priced like the real
+ * hardware: a lone 90° turn in poly is a swept bend (cheap but not free), a
+ * tee is a fitting, and two CONNECTED turn cells are a staircase kink — poly
+ * can't zigzag at cell scale without fittings, so kinked pairs cost extra on
+ * top of their elbows. Exported so tests re-derive the exact same number.
+ *
+ * The SURVEYOR's score: it prices a fitting in the meters of tape it displaces
+ * on the plan, which is roughly a meter and a half, and it is what every
+ * selector in this codebase used to choose by. Nothing selects by it any more
+ * — see {@link installerScore} for why — and it stays exported and unchanged
+ * so the tests that pin its exact terms keep pinning them.
+ */
+export function scoreNetwork(
+	net: DripNetwork,
+	parallelPenalty = PARALLEL_RUN_PENALTY,
+	openGround?: Uint8Array
+): number {
+	const t = tallyNetwork(net, openGround);
 	return (
 		net.tubingM -
-		sharedM +
-		1.5 * elbows +
-		1.5 * tees +
-		3 * crosses +
-		2 * kinkPairs +
-		0.3 * nonEmitter +
+		t.sharedM +
+		1.5 * t.elbows +
+		1.5 * t.tees +
+		3 * t.crosses +
+		2 * t.kinkPairs +
+		0.3 * t.nonEmitter +
 		parallelPenalty * parallelRunPairs(net)
 	);
 }
+
+/**
+ * What a tee costs, in meters of tubing: **8**.
+ *
+ * A tee is not a mark on a plan. It is a cut through a charged line, a barb
+ * fitting worked into two cut ends and a third, two or three clamps driven
+ * down, and the minutes it takes one pair of hands to do that kneeling in a
+ * trench — plus one more thing that can weep in five years. Ask an installer
+ * whether they would rather lay eight more meters of tape or cut one more tee
+ * and they lay the tape. So eight meters is what a tee is worth, and a branch
+ * that saves less pipe than that is a branch nobody should cut.
+ */
+export const TEE_COST = 8;
+
+/**
+ * What a cross costs, in meters of tubing: **20**.
+ *
+ * Worse than two tees, not equal to them: four cut ends meeting at one point
+ * is the fitting that leaks, the fitting that has to be held square while it
+ * is clamped, and the one an installer will route around rather than build.
+ * Priced so the solver will spend twenty meters of tape before it builds one,
+ * which in practice means it builds two tees a cell apart instead — exactly
+ * what a person would do.
+ */
+export const CROSS_COST = 20;
+
+/**
+ * What an elbow costs, in meters of tubing: **2.5**.
+ *
+ * A lone 90° turn in poly is a swept bend: no cut, no fitting, just a hand
+ * bending the line around a stake. It costs a moment and a little stress in
+ * the wall, not hardware — so it stays cheap. It is deliberately far below
+ * {@link TEE_COST}: a turn is not a junction, and pricing them near each other
+ * is what made branching look free.
+ */
+export const ELBOW_COST = 2.5;
+
+/**
+ * What one band of depth costs when scoring a network: **0.05** meters per
+ * band of the deepest run in it.
+ *
+ * A shallow tree is a tree whose farthest emitter is fewer hops from the
+ * source, which is less pressure lost and less line to walk when something
+ * needs finding. That is worth a nudge and no more: at 0.05 a band, twenty
+ * bands of extra depth cost one meter of tape and a hundred and sixty bands
+ * cost one tee. It can break a tie between two layouts; it can never buy a
+ * junction, which is the point.
+ */
+export const DEPTH_WEIGHT = 0.05;
+
+/**
+ * Cost of a solved network priced the way the person installing it would price
+ * it, lower is better. **This is what every selector in this codebase chooses
+ * by** — the WFC's best-of-samples, `improveSteiner`'s accept-iff-better, the
+ * router comparison, and the supply-vs-control runs.
+ *
+ * Same shape as {@link scoreNetwork}: meters of tubing (less the meters laid
+ * in ground an earlier run already opened) plus what everything else costs,
+ * quoted in meters of tubing so the two halves add. What changes is the
+ * price list. {@link scoreNetwork} charged 1.5 for a tee and 1.5 for an elbow,
+ * which said a junction and a bend are the same event; they are not. Here a
+ * junction is {@link TEE_COST} or {@link CROSS_COST} and a bend is
+ * {@link ELBOW_COST}, so a branch has to save real pipe before it is worth
+ * cutting, and the kink pairs (2 each, on top of their elbows) and the
+ * parallel runs ({@link PARALLEL_RUN_PENALTY}) carry the prices they always
+ * did. {@link DEPTH_WEIGHT} × the deepest band is a tiebreak-scale nudge
+ * toward shallower trees.
+ *
+ * The one term that does not survive: `scoreNetwork`'s 0.3 per non-emitting
+ * pipe cell. It is a second, quieter charge for laying pipe on top of
+ * `tubingM`, and with fittings priced honestly it only muddies what a meter
+ * costs — the criteria list for this score names the terms it keeps, and that
+ * is not one of them.
+ */
+export function installerScore(
+	net: DripNetwork,
+	parallelPenalty = PARALLEL_RUN_PENALTY,
+	openGround?: Uint8Array
+): number {
+	const t = tallyNetwork(net, openGround);
+	return (
+		net.tubingM -
+		t.sharedM +
+		ELBOW_COST * t.elbows +
+		TEE_COST * t.tees +
+		CROSS_COST * t.crosses +
+		2 * t.kinkPairs +
+		parallelPenalty * parallelRunPairs(net) +
+		DEPTH_WEIGHT * t.deepest
+	);
+}
+
+/** How {@link installerScore} reads in a plan note, in the terms it prices. */
+export const INSTALLER_SCORE_TERMS =
+	`score = tubingM + ${ELBOW_COST}*elbows + ${TEE_COST}*tees + ${CROSS_COST}*crosses + ` +
+	`2*kinked elbow pairs + ${DEPTH_WEIGHT}*deepest band`;
 
 const popcnt32 = (x: number): number => {
 	x >>>= 0; // bitwise ops elsewhere may hand us a signed int32
@@ -955,7 +1078,7 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 			attempts: 0,
 			notes: pruned > 0 ? [`pruned ${pruned} dead-end cells`] : []
 		};
-		return { score: scoreNetwork(net, penalty, input.openGround), net };
+		return { score: installerScore(net, penalty, input.openGround), net };
 	};
 
 	// -- Attempt loop: restart on contradiction, collect samples, keep the best.
@@ -966,7 +1089,18 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	//    the one axis the baseline is authoritative on, so it is the one axis
 	//    worth spending the leftover budget chasing.
 	const solutions: { score: number; net: DripNetwork }[] = [];
-	const boundM = baseline ? (input.tubingBound ?? TUBING_BOUND) * baseline.tubingM : Infinity;
+	// The rail is measured against the LEAST tubing either deterministic pass
+	// found. Since T-014-01 the refinement pass optimizes the installer's bill
+	// rather than meters, so the refined tree may deliberately carry a little
+	// more pipe than the raw greedy one to save a junction — and a rail that
+	// moved with it would quietly loosen every time it did. Cheap pipe is the
+	// one axis the greedy tree is authoritative on, so it stays the yardstick.
+	const baselineM = baseline
+		? greedy
+			? Math.min(greedy.tubingM, baseline.tubingM)
+			: baseline.tubingM
+		: null;
+	const boundM = baselineM !== null ? (input.tubingBound ?? TUBING_BOUND) * baselineM : Infinity;
 	const withinBound = (): boolean => {
 		for (const sol of solutions) if (sol.net.tubingM <= boundM + 1e-9) return true;
 		return false;
@@ -1019,12 +1153,19 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	}
 
 	if (solutions.length === 0) return null;
-	let best = solutions[0],
+	// The bound is a rail, not a term in the score: samples that stayed inside
+	// it are the ones eligible to ship, and the cheapest INSTALL among those is
+	// the one that does. (Before T-014-01 score and tubing pulled the same way
+	// closely enough that picking the best-scoring sample outright landed
+	// inside the rail on its own. Pricing junctions honestly parted them: a
+	// sample can now win on fittings while spending more pipe than the greedy
+	// tree ever needed, and that sample must not ship over one that did both.)
+	const eligible = solutions.filter((s) => s.net.tubingM <= boundM + 1e-9);
+	const pool = eligible.length > 0 ? eligible : solutions;
+	let best = pool[0],
 		worst = solutions[0];
-	for (const s of solutions) {
-		if (s.score < best.score) best = s;
-		if (s.score > worst.score) worst = s;
-	}
+	for (const s of pool) if (s.score < best.score) best = s;
+	for (const s of solutions) if (s.score > worst.score) worst = s;
 	// -- What ships. Inside the bound, the best-scoring sample: the shaping was
 	//    paid for and the pipe bill stayed close to the deterministic tree's.
 	//    Outside it, the better of that sample and the baseline BY TUBING —
@@ -1033,7 +1174,7 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	//    enough. (Its own score would be the wrong judge here: it prices turns
 	//    and staircases too, which is exactly the taste the bound is holding to
 	//    account.)
-	const held = withinBound();
+	const held = eligible.length > 0;
 	let net = best.net;
 	let fellBack = false;
 	if (!held && baseline && baseline.tubingM < net.tubingM - 1e-9) {
@@ -1048,19 +1189,19 @@ export function solveDrip(input: DripInput): DripNetwork | null {
 	// still priced, so a tidy sample that opens no more ground still ships.
 	if (!fellBack && baseline && input.openGround) {
 		const open = input.openGround;
-		if (scoreNetwork(baseline, penalty, open) < scoreNetwork(net, penalty, open) - 1e-9) {
+		if (installerScore(baseline, penalty, open) < installerScore(net, penalty, open) - 1e-9) {
 			net = baseline;
 			fellBack = true;
 		}
 	}
-	const shippedScore = scoreNetwork(net, penalty, input.openGround);
+	const shippedScore = installerScore(net, penalty, input.openGround);
 	const ratio = baseline && baseline.tubingM > 0 ? net.tubingM / baseline.tubingM : null;
 	const baselineNotes = fellBack ? net.notes : [];
 	net.attempts = attempts;
 	net.notes = [
 		`grid ${cols}x${rows} @ ${cellM} m; working region ${workCells}/${n} cells (corridor margin ${CORRIDOR_MARGIN} around source->emitter BFS paths)`,
 		`samples ${solutions.length}/${samples} in ${attempts} attempts (budget ${maxAttempts})`,
-		`score ${shippedScore.toFixed(2)} (worst sample ${worst.score.toFixed(2)}); score = tubingM + 1.5*elbows + 1.5*tees + 3*crosses + 2*kinked elbow pairs + 0.3*non-emitter pipe cells + ${penalty}*parallel-run pairs`,
+		`score ${shippedScore.toFixed(2)} (worst sample ${worst.score.toFixed(2)}); ${INSTALLER_SCORE_TERMS} + ${penalty}*parallel-run pairs`,
 		`heuristics: bands limited to [bfs, bfs+${OFFS - 1}]; forced-pipe cells collapse first (farthest from source first, so chains grow emitter->source), then free cells by min-domain with ascending-BFS tie-break; shape weights blank 20 / end 4 / straight 7 / elbow 0.5 / tee 0.5 / cross 0.1, uniform over parent+band within a shape`,
 		...baselineNotes
 	];

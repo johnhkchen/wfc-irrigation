@@ -12,6 +12,7 @@ import {
 	TUBING_BOUND,
 	buildDripInput,
 	dripTrouble,
+	installerScore,
 	parallelRunPairs,
 	scoreNetwork,
 	solveDrip,
@@ -133,8 +134,9 @@ describe('solveDrip', () => {
 		const best = parseFloat(m![1]);
 		const worst = parseFloat(m![2]);
 		expect(best).toBeLessThanOrEqual(worst);
-		// The returned network is the best sample: its recomputed score matches.
-		expect(scoreNetwork(net!)).toBeCloseTo(best, 1);
+		// The returned network is the best sample, and "best" is the installer's
+		// bill (T-014-01): its recomputed installer score matches the note.
+		expect(installerScore(net!)).toBeCloseTo(best, 1);
 	});
 });
 
@@ -712,18 +714,22 @@ describe('the parallel-run price', () => {
 	});
 
 	it(
-		'pulls one trunk down the fence bed instead of two, against a no-penalty control',
+		'pulls one trunk down a station run instead of two, against a no-penalty control',
 		{ timeout: 120_000 },
 		() => {
 			// Both arms sample the identical networks — the rng never reads the
 			// score — so the only thing that moves is which sample is kept. The
-			// bound is relaxed for both: at the shipping bound the fence bed falls
-			// back to the deterministic tree (see review.md), and two identical
-			// fallbacks would compare nothing.
-			const priced = solveDrip(fenceBedInput(9, { tubingBound: Infinity }))!;
-			const control = solveDrip(
-				fenceBedInput(9, { tubingBound: Infinity, parallelRunPenalty: 0 })
-			)!;
+			// bound is relaxed for both, or the two arms could fall back to the
+			// same deterministic tree and compare nothing.
+			//
+			// The fixture is a station's laterals rather than the fence bed: since
+			// T-014-01 priced junctions honestly a dense bed's score is carried by
+			// its tees, and the parallel-run term no longer moves which sample of
+			// it wins. A supply run is where doubling back is still the whole
+			// question, and it is where an installer would notice.
+			const input = sampleInputs().find(({ label }) => label === 'station z-back-s3')!.input;
+			const priced = solveDrip({ ...input, tubingBound: Infinity })!;
+			const control = solveDrip({ ...input, tubingBound: Infinity, parallelRunPenalty: 0 })!;
 			expect(parallelRunPairs(priced)).toBeLessThan(parallelRunPairs(control));
 		}
 	);

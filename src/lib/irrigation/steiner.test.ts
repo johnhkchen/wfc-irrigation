@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DripNetwork, GridSpec } from './types';
-import { buildDripInput, validateNetwork } from './wfc';
+import {
+	buildDripInput,
+	INSTALLER_SCORE_TERMS,
+	installerScore,
+	PARALLEL_RUN_PENALTY,
+	validateNetwork
+} from './wfc';
 import type { DripInput } from './wfc';
 import { ADJACENT_COST, OPEN_COST, compareRouters, improveSteiner, routeSteiner } from './steiner';
 import { buildLateralInput, lateralStations } from './laterals';
@@ -298,35 +304,35 @@ describe('improveSteiner', () => {
 	});
 
 	it('rejects a refinement that would outrun the band budget', () => {
-		// This spread is 6.00 m greedy and 5.50 m refined, but the shorter tree
-		// hangs its last terminal at band 10 where the greedy one stops at 8. Give
-		// the zone a budget of 8 or 9 and the saving is simply not available: the
-		// pass hands back the tree it was given, exactly as it does when there is
-		// nothing to save at all.
+		// This spread lays 4.00 m either way, but the refined tree trades a tee
+		// for a straight run and costs the installer 9.40 against the greedy
+		// tree's 14.85 — while hanging its last terminal at band 8 where the
+		// greedy one stops at 7. Give the zone a budget of 7 and the saving is
+		// simply not available: the pass hands back the tree it was given,
+		// exactly as it does when there is nothing to save at all.
 		const spread = (maxBands: number): DripInput =>
 			openInput(7, 7, {
-				source: { col: 5, row: 1 },
+				source: { col: 4, row: 4 },
 				maxBands,
 				emitters: [
-					{ col: 4, row: 2 },
-					{ col: 3, row: 3 },
-					{ col: 5, row: 5 },
-					{ col: 2, row: 6 }
+					{ col: 0, row: 1 },
+					{ col: 4, row: 1 },
+					{ col: 0, row: 2 }
 				]
 			});
-		for (const maxBands of [8, 9]) {
-			const input = spread(maxBands);
-			const greedy = routeSteiner(input)!;
-			const refined = improveSteiner(greedy, input);
-			expect(refined, `maxBands ${maxBands}`).toEqual(greedy);
-			expect(validateNetwork(refined, input)).toEqual([]);
-		}
-		const roomy = spread(10);
+		const tight = spread(7);
+		const greedyTight = routeSteiner(tight)!;
+		const refinedTight = improveSteiner(greedyTight, tight);
+		expect(refinedTight, 'maxBands 7').toEqual(greedyTight);
+		expect(validateNetwork(refinedTight, tight)).toEqual([]);
+
+		const roomy = spread(8);
 		const greedy = routeSteiner(roomy)!;
 		const refined = improveSteiner(greedy, roomy);
-		expect(greedy.tubingM).toBeCloseTo(6, 9);
-		expect(refined.tubingM).toBeCloseTo(5.5, 9);
-		expect(Math.max(...refined.cells.map((c) => c.band))).toBe(10);
+		expect(greedy.tubingM).toBeCloseTo(4, 9);
+		expect(refined.tubingM).toBeCloseTo(4, 9);
+		expect(installerScore(refined)).toBeLessThan(installerScore(greedy) - 1e-9);
+		expect(Math.max(...refined.cells.map((c) => c.band))).toBe(8);
 		expect(validateNetwork(refined, roomy)).toEqual([]);
 	});
 
@@ -435,7 +441,7 @@ describe('compareRouters on the sample yard', () => {
 
 describe('the refined tree on the sample yard', () => {
 	it(
-		'never spends more than the greedy tree, and notes the meters it saved',
+		'never costs the installer more than the greedy tree, and notes what it saved',
 		{ timeout: 300_000 },
 		() => {
 			for (const { label, input } of sampleInputs()) {
@@ -443,16 +449,19 @@ describe('the refined tree on the sample yard', () => {
 				expect(greedy, `${label}: greedy tree`).not.toBeNull();
 				const refined = improveSteiner(greedy!, input);
 				expect(validateNetwork(refined, input, sampleYard), label).toEqual([]);
-				expect(refined.tubingM, `${label}: refined <= greedy`).toBeLessThanOrEqual(
-					greedy!.tubingM + 1e-9
-				);
-				const saved = greedy!.tubingM - refined.tubingM;
-				const note = refined.notes.find((n) => n.startsWith('refined: '));
-				if (saved > 1e-9) {
+				// Since T-014-01 the pass optimizes the installer's bill, not
+				// meters: it will spend a little tape to save a junction, so the
+				// number that may never go up is the cost, not the tubing.
+				const was = installerScore(greedy!, PARALLEL_RUN_PENALTY, input.openGround);
+				const now = installerScore(refined, PARALLEL_RUN_PENALTY, input.openGround);
+				expect(now, `${label}: refined <= greedy`).toBeLessThanOrEqual(was + 1e-9);
+				const note = refined.notes.find((n) => n.startsWith('installer cost: '));
+				if (now < was - 1e-9) {
 					expect(note, `${label}: says what it saved`).toBe(
-						`refined: ${greedy!.tubingM.toFixed(2)} m → ${refined.tubingM.toFixed(2)} m`
+						`installer cost: ${was.toFixed(2)} → ${now.toFixed(2)} — ${INSTALLER_SCORE_TERMS}`
 					);
 				} else {
+					expect(refined, `${label}: nothing saved, nothing changed`).toBe(greedy);
 					expect(note, `${label}: nothing saved, nothing claimed`).toBeUndefined();
 				}
 			}
