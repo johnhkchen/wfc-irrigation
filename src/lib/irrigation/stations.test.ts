@@ -79,8 +79,10 @@ const isConnected = (heads: SprinklerHead[], limitM: number): boolean => {
 describe('buildStations', () => {
 	it('splits the front lawn into as many stations as the tap forces', () => {
 		const flow = zoneFlows.get('z-front')!;
-		expect(flow).toBeGreaterThan(70);
-		expect(flow).toBeLessThan(72);
+		// One head lighter than it used to be: the head that stood on the front
+		// walk's edge has nowhere diggable on its own edge to slide to (T-010-04).
+		expect(flow).toBeGreaterThan(67);
+		expect(flow).toBeLessThan(69);
 		// The rule, not the number: sum the flow, divide by capacity, round up.
 		expect(forZone('z-front')).toHaveLength(Math.ceil(flow / CAPACITY_LPM));
 		expect(forZone('z-front')).toHaveLength(3);
