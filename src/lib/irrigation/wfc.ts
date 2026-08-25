@@ -33,6 +33,8 @@ import { improveSteiner, routeSteiner } from './steiner';
 import type { PortalGate } from './portals';
 import type { PipeClass } from './components';
 import { bandExcessKPa } from './feed-point';
+import { POINT_EMITTER_MIN_KPA } from './hydraulic-audit';
+import { tapPressureKPa } from './supply';
 
 export interface DripInput {
 	zoneId: string;
@@ -135,6 +137,24 @@ export interface DripInput {
 	 * judged a tree by the same rules whether it was gated or not.
 	 */
 	portals?: PortalGate;
+	/**
+	 * The pressure rail (T-016-03): the most friction this run's pipe may eat
+	 * on the way to anything it waters, and the flow to price that friction at.
+	 *
+	 * A band is a cell of distance from the source, so at a fixed flow the
+	 * friction down to a cell is a fixed price per band — which makes "no path
+	 * may lose more than the zone's whole budget" the same KIND of rule as
+	 * `maxBands`, and it is enforced in the same place: the deterministic
+	 * router refuses to attach a cell past the ceiling, in the greedy build and
+	 * in the refinement sweeps alike. `flowLph` is the run's WHOLE flow, which
+	 * is the worst thing any one segment of it could be carrying, so the rail
+	 * is a bound and never an estimate.
+	 *
+	 * Routing only, and only by the deterministic router: the banded-WFC solver
+	 * does not read it, and no validator does either — the rail changes which
+	 * trees exist, never what makes a tree valid.
+	 */
+	lossRail?: { cls: PipeClass; flowLph: number; budgetKPa: number };
 }
 
 /**
@@ -744,6 +764,13 @@ function gridBfs(
 // buildDripInput
 // ---------------------------------------------------------------------------
 
+/**
+ * What a drip zone's pipe is made of — the ½″ lateral, the same class
+ * `materialize` lays a drip run in and plan.ts names its spine. Stated here
+ * because the pressure rail below has to price friction in something.
+ */
+const DRIP_RUN_CLASS: PipeClass = 'lateral-13mm';
+
 export function buildDripInput(
 	zone: Hydrozone,
 	yard: Yard,
@@ -810,6 +837,17 @@ export function buildDripInput(
 		emitterLph: EMITTER_LPH
 	};
 	if (opts?.seed !== undefined) input.seed = opts.seed;
+
+	// The hard rail (T-016-03): a path that has already eaten this zone's whole
+	// pressure budget before the water arrives is not a layout anybody would
+	// lay, so the router never grows one — the same kind of ceiling as
+	// `maxBands`. Priced at the zone's WHOLE draw, which is the most any one
+	// length of its pipe could be carrying, against what a point emitter needs
+	// to work off what the tap can lean on.
+	const zoneLph = emitters.reduce((sum, e) => sum + (e.lph ?? EMITTER_LPH), 0);
+	const budgetKPa = tapPressureKPa(yard) - POINT_EMITTER_MIN_KPA;
+	if (zoneLph > 0 && budgetKPa > 0)
+		input.lossRail = { cls: DRIP_RUN_CLASS, flowLph: zoneLph, budgetKPa };
 
 	// Slope shaping: sample the ground under every cell center, then depress
 	// every direction that would run the pipe up or down a bank instead of

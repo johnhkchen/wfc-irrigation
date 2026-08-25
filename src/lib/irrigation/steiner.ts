@@ -52,6 +52,7 @@
  *
  * Pure and framework-free, meters and y-down like everything in this folder.
  */
+import { frictionLossKPa } from './hydraulic-audit';
 import type { PortalGate } from './portals';
 import { crossesOnce, gateAllows, withoutGate } from './portals';
 import { withTautMeters } from './taut';
@@ -473,6 +474,30 @@ interface Terminals {
 	emitterLph: Float64Array;
 }
 
+/**
+ * The deepest band this run may reach — `maxBands`, and the pressure rail
+ * (T-016-03) where the caller set one.
+ *
+ * A band IS a cell of pipe from the source, so at the run's whole flow the
+ * friction down to a cell of band `b` is exactly `b` cell-steps of
+ * Hazen-Williams: a fixed price per band. "No path may lose more than this
+ * zone's whole budget" is therefore a band ceiling and nothing more exotic,
+ * which is why it is enforced beside `maxBands` rather than as a second
+ * mechanism. Pricing at the WHOLE flow is what makes it a bound: no segment of
+ * the run can ever carry more than that.
+ *
+ * A rail so tight that not even the first cell fits leaves a ceiling of 0, and
+ * the router refuses the zone — which is the honest answer, and the one the
+ * remediation ladder is there to catch.
+ */
+export function bandCeiling(input: DripInput): number {
+	const rail = input.lossRail;
+	if (!rail || !(rail.budgetKPa > 0)) return input.maxBands;
+	const perCell = frictionLossKPa(rail.cls, rail.flowLph, input.grid.cellM);
+	if (!(perCell > 0)) return input.maxBands;
+	return Math.min(input.maxBands, Math.floor(rail.budgetKPa / perCell));
+}
+
 /** The terminals, or null on the refusals every router in this file shares. */
 function readTerminals(input: DripInput): Terminals | null {
 	const { grid, passable, source } = input;
@@ -503,7 +528,8 @@ function readTerminals(input: DripInput): Terminals | null {
  * longer than `maxBands` cells.
  */
 function growTree(input: DripInput, order: InsertOrder, t: Terminals): RouteState | null {
-	const { grid, passable, maxBands } = input;
+	const { grid, passable } = input;
+	const maxBands = bandCeiling(input);
 	const st = new RouteState(
 		grid.cols,
 		grid.rows,
@@ -805,7 +831,7 @@ function stateScore(
  * Sweep until a whole pass changes nothing.
  */
 function refineTree(st: RouteState, t: Terminals, input: DripInput): void {
-	const { maxBands } = input;
+	const maxBands = bandCeiling(input);
 	const conn = new Uint8Array(st.n);
 	const prices = pricesFor(input);
 	const penalty = input.parallelRunPenalty ?? PARALLEL_RUN_PENALTY;

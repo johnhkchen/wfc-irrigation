@@ -169,7 +169,6 @@ export function materialize(
 	// pull against — and stops only at a tee, a cross or a dead end. Anchors are
 	// visited in discovery order and their child directions in N,E,S,W order, so
 	// ids are stable for a given network.
-	const rigidRun = PIPE_BEND_POLICY[runClass] === 'rigid';
 	const queue: Array<{ cell: DripCell; ref: DripPartRef }> = [{ cell: root, ref: kitRef }];
 	while (queue.length > 0) {
 		const { cell: anchor, ref: anchorRef } = queue.shift()!;
@@ -207,6 +206,14 @@ export function materialize(
 				cur = byCell.get(key(cur.col + DC[nd], cur.row + DR[nd]))!;
 			}
 
+			// -- What this run is made of. Ordinarily the network's own class;
+			//    where the remediation ladder promoted a trunk spine a size
+			//    coarser (remediate.ts) the cells of that spine say so, and a run
+			//    takes its class from its FIRST cell past the anchor — a spine is
+			//    made of whole runs, because a run only ever ends at a fitting.
+			const runCls = cells[1]?.pipeClass ?? runClass;
+			const rigidRun = PIPE_BEND_POLICY[runCls] === 'rigid';
+
 			// -- Pull it taut inside its own corridor, then (for pipe that turns
 			//    only at a fitting) snap what is left to angles that exist.
 			const corridor = corridorOf(net.grid, cells, yard);
@@ -226,7 +233,7 @@ export function materialize(
 			let parentRef = anchorRef;
 			for (let leg = 0; leg + 1 < points.length; leg++) {
 				const segRef = addSegment(
-					runClass,
+					runCls,
 					points[leg],
 					points[leg + 1],
 					dist(points[leg], points[leg + 1]),

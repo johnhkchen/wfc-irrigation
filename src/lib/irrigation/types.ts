@@ -17,6 +17,7 @@ import type { Terrain } from './terrain';
 import type { RegimeFit } from './regime';
 import type { LateralNetwork } from './laterals';
 import type { Manifold } from './manifold';
+import type { PipeClass } from './components';
 
 export type Vec2 = readonly [number, number];
 
@@ -239,6 +240,17 @@ export interface DripCell {
 	 * Absent means "the network default", so a hand-built cell stays valid.
 	 */
 	emitterLph?: number;
+	/**
+	 * What the pipe THROUGH this cell is made of, when it is not the class the
+	 * rest of the run is laid in. Written by the remediation ladder's upsize
+	 * rung (remediate.ts) when a run's trunk spine has to be a size coarser to
+	 * hold its pressure, and read by `materialize` — so the parts list buys the
+	 * bigger pipe and the audit walks it at the bigger bore.
+	 *
+	 * Absent means "whatever the run is laid in", so a hand-built cell and
+	 * every network laid before T-016-03 stays exactly as it was.
+	 */
+	pipeClass?: PipeClass;
 }
 
 /**

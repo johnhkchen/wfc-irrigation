@@ -246,6 +246,67 @@ function stationsForZone(
 	}));
 }
 
+/**
+ * A zone whose valves the remediation ladder has already cut, by item id.
+ *
+ * Rung 3 (T-016-03) divides a failing station at its HYDRAULIC midpoint, which
+ * is not where geometry would put a band edge — so once it has decided, the
+ * banding must not re-decide. The map is zone id → groups of item ids (head ids
+ * for a sprinkler zone, `c{col}-r{row}` cell ids for a drip one), and a zone
+ * that appears in it is cut exactly that way. Numbering stays west-to-east, so
+ * the ids downstream — program packing, electrical, the valve boxes — are the
+ * ones they would always have been.
+ */
+export type StationSplits = ReadonlyMap<string, readonly (readonly string[])[]>;
+
+/** What {@link buildStations} takes beyond the layouts themselves. */
+export interface StationOptions {
+	/** Valve cuts the remediation ladder has already made. */
+	splits?: StationSplits;
+}
+
+/**
+ * Cut a zone into the groups the ladder decided on, in the zone's own item
+ * order. Items no group names keep their place by falling onto the group
+ * nearest them in the list — in practice there are none, since a split is a
+ * partition of the station's own members.
+ */
+function stationsFromSplit(
+	zoneId: string,
+	items: Item[],
+	groups: readonly (readonly string[])[]
+): Array<{ zoneId: string; id: string; members: Item[]; flowLpm: number }> {
+	const byId = new Map(items.map((it) => [it.id, it]));
+	const claimed = new Set<string>();
+	const bands: Item[][] = [];
+	for (const group of groups) {
+		const members: Item[] = [];
+		for (const id of group) {
+			const it = byId.get(id);
+			if (!it || claimed.has(id)) continue;
+			claimed.add(id);
+			members.push(it);
+		}
+		if (members.length > 0) bands.push(members);
+	}
+	const leftovers = items.filter((it) => !claimed.has(it.id));
+	if (leftovers.length > 0) {
+		if (bands.length === 0) bands.push(leftovers);
+		else bands[bands.length - 1].push(...leftovers);
+	}
+	if (bands.length === 0) return [];
+
+	const westToEast = bands
+		.map((members) => ({ members, c: centroid(members) }))
+		.sort((a, b) => a.c[0] - b.c[0] || a.c[1] - b.c[1]);
+	return westToEast.map(({ members }, i) => ({
+		zoneId,
+		id: `${zoneId}-s${i + 1}`,
+		members: members.slice().sort((a, b) => a.index - b.index),
+		flowLpm: totalFlow(members)
+	}));
+}
+
 const headItem = (head: SprinklerHead, index: number): Item => ({
 	id: head.id,
 	at: head.at,
@@ -291,16 +352,27 @@ export function buildStations(
 	sprinklers: SprinklerLayout[],
 	dripNets: DripNetwork[],
 	capacityLpm: number,
-	seed = 1
+	seed = 1,
+	opts: StationOptions = {}
 ): Station[] {
 	void seed; // Accepted so callers need not change; the banding never reads it.
 	if (!(capacityLpm > 0)) {
 		throw new Error(`buildStations: capacityLpm must be positive, got ${capacityLpm}`);
 	}
 	const out: Station[] = [];
+	/** The ladder's cut where it made one, the banding's otherwise. */
+	const cut = (
+		zoneId: string,
+		items: Item[]
+	): Array<{ zoneId: string; id: string; members: Item[]; flowLpm: number }> => {
+		const groups = opts.splits?.get(zoneId);
+		return groups && groups.length > 0
+			? stationsFromSplit(zoneId, items, groups)
+			: stationsForZone(zoneId, items, capacityLpm);
+	};
 
 	for (const layout of sprinklers) {
-		for (const s of stationsForZone(layout.zoneId, orderSprinklerItems(layout), capacityLpm)) {
+		for (const s of cut(layout.zoneId, orderSprinklerItems(layout))) {
 			out.push({
 				id: s.id,
 				zoneId: s.zoneId,
@@ -321,7 +393,7 @@ export function buildStations(
 			index
 		}));
 		const ordered = bandOrder(items, longAxisDeg(items.map((it) => it.at)), cellM);
-		for (const s of stationsForZone(net.zoneId, ordered, capacityLpm)) {
+		for (const s of cut(net.zoneId, ordered)) {
 			out.push({
 				id: s.id,
 				zoneId: s.zoneId,

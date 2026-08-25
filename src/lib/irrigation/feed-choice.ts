@@ -62,12 +62,42 @@ const DR = [-1, 0, 1, 0] as const; // y is down, so N = row - 1
  */
 export const FEED_CANDIDATES = 3;
 
+/**
+ * How much heavier a FAILING device's path weighs than any other when the
+ * remediation ladder (T-016-03) re-runs this pass: **4**.
+ *
+ * Ordinarily the pass is choosing the feed point that helps the run as a whole,
+ * and every device's path counts the same. Rung 1 is asking a narrower
+ * question — "move the supply so THIS device stops starving" — and the honest
+ * way to ask it is to weigh that device's path heavier rather than to look at
+ * it alone: a move that saves the failing head 30 kPa and costs its neighbour
+ * 40 is not a fix. Four is enough that the failing path decides where a tie
+ * lands and never so much that the pass will ruin the rest of the run for it.
+ */
+export const FAILING_PATH_WEIGHT = 4;
+
 /** What the feed-point pass needs beyond the run itself. */
 export interface FeedChoiceOptions {
 	/** What feeds this run and what it is laid in — without it, nothing moves. */
 	pressure?: PressureContext;
 	/** Passed straight through to {@link routeSupply} for every candidate route. */
 	route?: SupplyRouteOptions;
+	/**
+	 * Cells (row-major on the run's own grid) whose device is FAILING its audit,
+	 * so their path is weighed {@link FAILING_PATH_WEIGHT} times heavier when
+	 * candidates are compared. Only the remediation ladder's re-feed rung sets
+	 * it; absent, every device's path counts the same and the pass behaves
+	 * exactly as it did in T-016-02.
+	 */
+	focus?: ReadonlySet<number>;
+	/**
+	 * Whether a candidate may cost the installer MORE than the run in hand.
+	 *
+	 * Normally it may not — the pass is an optimization, and a tee nobody needs
+	 * is a tee nobody should buy. Under the remediation ladder the choice is
+	 * against shipping a zone that fails its audit, and that is worth a fitting.
+	 */
+	allowCostlier?: boolean;
 }
 
 /** What the feed-point pass did to one run. */
@@ -141,6 +171,30 @@ function feedCellOf(net: DripNetwork, gate: PortalGate, area: number): number {
 }
 
 /**
+ * The number candidates are ranked by: the worst device path's friction, with
+ * the failing paths weighed {@link FAILING_PATH_WEIGHT} heavier.
+ *
+ * With no `focus` this is exactly {@link worstPathLossKPa}, so the pass that
+ * shipped in T-016-02 is untouched.
+ */
+function rankedLossKPa(
+	net: DripNetwork,
+	flows: NetworkFlows,
+	focus: ReadonlySet<number> | undefined
+): number {
+	if (!focus || focus.size === 0) return worstPathLossKPa(net, flows);
+	const walk = pipePressure(net, flows);
+	let worst = 0;
+	for (const i of walk.drawLph.keys()) {
+		const loss = walk.lossKPa.get(i);
+		if (loss === undefined) continue;
+		const weighted = focus.has(i) ? loss * FAILING_PATH_WEIGHT : loss;
+		if (weighted > worst) worst = weighted;
+	}
+	return worst;
+}
+
+/**
  * Move a run's feed point to wherever the pressure says it belongs.
  *
  * `input` is the run's own solver input, gate and all; `baseline` is the run
@@ -157,7 +211,9 @@ export function chooseFeedPoint(
 ): FeedChoice {
 	const gate = input.portals;
 	const pressure = opts.pressure;
+	const focus = opts.focus;
 	const flows: NetworkFlows | null = pressure ? { cls: pressure.cls } : null;
+	const weigh = (net: DripNetwork): number => (flows ? rankedLossKPa(net, flows, focus) : 0);
 	const still = (net: DripNetwork): FeedChoice => {
 		const loss = flows ? worstPathLossKPa(net, flows) : 0;
 		const spread = flows ? pressureSpreadKPa(net, flows) : 0;
@@ -235,7 +291,8 @@ export function chooseFeedPoint(
 				reachedAll = false;
 				break;
 			}
-			if (loss > worstInside) worstInside = loss;
+			const weighted = focus?.has(d) ? loss * FAILING_PATH_WEIGHT : loss;
+			if (weighted > worstInside) worstInside = weighted;
 		}
 		if (!reachedAll) continue;
 		screened.push({
@@ -245,6 +302,10 @@ export function chooseFeedPoint(
 	}
 
 	const baseLoss = worstPathLossKPa(baseline, flows);
+	// What the SCREEN and the confirm bar are compared against: the same number
+	// where nothing is failing, the failing path's weighted loss where the
+	// remediation ladder handed one over.
+	const baseRank = weigh(baseline);
 	const baseSpread = pressureSpreadKPa(baseline, flows);
 	const price = (net: DripNetwork): number =>
 		installerScore(
@@ -258,24 +319,31 @@ export function chooseFeedPoint(
 	// three candidates.
 	screened.sort((a, b) => a.estKPa - b.estKPa || a.cell - b.cell);
 
-	let best: { cell: number; net: DripNetwork; loss: number; score: number } | null = null;
+	let best: {
+		cell: number;
+		net: DripNetwork;
+		rank: number;
+		loss: number;
+		score: number;
+	} | null = null;
 	for (const candidate of screened.slice(0, FEED_CANDIDATES)) {
-		if (candidate.estKPa >= baseLoss - 1e-9) break; // the screen is sorted; none below is better
+		if (candidate.estKPa >= baseRank - 1e-9) break; // the screen is sorted; none below is better
 		const pinned = pinPortal(input, gate, area, candidate.cell);
 		const net = routeSupply(pinned, { ...opts.route, forceGate: true });
 		if (!net) continue;
 		if (feedCellOf(net, gate, area) !== candidate.cell) continue; // it crossed somewhere else
-		const loss = worstPathLossKPa(net, flows);
+		const rank = weigh(net);
 		const score = price(net);
-		if (loss >= baseLoss - 1e-9 || score > baseScore + 1e-9) continue;
+		if (rank >= baseRank - 1e-9) continue;
+		if (!opts.allowCostlier && score > baseScore + 1e-9) continue;
 		if (
 			best === null ||
-			loss < best.loss - 1e-9 ||
-			(Math.abs(loss - best.loss) <= 1e-9 &&
+			rank < best.rank - 1e-9 ||
+			(Math.abs(rank - best.rank) <= 1e-9 &&
 				(score < best.score - 1e-9 ||
 					(Math.abs(score - best.score) <= 1e-9 && candidate.cell < best.cell)))
 		) {
-			best = { cell: candidate.cell, net, loss, score };
+			best = { cell: candidate.cell, net, rank, loss: worstPathLossKPa(net, flows), score };
 		}
 	}
 
