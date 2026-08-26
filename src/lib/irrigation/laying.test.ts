@@ -133,15 +133,31 @@ describe('layingContext', () => {
 	});
 
 	it('sleeves what crosses a lawn', () => {
+		// Unchanged, and now the only sleeve a low-pressure line can earn: a lawn
+		// is mown, aerated and spiked, and a bare line under it is a line
+		// somebody eventually puts a fork through.
 		expect(layingContext(at([8, 2]), groundYard)).toBe('sleeve');
 	});
 
-	it('sleeves what crosses hard standing, and the cell either side of its edge', () => {
-		expect(layingContext(at([5, 6.5]), groundYard)).toBe('sleeve');
-		// The path's top edge is at y = 6: within a cell of it is still a sleeve,
-		// because a sleeve overhangs the crossing it protects.
-		expect(layingContext(at([5, 6 - LAYING_CELL_M + 0.05]), groundYard)).toBe('sleeve');
+	it('lays a low-pressure line ON hard standing, and digs the dirt beside it', () => {
+		// Re-pinned this session: drip is LOW-PRESSURE end to end, and a
+		// low-pressure line crosses unflagged hard standing ON GRADE — pinned at
+		// the edges, nothing dug for it (keep-out.ts `isLayable`). So the path is
+		// `surface` and not a sleeve, and the sleeve band that used to overhang
+		// its edge went with it: a meter of bare dirt beside the path is dug like
+		// any other meter of bare dirt, on both sides of the old band.
+		expect(layingContext(at([5, 6.5]), groundYard)).toBe('surface');
+		expect(layingContext(at([5, 6 - LAYING_CELL_M + 0.05]), groundYard)).toBe('dig');
 		expect(layingContext(at([5, 6 - LAYING_CELL_M - 0.05]), groundYard)).toBe('dig');
+	});
+
+	it('still digs a pressurized run over that same hard standing', () => {
+		// Rule 1 is untouched: the mainline and the 19 mm lateral hold line
+		// pressure, live below frost and below a spade, and geometry never gets a
+		// say. Only the low-pressure row of the table moved.
+		expect(layingContext(at([5, 6.5], 'mainline'), groundYard)).toBe('dig');
+		expect(layingContext(at([5, 6.5], 'lateral-19mm'), groundYard)).toBe('dig');
+		expect(layingContext(at([8, 2], 'mainline'), groundYard)).toBe('dig');
 	});
 
 	it('digs plain unplanted dirt, which is what the score always charged', () => {

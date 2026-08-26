@@ -26,9 +26,9 @@
  */
 import type { PipeClass } from './components';
 import { pressureDomainOf } from './components';
-import { distToRing, lerp, pointInRing } from './geometry';
+import { lerp, pointInRing } from './geometry';
 import { RISK_COST_FACTOR, insideRisk, paysRisk, treeRiskDisks } from './risk';
-import type { Plot, PlotKind, Vec2, Yard } from './types';
+import type { PlotKind, Vec2, Yard } from './types';
 
 /**
  * How a meter of pipe gets into the ground. Three, and no more — an installer
@@ -162,9 +162,11 @@ export interface LaidRun {
  *    lateral hold line pressure and live below frost and below a spade; there
  *    is no such thing as a mainline lying on the mulch, so geometry never gets
  *    a say (components.ts `pressureDomain`).
- * 2. **Hard standing means a sleeve.** Inside a `structure` or `paving` plot,
- *    or within {@link LAYING_CELL_M} of one's edge, the run is going under
- *    something that will not be lifted again — conduit, and pull it through.
+ * 2. **Hard standing means the surface.** A low-pressure line crosses a walk
+ *    or a patio ON GRADE, pinned at the edges, because nothing has to be dug
+ *    for it (keep-out.ts `isLayable`, which is the same rule read as
+ *    passability). Inside a `structure` or `paving` plot the answer is the
+ *    surface; the dirt beside its edge is ordinary dirt again.
  * 3. **Lawn means a sleeve too.** A lawn is mown, aerated and spiked, and a
  *    bare line under it is a line somebody will eventually put a fork through.
  * 4. **A bed or a tree well means the surface.** This is the dripline's own
@@ -178,16 +180,16 @@ export function layingContext(segment: LaidRun, yard: Yard): LayingContext {
 	const at = lerp(segment.from, segment.to, 0.5);
 	let planted = false;
 	for (const plot of yard.plots) {
-		if (HARDSCAPE_KINDS.has(plot.kind) && nearOrInside(at, plot)) return 'sleeve';
+		// Low-pressure line over UNFLAGGED hard standing lies ON it — drip tube
+		// crosses a walk on grade, pinned at the edges, because nothing has to
+		// be dug for it (keep-out.ts `isLayable`). A plot somebody flagged
+		// keep-out is different ground: nothing of ours lies on it at all, and
+		// a run already routed clear of it never asks this question.
+		if (HARDSCAPE_KINDS.has(plot.kind) && pointInRing(at, plot.ring)) return 'surface';
 		if (plot.kind === 'lawn' && pointInRing(at, plot.ring)) return 'sleeve';
 		if (PLANTED_KINDS.has(plot.kind) && pointInRing(at, plot.ring)) planted = true;
 	}
 	return planted ? 'surface' : 'dig';
-}
-
-/** Inside this plot, or within a cell of its edge. */
-function nearOrInside(p: Vec2, plot: Plot): boolean {
-	return pointInRing(p, plot.ring) || distToRing(p, plot.ring) <= LAYING_CELL_M;
 }
 
 /**
