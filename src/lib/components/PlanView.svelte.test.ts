@@ -341,3 +341,47 @@ describe('the names on the plots', () => {
 		expect(document.querySelectorAll('.plot-name text')).toHaveLength(0);
 	});
 });
+
+/**
+ * The greenhouse lots (T-025-03) is the densest board this planner draws: five
+ * pockets of dirt in one slab, six zones, three taps. The calm-plan rules
+ * (S-012) have to hold at that density too — every pocket on the board, and
+ * not one name written over another.
+ */
+describe('the greenhouse lots on the board', () => {
+	const POCKET_NAMES = [
+		'Back lawn',
+		'Long rows',
+		'East rows',
+		'Herb pocket',
+		'The planter',
+		'Fig corner'
+	];
+
+	it('draws all five pockets, and never writes one name over another', async () => {
+		const planner = new Planner();
+		planner.useDemoYard('greenhouse-lots');
+		await laid(planner);
+		render(PlanView, { planner });
+
+		for (const name of POCKET_NAMES) {
+			await expect
+				.element(page.getByRole('button', { name: `${name} — pick this plot` }))
+				.toBeInTheDocument();
+		}
+
+		await expect.poll(() => document.querySelectorAll('.plot-name text').length).toBeGreaterThan(0);
+		const chips = [...document.querySelectorAll('.plot-name g')].map((node) =>
+			node.getBoundingClientRect()
+		);
+		for (let i = 0; i < chips.length; i++) {
+			for (let j = i + 1; j < chips.length; j++) {
+				const a = chips[i];
+				const b = chips[j];
+				const clear =
+					a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+				expect(clear, `${a.x},${a.y} vs ${b.x},${b.y}`).toBe(true);
+			}
+		}
+	});
+});
