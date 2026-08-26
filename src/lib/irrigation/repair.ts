@@ -207,9 +207,23 @@ export function spaceJunctions(system: DripSystem, yard: Yard): DripSystem {
 		// moving downstream lengthens the run that already had to get there
 		// rather than shortening the one feeding it.
 		const deficit = MIN_JUNCTION_SPACING_M - worst.apart + 1e-6;
-		if (!nudge(worst.b, worst.a, deficit, byId, segments, yard)) {
-			if (!nudge(worst.a, worst.b, deficit, byId, segments, yard)) break;
-		}
+		// The whole deficit down the pipe, and where that will not go, half of it
+		// down each — one fitting slid one way and its neighbour the other, which
+		// is the same move made from both ends. A junction with a short run on
+		// one side has nowhere to take the whole nudge and refuses it outright;
+		// splitting it asks each side for only what it can give, and two
+		// half-nudges buy exactly the spacing one whole one would have. Nothing
+		// here can ever bring two fittings CLOSER: every move is directly away
+		// from the fitting being crowded and every refusal leaves the pair as it
+		// was.
+		const took =
+			nudge(worst.b, worst.a, deficit, byId, segments, yard) ||
+			nudge(worst.a, worst.b, deficit, byId, segments, yard) ||
+			[
+				nudge(worst.b, worst.a, deficit / 2, byId, segments, yard),
+				nudge(worst.a, worst.b, deficit / 2, byId, segments, yard)
+			].every(Boolean);
+		if (!took) break;
 		moved = true;
 	}
 

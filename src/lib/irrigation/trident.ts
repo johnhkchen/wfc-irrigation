@@ -845,6 +845,12 @@ const DR = [-1, 0, 1, 0] as const; // y is down, so N = row - 1
  * The walk from a laid run's SOURCE out to whichever of its cells lies nearest
  * `to`, pulled taut on its own corridor — the approach, borrowed whole.
  *
+ * Exported because the row-line router (row-lines.ts) borrows an approach for
+ * exactly the same reason this one does: the shapes disagree about the pipe ON
+ * the ground a zone waters, never about how the water gets there, and forking
+ * this walk would give the two candidates two different answers to a question
+ * they do not even dispute.
+ *
  * Read off the bands, which is where this project keeps the direction of a
  * tree: every non-source pipe cell has exactly one connected neighbour one band
  * nearer the valve (types.ts), so the walk back is unambiguous and needs no
@@ -854,7 +860,7 @@ const DR = [-1, 0, 1, 0] as const; // y is down, so N = row - 1
  * Null on anything that is not that: a run with no cells, a cell whose parent
  * is missing, a walk that loops.
  */
-function approachFrom(net: DripNetwork, to: Vec2, yard: Yard): Vec2[] | null {
+export function borrowedApproach(net: DripNetwork, to: Vec2, yard: Yard): Vec2[] | null {
 	const { grid } = net;
 	const { cols } = grid;
 	const byIdx = new Map<number, DripCell>();
@@ -1004,7 +1010,7 @@ export function routeTrident(input: DripInput, opts: TridentOptions = {}): DripN
 	const approachAt = opts.approach
 		? (to: Vec2): Vec2[] | null => {
 				const key = `${to[0]},${to[1]}`;
-				if (!walked.has(key)) walked.set(key, approachFrom(opts.approach!, to, yard));
+				if (!walked.has(key)) walked.set(key, borrowedApproach(opts.approach!, to, yard));
 				return walked.get(key)!;
 			}
 		: null;

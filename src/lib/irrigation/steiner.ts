@@ -60,6 +60,7 @@ import { networkRiskM, riskExtraM, riskNote, withoutRisk, worstRiskDisk } from '
 import type { RiskDisk } from './risk';
 import { routeOpen } from './open-tree';
 import { routeTrident, teeSpacingCov } from './trident';
+import { routeRowLines } from './row-lines';
 import type { DripCell, DripNetwork, Yard } from './types';
 import { E, N, S, W } from './types';
 import type { DripInput } from './wfc';
@@ -1167,6 +1168,17 @@ export interface SupplyRouteOptions {
 	 * Off leaves this function exactly what it was before T-024-02.
 	 */
 	trident?: boolean;
+	/**
+	 * Offer the CONSTRUCTED row lines (row-lines.ts) as the third candidate
+	 * alongside the Steiner tree and the trident (T-026-02). Default true, and
+	 * true is the shipping behavior — but it only ever changes anything where
+	 * the caller also handed over {@link DripInput.headRows}, because a run with
+	 * no rows behind it has no rows to lay lines down.
+	 *
+	 * Only a test standing up the pre-T-026-02 control has any business turning
+	 * it off.
+	 */
+	rowLines?: boolean;
 }
 
 /**
@@ -1368,7 +1380,7 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 	// would be measuring two.
 	const duel =
 		opts.trident && opts.yard && opts.openRoute !== false
-			? bestOfShapes(input, steinerNet, opts.yard)
+			? bestOfShapes(input, steinerNet, opts.yard, opts.rowLines !== false)
 			: null;
 	const net = duel ? duel.net : steinerNet;
 	if (open && steinerNet === open)
@@ -1404,16 +1416,20 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 
 	const made = opts.tubing ? ` of ${opts.tubing}` : '';
 	net.notes.push(
-		net !== open && net !== grid
-			? `router: trident, constructed and deterministic — ${net.tubingM.toFixed(2)} m${made} on ` +
+		duel && duel.shape === 'row-lines'
+			? `router: row lines, constructed and deterministic — ${net.tubingM.toFixed(2)} m${made} on ` +
+					`the grid, ${(net.tautM ?? net.tubingM).toFixed(2)} m as it is really laid: one straight ` +
+					`pull down each row of heads the layout laid, and one header joining their ends`
+			: net !== open && net !== grid
+				? `router: trident, constructed and deterministic — ${net.tubingM.toFixed(2)} m${made} on ` +
 					`the grid, ${(net.tautM ?? net.tubingM).toFixed(2)} m as it is really laid: one spine ` +
 					`down the grain of this ground with straight branches square off it`
-			: net === open
-				? `router: free-space Steiner, deterministic — ${net.tubingM.toFixed(2)} m${made} on the ` +
-					`grid, ${(net.tautM ?? net.tubingM).toFixed(2)} m as it is really laid, planned in ` +
-					`continuous space from fixed terminals and validated on the grid`
-				: `router: ${net === greedy ? 'greedy' : 'refined'} Steiner, deterministic — ` +
-					`${net.tubingM.toFixed(2)} m${made}, laid from fixed terminals with no sampling and no seed`
+				: net === open
+					? `router: free-space Steiner, deterministic — ${net.tubingM.toFixed(2)} m${made} on the ` +
+						`grid, ${(net.tautM ?? net.tubingM).toFixed(2)} m as it is really laid, planned in ` +
+						`continuous space from fixed terminals and validated on the grid`
+					: `router: ${net === greedy ? 'greedy' : 'refined'} Steiner, deterministic — ` +
+						`${net.tubingM.toFixed(2)} m${made}, laid from fixed terminals with no sampling and no seed`
 	);
 
 	if (input.openGround) {
@@ -1464,32 +1480,46 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 export const SHAPE_TIE_BAND = 0.01;
 
 /**
- * The free-space Steiner tree against the constructed trident, priced the way
- * the crew installs them, and the cheaper one shipped (T-024-02).
+ * The free-space Steiner tree against the two CONSTRUCTED shapes — the trident
+ * (trident.ts) and the row lines (row-lines.ts) — priced the way the crew
+ * installs them, and the cheapest one shipped (T-024-02, widened to three by
+ * T-026-02).
  *
- * Both are judged by the PASS-AWARE {@link installerScore} — the yard in hand,
- * so every setup the trencher makes is on the bill (passes.ts). That is the
- * whole reason this duel is worth having: on meters alone the discovered tree
- * usually wins, and on meters plus setups a spine somebody can string a line
- * down usually does.
+ * All three are judged by the PASS-AWARE {@link installerScore} — the yard in
+ * hand, so every setup the trencher makes is on the bill (passes.ts). That is
+ * the whole reason this duel is worth having: on meters alone the discovered
+ * tree usually wins, and on meters plus setups a shape somebody can string a
+ * line down usually does.
+ *
+ * The challengers are taken in a FIXED order, each against the answer standing
+ * at the time — the Steiner tree first, then whatever has beaten it — so the
+ * three-way is decided by the same one-on-one rule the two-way was, and a run
+ * with no rows behind it gets byte for byte the layout it got before row lines
+ * existed.
  *
  * **The tie-break, and only as a tie-break.** Inside {@link SHAPE_TIE_BAND} of
  * equal cost the layout whose tees are more EVENLY spaced ships — the lower
  * coefficient of variation (trident.ts `teeSpacingCov`), which is what "every
- * so many meters down one line" measures. Where that cannot separate them —
- * neither has two gaps to compare, or the two are equal — the standing answer
- * stands, and the standing answer is the tree that shipped before this existed.
- * Nothing here buys a meter: the band only chooses between two bills that are
- * already the same.
+ * so many meters down one line" measures. Where that cannot separate them the
+ * standing answer stands. Nothing here buys a meter: the band only chooses
+ * between two bills that are already the same.
  *
- * Both scores go in the notes whichever way it went, because "we looked and
+ * **The doubles-back guard.** A shape that runs beside itself is a shape nobody
+ * digs, however it prices. `PARALLEL_RUN_PENALTY` charges by the PAIR OF CELLS
+ * and a constructed layout can lay a long line a cell off its header for a
+ * handful of them — so the stretch itself is the check, and the standing run is
+ * the bar: a challenger may not double back on itself any further than the tree
+ * it is trying to beat already does.
+ *
+ * Every score goes in the notes whichever way it went, because "we looked and
  * kept what we had" is exactly as much a decision as "we changed shape".
  */
 function bestOfShapes(
 	input: DripInput,
 	steinerNet: DripNetwork,
-	yard: Yard
-): { net: DripNetwork; notes: string[] } {
+	yard: Yard,
+	rowLines: boolean
+): { net: DripNetwork; notes: string[]; shape: ShapeName } {
 	const price = (net: DripNetwork): number =>
 		installerScore(
 			net,
@@ -1499,67 +1529,129 @@ function bestOfShapes(
 			undefined,
 			yard
 		);
-	const steinerScore = price(steinerNet);
-	const trident = routeTrident(input, {
+	const worstM = (net: DripNetwork): number => selfParallelStretches(net, { yard })[0]?.meters ?? 0;
+	// The trees (T-023-02). A constructed shape is a straight cut and cannot
+	// sweep round a trunk, so left to the bill alone it would win a lawn by
+	// driving a line through roots the discovered tree had just gone round —
+	// and the surcharge on a meter of trench is nowhere near enough to stop it.
+	// So the trees are a GUARD here rather than a price, exactly like the
+	// doubles-back one below and read the same way: a challenger may not buy
+	// more ground under a tree than the run it is trying to beat already does.
+	// At factor 1, which is drip and every control, there are no disks and this
+	// reads zero against zero for every shape.
+	const disks = input.risk?.disks ?? [];
+	const underTreesM = (net: DripNetwork): number => networkRiskM(net, disks);
+	// The two shapes disagree about the ground the zone waters, not about how the
+	// water gets there — so both constructed candidates borrow this run's
+	// approach and the duel is fought over the part that is genuinely in dispute.
+	const shapeOpts = {
 		yard,
 		maxBands: bandCeiling(input),
 		gate: input.portals ?? null,
-		// The two shapes disagree about the ground the zone waters, not about how
-		// the water gets there — so the trident borrows this run's approach and
-		// the duel is fought over the part that is genuinely in dispute.
 		approach: steinerNet
-	});
-	if (!trident) {
-		return {
-			net: steinerNet,
-			notes: [
-				`best of two shapes: free-space Steiner ${steinerScore.toFixed(2)} against a trident — ` +
-					`no spine down this ground reaches everything it waters, so the Steiner tree ships`
-			]
-		};
+	};
+	const trident = routeTrident(input, shapeOpts);
+	const rows = rowLines ? routeRowLines(input, shapeOpts) : null;
+
+	const standing = {
+		shape: 'steiner' as ShapeName,
+		net: steinerNet,
+		score: price(steinerNet),
+		cov: teeSpacingCov(steinerNet, yard),
+		doublesBackM: worstM(steinerNet),
+		underTreesM: underTreesM(steinerNet)
+	};
+	const challengers = [
+		{ shape: 'trident' as ShapeName, net: trident },
+		{ shape: 'row-lines' as ShapeName, net: rows }
+	]
+		.filter((c): c is { shape: ShapeName; net: DripNetwork } => c.net !== null)
+		.map((c) => ({
+			...c,
+			score: price(c.net),
+			cov: teeSpacingCov(c.net, yard),
+			doublesBackM: worstM(c.net),
+			underTreesM: underTreesM(c.net)
+		}));
+
+	let best = standing;
+	const beaten: string[] = [];
+	for (const c of challengers) {
+		// One cell of it is the raster, not two trenches: a constructed line is
+		// planned in the open and traced onto cells, and a chain that steps round
+		// a corner lies a cell beside its neighbour for a cell's length. The bar
+		// is therefore the standing run's own doubling or one cell, whichever is
+		// the more forgiving — and a real stretch, meters of trench laid beside
+		// meters of trench, is nowhere near either.
+		const doublesBack = c.doublesBackM > Math.max(standing.doublesBackM, input.grid.cellM) + 1e-9;
+		const underTrees = c.underTreesM > standing.underTreesM + 1e-9;
+		const tied =
+			Math.abs(c.score - best.score) <= SHAPE_TIE_BAND * Math.min(c.score, best.score) + 1e-9;
+		const wins =
+			!doublesBack &&
+			!underTrees &&
+			(tied
+				? c.cov !== null && (best.cov === null || c.cov < best.cov - 1e-9)
+				: c.score < best.score - 1e-9);
+		if (underTrees)
+			beaten.push(
+				`${SHAPE_WORDS[c.shape]} would put ${c.underTreesM.toFixed(1)} m of trench inside a ` +
+					`tree's risk disk against this run's ${standing.underTreesM.toFixed(1)} m, and a ` +
+					`straight cut cannot sweep round a trunk — so it does not ship whatever it prices`
+			);
+		else if (doublesBack)
+			beaten.push(
+				`${SHAPE_WORDS[c.shape]} runs beside itself for ${c.doublesBackM.toFixed(2)} m against ` +
+					`this run's ${standing.doublesBackM.toFixed(2)} m, and two trenches a cell apart is ` +
+					`one trench nobody wanted — so it does not ship whatever it prices`
+			);
+		else if (tied)
+			beaten.push(
+				`${SHAPE_WORDS[c.shape]} is within ${(SHAPE_TIE_BAND * 100).toFixed(0)}% of ` +
+					`${SHAPE_WORDS[best.shape]}, so the T-021-02 ruling settles it as a tie-break and ` +
+					`nothing more — the evener tee spacing ships: ${SHAPE_WORDS[best.shape]} ` +
+					`${covSaid(best.cov)} against ${SHAPE_WORDS[c.shape]} ${covSaid(c.cov)}`
+			);
+		else
+			beaten.push(
+				`${SHAPE_WORDS[c.shape]} against ${SHAPE_WORDS[best.shape]} is not a tie — ` +
+					`${(SHAPE_TIE_BAND * 100).toFixed(0)}% apart is ` +
+					`${(SHAPE_TIE_BAND * Math.min(c.score, best.score)).toFixed(2)} here and these two ` +
+					`are ${Math.abs(c.score - best.score).toFixed(2)} apart, so the bill decides and the ` +
+					`tee spacing is information only (${SHAPE_WORDS[best.shape]} ${covSaid(best.cov)}, ` +
+					`${SHAPE_WORDS[c.shape]} ${covSaid(c.cov)})`
+			);
+		if (wins) best = c;
 	}
-	const tridentScore = price(trident);
-	// A shape that runs beside itself is a shape nobody digs, however it prices.
-	// `PARALLEL_RUN_PENALTY` charges by the PAIR OF CELLS and a constructed
-	// layout can lay a long branch a cell off the spine for a handful of them —
-	// so the stretch itself is the check, and the standing run is the bar: the
-	// trident may not double back on itself any further than the tree it is
-	// trying to beat already does.
-	const worstM = (net: DripNetwork): number => selfParallelStretches(net, { yard })[0]?.meters ?? 0;
-	const doublesBack = worstM(trident) > Math.max(worstM(steinerNet), 1e-9) + 1e-9;
-	const tied =
-		Math.abs(tridentScore - steinerScore) <=
-		SHAPE_TIE_BAND * Math.min(tridentScore, steinerScore) + 1e-9;
-	const steinerCov = teeSpacingCov(steinerNet, yard);
-	const tridentCov = teeSpacingCov(trident, yard);
-	const tridentWins =
-		!doublesBack &&
-		(tied
-			? tridentCov !== null && (steinerCov === null || tridentCov < steinerCov - 1e-9)
-			: tridentScore < steinerScore - 1e-9);
-	const winner = tridentWins ? trident : steinerNet;
+
+	const scoreSaid = (shape: ShapeName, net: DripNetwork | null, score: number | null): string =>
+		net === null || score === null
+			? `no ${SHAPE_WORDS[shape]} (this ground does not take one)`
+			: `${SHAPE_WORDS[shape]} ${score.toFixed(2)}`;
+	const found = new Map(challengers.map((c) => [c.shape, c]));
 	const said =
-		`best of two shapes, priced the way they get installed with every trench setup on the ` +
-		`bill: free-space Steiner ${steinerScore.toFixed(2)} against trident ` +
-		`${tridentScore.toFixed(2)} — the ${tridentWins ? 'trident' : 'Steiner tree'} ships by ` +
-		`${Math.abs(tridentScore - steinerScore).toFixed(2)}`;
-	const covSaid = (cov: number | null): string =>
-		cov === null ? 'too few tees to compare' : cov.toFixed(3);
-	const notes = [
-		said,
-		doublesBack
-			? `the trident runs beside itself for ${worstM(trident).toFixed(2)} m against this run's ` +
-				`${worstM(steinerNet).toFixed(2)} m, and two trenches a cell apart is one trench ` +
-				`nobody wanted — so it does not ship whatever it prices`
-			: tied
-				? `within ${(SHAPE_TIE_BAND * 100).toFixed(0)}% of equal cost, so the T-021-02 ruling ` +
-					`settles it as a tie-break and nothing more — the evener tee spacing ships: ` +
-					`Steiner ${covSaid(steinerCov)} against trident ${covSaid(tridentCov)}`
-				: `not a tie — ${(SHAPE_TIE_BAND * 100).toFixed(0)}% apart is ` +
-					`${(SHAPE_TIE_BAND * Math.min(tridentScore, steinerScore)).toFixed(2)} here and these ` +
-					`two are ${Math.abs(tridentScore - steinerScore).toFixed(2)} apart, so the bill ` +
-					`decides and the tee spacing is information only (Steiner ${covSaid(steinerCov)}, ` +
-					`trident ${covSaid(tridentCov)})`
-	];
-	return { net: winner, notes };
+		`best of three shapes, priced the way they get installed with every trench setup on the ` +
+		`bill: ${scoreSaid('steiner', steinerNet, standing.score)} against ` +
+		`${scoreSaid('trident', trident, found.get('trident')?.score ?? null)} against ` +
+		`${scoreSaid('row-lines', rows, found.get('row-lines')?.score ?? null)} — the ` +
+		`${SHAPE_WORDS[best.shape]} ships by ${Math.abs(best.score - standing.score).toFixed(2)}`;
+	return {
+		net: best.net,
+		shape: best.shape,
+		notes: beaten.length > 0 ? [said, ...beaten] : [said]
+	};
 }
+
+/** Which of the three shapes a run was laid as. */
+type ShapeName = 'steiner' | 'trident' | 'row-lines';
+
+/** What each shape is called in a note a person reads. */
+const SHAPE_WORDS: Record<ShapeName, string> = {
+	steiner: 'free-space Steiner',
+	trident: 'trident',
+	'row-lines': 'row lines'
+};
+
+/** A tee-spacing reading, or why there is not one. */
+const covSaid = (cov: number | null): string =>
+	cov === null ? 'too few tees to compare' : cov.toFixed(3);
