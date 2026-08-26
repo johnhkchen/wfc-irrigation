@@ -8,7 +8,7 @@
  * (docs/knowledge/irrigation-numbers.md, §"Water supply / design capacity"
  * and §"Hydraulics"), the same way catalog.ts cites its hardware figures.
  */
-import type { DesignCapacity, SupplyMeasurement, Yard } from './types';
+import type { DesignCapacity, SupplyMeasurement, Tap, Yard } from './types';
 
 /**
  * Maximum safe flow through a water meter, liters/minute, by nominal size.
@@ -159,10 +159,13 @@ export function deriveCapacity(m: SupplyMeasurement): DesignCapacity {
 }
 
 /**
- * The flow a yard may actually draw: derived from a real measurement when
- * there is one, otherwise the hand-entered `supplyLpm`.
+ * The flow a yard may actually draw at its MAIN tap: what the tap says where
+ * the yard names its taps, derived from a real measurement where there is one,
+ * and the hand-entered `supplyLpm` otherwise.
  */
 export function effectiveSupplyLpm(yard: Yard): number {
+	const named = yard.taps?.[0];
+	if (named) return named.flowLpm;
 	return yard.supply ? deriveCapacity(yard.supply).maxFlowLpm : yard.supplyLpm;
 }
 
@@ -176,5 +179,49 @@ export const ASSUMED_STATIC_KPA = 483;
 
 /** What the plan may lean on at the tap: measured where it was measured, assumed otherwise. */
 export function tapPressureKPa(yard: Yard): number {
+	const named = yard.taps?.[0];
+	if (named) return named.pressureKPa;
 	return yard.supply ? deriveCapacity(yard.supply).workingKPa : ASSUMED_STATIC_KPA;
+}
+
+/**
+ * Every tap on a yard, main tap first — the one shape every caller reads.
+ *
+ * A yard that names {@link Yard.taps} gets its own list back untouched. A yard
+ * that does not — which is every yard planned before there was more than one
+ * tap to name — gets the single main tap it has always had, standing at
+ * `poc`, carrying the flow and the pressure the two functions above already
+ * answer for it. So a one-tap yard needs no migration and no new field: it is
+ * a many-tap yard whose list happens to be one long.
+ */
+export function yardTaps(yard: Yard): Tap[] {
+	if (yard.taps && yard.taps.length > 0) return yard.taps;
+	return [
+		{
+			at: yard.poc,
+			kind: 'main-tap',
+			flowLpm: effectiveSupplyLpm(yard),
+			pressureKPa: tapPressureKPa(yard)
+		}
+	];
+}
+
+/**
+ * The yard as ONE tap sees it: the same ground, the same plots, fed from this
+ * bib alone.
+ *
+ * This is how an island is planned — `buildPlan` hands the whole orchestration
+ * a yard whose only tap is the one standing on that island, so every "what
+ * does the tap give?" question in the planner answers for that bib and no
+ * other. The ground is untouched, which is the point: the diggable mask is
+ * still disconnected across the slab, so a run leaving this tap physically
+ * cannot arrive on another island.
+ */
+export function yardAtTap(yard: Yard, tap: Tap): Yard {
+	return {
+		...yard,
+		poc: tap.at,
+		supplyLpm: tap.flowLpm,
+		taps: [{ ...tap }]
+	};
 }

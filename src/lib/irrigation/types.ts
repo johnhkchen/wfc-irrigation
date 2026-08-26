@@ -113,6 +113,33 @@ export interface DesignCapacity {
 	notes: string[];
 }
 
+/**
+ * One place water comes OUT of the house — the thing a hose or a mainline
+ * actually screws onto.
+ *
+ * A yard used to have exactly one, `Yard.poc`, and most still do. A
+ * concrete-partitioned lot has several: a bib per pocket of dirt, because
+ * nobody trenches under a slab to reach the strip on the other side of it.
+ * They are not interchangeable — each one only reaches the ground it stands
+ * on (see islands.ts), so which tap feeds a zone is a fact about the ground,
+ * not a preference.
+ *
+ * `kind` is what it is at the wall: the `main-tap` is the point of connection
+ * the whole system is designed off, and a `hose-bib` is a spigot on a branch
+ * of the house plumbing. The distinction is real money — the main tap is
+ * where the backflow preventer and the timer go — so it is said rather than
+ * inferred from position in the list.
+ */
+export interface Tap {
+	/** Where it stands, plan meters. */
+	at: Vec2;
+	kind: 'main-tap' | 'hose-bib';
+	/** What may be drawn from it, liters/minute. */
+	flowLpm: number;
+	/** What it holds while that flow runs, kPa. */
+	pressureKPa: number;
+}
+
 /** The property being planned. */
 export interface Yard {
 	id: string;
@@ -120,7 +147,14 @@ export interface Yard {
 	/** Bounding size [width, height] in meters; all plot coordinates live in [0,w]x[0,h]. */
 	size: Vec2;
 	plots: Plot[];
-	/** Point of connection — the spigot/valve manifold everything runs from. */
+	/**
+	 * Point of connection — the spigot/valve manifold everything runs from.
+	 *
+	 * This is the MAIN tap and always has been. Where a yard names {@link
+	 * Yard.taps} it is `taps[0].at`; where it does not, it is the only tap
+	 * there is. Read it through `yardTaps` (supply.ts) rather than here, so a
+	 * one-tap yard and a many-tap yard are the same shape to every caller.
+	 */
 	poc: Vec2;
 	/** Flow available at the POC, liters/minute. Fallback when `supply` is absent. */
 	supplyLpm: number;
@@ -129,6 +163,21 @@ export interface Yard {
 	 * from it (see supply.ts) instead of trusting `supplyLpm`.
 	 */
 	supply?: SupplyMeasurement;
+	/**
+	 * Every tap on the property, `taps[0]` being the main one at
+	 * {@link Yard.poc}.
+	 *
+	 * Absent on a yard with one tap — which is every yard planned before
+	 * T-025-01 — and `yardTaps` (supply.ts) synthesizes the single main tap
+	 * from `poc`, `supplyLpm`/`supply` and the assumed static pressure, so
+	 * nothing downstream has to know which kind of yard it is holding. Say it
+	 * out loud only where there is more than one, or where a bib's own flow
+	 * and pressure differ from the house's.
+	 *
+	 * Pipe cannot cross a slab, so a tap only feeds the island of diggable
+	 * ground it stands on — see islands.ts, which is where that is decided.
+	 */
+	taps?: Tap[];
 	/**
 	 * The lay of the land. Absent means flat — there is no zero-filled default
 	 * terrain, so every module can treat `terrain === undefined` as "no slope
@@ -549,5 +598,49 @@ export interface IrrigationPlan {
 	 * plan that was never audited at all.
 	 */
 	remediations?: Remediation[];
+	/**
+	 * The independent systems this yard was planned as, one per island of
+	 * diggable ground that carries planting (islands.ts, T-025-01).
+	 *
+	 * Absent on the ordinary yard, where every zone and the tap stand on one
+	 * connected piece of ground and the plan above IS the system. Present only
+	 * where a slab cuts the ground in two: then every field above is the whole
+	 * yard's — every head, every net, every valve — and `systems` is how you
+	 * ask about one patch. {@link IrrigationPlan.manifold} in that case is the
+	 * MAIN tap's, because a plan carries one; the others are on their systems.
+	 */
+	systems?: IslandSystem[];
 	report: WaterReport;
+}
+
+/**
+ * One island's whole irrigation system: its tap, its valves, its timer, its
+ * pipe — planned as if the rest of the property were not there, because as far
+ * as a trencher is concerned it is not.
+ *
+ * `plan` is a complete {@link IrrigationPlan} in its own right, planned off a
+ * yard whose only tap is this island's. That is what lets the validator, the
+ * pressure-domain check, the hydraulic audit and the blast radius all be asked
+ * of one patch ALONE with no new code: they take a plan, and this is a plan.
+ * It is `null` on an island with planting and no tap, where there is no system
+ * to build and {@link IslandSystem.notes} says so.
+ */
+export interface IslandSystem {
+	/** `island-1`, `island-2` — the island this system waters (islands.ts). */
+	islandId: string;
+	/** The tap it runs from, or null where the island has none. */
+	tap: Tap | null;
+	/** The zones on this island, split per patch where one spans two. */
+	zones: Hydrozone[];
+	/** The system, or null where there is no water on this ground. */
+	plan: IrrigationPlan | null;
+	/**
+	 * True where this island is wired back to the main controller — which is
+	 * only ever the island the main tap stands on, because wire is trenched in
+	 * the pipe's own ditch and cannot cross the slab either. False elsewhere,
+	 * and elsewhere runs on battery hose-end timers at the bib.
+	 */
+	wired: boolean;
+	/** What a person should know about this patch, in plain words. */
+	notes: string[];
 }

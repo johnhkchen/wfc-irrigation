@@ -517,6 +517,70 @@ export interface SourceSpec {
 }
 
 // ---------------------------------------------------------------------------
+// The timer at the bib
+// ---------------------------------------------------------------------------
+
+/**
+ * A BATTERY HOSE-END TIMER: the whole controller, screwed onto a hose bib and
+ * running off two AA cells.
+ *
+ * It exists in this catalog for one reason. Valve wire is trenched in the same
+ * ditch as the pipe, so it cannot cross a slab either — and a pocket of dirt
+ * with its own bib and no route back to the wall the timer hangs on cannot be
+ * wired to that timer at any price. What it can have is this: a timer that is
+ * its own controller, at the bib, with no wire leaving it at all.
+ *
+ * It is a real device with real limits, and the limits are why the note that
+ * recommends one says what it says. One outlet is one station: a patch wanting
+ * two independently-timed runs buys two of these, or a dual-outlet body, and
+ * either way there is no master valve and no pump start.
+ *
+ * Figures are the residential battery-timer class (Orbit 62061 / Melnor
+ * 4-outlet class; irrigation-numbers.md §"Stations & electrical"). The
+ * pressure window is the body's, and it is NARROWER than a buried solenoid's:
+ * these are plastic-bodied and they are rated to 100 psi, which is why an
+ * unregulated bib on a high-pressure street wants the same reducer a drip zone
+ * does.
+ */
+export interface HoseEndTimerSpec {
+	/** Independently-timed outlets on one body. */
+	outlets: number;
+	/** What it runs on — the reason there is no wire and no transformer. */
+	battery: string;
+	/** Working pressure window at the bib, kPa (10–100 psi). */
+	minKPa: number;
+	maxKPa: number;
+	/** Most flow one outlet passes, liters/minute — the ¾″ body's own ceiling. */
+	maxFlowLpm: number;
+	/** Hose thread it screws onto, so the parts list can say it. */
+	thread: string;
+	/** Roughly how long a set of cells lasts, months. */
+	batteryMonths: number;
+}
+
+/** The battery timer this planner recommends when wire cannot get there. */
+export const HOSE_END_TIMER: Readonly<HoseEndTimerSpec> = Object.freeze({
+	outlets: 1,
+	battery: '2 x AA',
+	minKPa: 69,
+	maxKPa: 690,
+	maxFlowLpm: 57,
+	thread: '3/4 in. GHT',
+	batteryMonths: 12
+});
+
+/** How the parts list names one. Kept here so the glyph and the row cannot drift. */
+export const HOSE_END_TIMER_ITEM = 'battery hose-end timer';
+
+/** The spec line the parts list prints for one. */
+export function hoseEndTimerSpecLine(spec: HoseEndTimerSpec = HOSE_END_TIMER): string {
+	return (
+		`${spec.outlets}-outlet ${spec.battery} timer, ${spec.thread}, ` +
+		`${spec.minKPa}-${spec.maxKPa} kPa`
+	);
+}
+
+// ---------------------------------------------------------------------------
 // Control zone
 // ---------------------------------------------------------------------------
 

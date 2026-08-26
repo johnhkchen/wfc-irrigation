@@ -22,7 +22,16 @@
  * predecessors opened (trenches.ts) so it can share a trench instead of
  * digging its own a cell away.
  */
-import type { DripNetwork, Hydrozone, IrrigationPlan, SprinklerLayout, Vec2, Yard } from './types';
+import type {
+	DripNetwork,
+	Hydrozone,
+	IrrigationPlan,
+	IslandSystem,
+	SprinklerLayout,
+	Tap,
+	Vec2,
+	Yard
+} from './types';
 import type { PortalGate } from './portals';
 import type { DripInput } from './wfc';
 import { layoutSprinklerZone } from './heads';
@@ -47,7 +56,9 @@ import { openGround, openGroundMask, recordTrench } from './trenches';
 import { crossesOnce, planPortals, withoutGate, zoneAreas } from './portals';
 import type { OriginChoice } from './tap-in';
 import { applyOrigin, chooseOrigin, tapIntoMainline } from './tap-in';
-import { effectiveSupplyLpm, tapPressureKPa } from './supply';
+import { effectiveSupplyLpm, tapPressureKPa, yardAtTap, yardTaps } from './supply';
+import type { Island, IslandMap } from './islands';
+import { assertIslandBound, islandsOf, noWaterNote, portionsOn } from './islands';
 import { LPH_PER_LPM } from './hydraulic-flow';
 import type { Profiler } from './profile';
 import { NOOP_PROFILER } from './profile';
@@ -476,11 +487,208 @@ export function* planSteps(
  * step at a time, so "chunked" and "one-shot" are the same run of the same
  * code and come back with the same plan.
  */
-export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}): IrrigationPlan {
+function drain(yard: Yard, zones: Hydrozone[], opts: PlanOptions): IrrigationPlan {
 	const steps = planSteps(yard, zones, opts);
 	let step = steps.next();
 	while (!step.done) step = steps.next();
 	return step.value;
+}
+
+/**
+ * The whole property, planned.
+ *
+ * On the ordinary yard — every zone and the tap on one connected piece of
+ * diggable ground — this is {@link planSteps} drained and nothing else, which
+ * is what it has always been and what keeps every yard planned before islands
+ * existed exactly the plan it was.
+ *
+ * On a concrete-partitioned lot it is not one system but several. Pipe cannot
+ * cross a slab and neither can wire, so each ISLAND of diggable ground
+ * (islands.ts) is planned on its own, off its own bib, and the answers are
+ * carried side by side on {@link IrrigationPlan.systems}. Nothing is shared
+ * between them, and nothing needs to be prevented from crossing: the routers
+ * walk diggable cells, and there are no diggable cells between the islands.
+ * `assertIslandBound` re-asks that of every finished system anyway.
+ */
+export function buildPlan(yard: Yard, zones: Hydrozone[], opts: PlanOptions = {}): IrrigationPlan {
+	const map = islandsOf(trenchGrid(yard), yard, zones);
+	return oneSystem(map) ? drain(yard, zones, opts) : planIslands(yard, zones, opts, map);
+}
+
+/**
+ * Is this yard one system after all?
+ *
+ * Yes when every zone stands on one island AND the main tap stands on that
+ * same island — which is the whole ordinary world, including a yard whose
+ * driveway cuts a corner of unplanted ground off the rest. Anything else has
+ * to be planned patch by patch: two planted islands, or one planted island the
+ * main tap cannot reach.
+ */
+function oneSystem(map: IslandMap): boolean {
+	const zoned = new Set(map.portions.map((portion) => portion.islandId));
+	if (zoned.size !== 1) return false;
+	const [only] = [...zoned];
+	return map.tapIslands[0] === only;
+}
+
+/**
+ * Which tap feeds an island: its main tap where it has one, its first bib
+ * otherwise, and nothing where it has neither.
+ *
+ * The main tap wins because that is where the backflow preventer and the
+ * timer already are — a system built off it needs no second headworks.
+ */
+function tapForIsland(island: Island, taps: readonly Tap[]): { tap: Tap; index: number } | null {
+	let first: { tap: Tap; index: number } | null = null;
+	for (const index of island.tapIndexes) {
+		const tap = taps[index];
+		if (tap.kind === 'main-tap') return { tap, index };
+		if (!first) first = { tap, index };
+	}
+	return first;
+}
+
+/** Every point of pipe a system laid, so the island bound can be re-asked of it. */
+function laidPoints(plan: IrrigationPlan): Vec2[] {
+	const out: Vec2[] = [];
+	const walk = (net: DripNetwork | null): void => {
+		if (!net) return;
+		const { origin, cellM } = net.grid;
+		for (const cell of net.cells)
+			out.push([origin[0] + (cell.col + 0.5) * cellM, origin[1] + (cell.row + 0.5) * cellM]);
+	};
+	for (const run of plan.manifold.runs) walk(run.net);
+	for (const lateral of plan.laterals) walk(lateral.net);
+	for (const net of plan.dripNets) walk(net);
+	return out;
+}
+
+/**
+ * Plan a partitioned lot: one independent system per island that has planting.
+ *
+ * Each island is handed the yard as ITS tap sees it (`yardAtTap`) and only the
+ * zones that fall on it, then run through the same orchestration every yard
+ * goes through. The ground is untouched — same plots, same keep-outs — because
+ * the ground is exactly what makes the systems independent.
+ *
+ * An island with planting and no tap gets no system at all. It is not an error
+ * and it is not silently dropped: it comes back with `plan: null` and a note
+ * naming the nearest water and how far off it is, and its zones stay in the
+ * yard's zone list so the water report shows them for what they are, unwatered.
+ */
+function planIslands(
+	yard: Yard,
+	zones: Hydrozone[],
+	opts: PlanOptions,
+	map: IslandMap
+): IrrigationPlan {
+	const taps = yardTaps(yard);
+	const mainIsland = map.tapIslands[0];
+	const systems: IslandSystem[] = [];
+
+	for (const island of map.list) {
+		const portions = portionsOn(map, island.id);
+		if (portions.length === 0) continue;
+		const zonesHere = portions.map((portion) => portion.zone);
+		const fed = tapForIsland(island, taps);
+
+		if (!fed) {
+			systems.push({
+				islandId: island.id,
+				tap: null,
+				zones: zonesHere,
+				plan: null,
+				wired: false,
+				notes: [noWaterNote(map, island, taps)]
+			});
+			continue;
+		}
+
+		const here = drain(yardAtTap(yard, fed.tap), zonesHere, opts);
+		assertIslandBound(map, island.id, `${island.id} supply`, laidPoints(here));
+		const wired = island.id === mainIsland;
+		const notes: string[] = [];
+		if (!wired) {
+			notes.push(
+				"Wire can't cross the slab — this patch runs on battery timers at the bib, not off the timer on the wall."
+			);
+		}
+		systems.push({ islandId: island.id, tap: fed.tap, zones: zonesHere, plan: here, wired, notes });
+	}
+
+	return mergeSystems(yard, map, systems, opts);
+}
+
+/**
+ * The whole-yard view of a partitioned lot: every system's parts side by side,
+ * and one water report over the ground they all stand on.
+ *
+ * The report is taken over the WHOLE yard in one pass rather than stitched
+ * together per island, because a heatmap is a picture of ground and the ground
+ * is one picture. A zone on an island with no tap has no layout to contribute,
+ * and `analyze` already says of such a zone exactly what is true: nothing
+ * reaches it.
+ */
+function mergeSystems(
+	yard: Yard,
+	map: IslandMap,
+	systems: IslandSystem[],
+	opts: PlanOptions
+): IrrigationPlan {
+	const profiler = opts.profiler ?? NOOP_PROFILER;
+	const zones = map.portions.map((portion) => portion.zone);
+	const built = systems.filter((system) => system.plan !== null);
+	const sprinklers = built.flatMap((system) => system.plan!.sprinklers);
+	const dripNets = built.flatMap((system) => system.plan!.dripNets);
+	const laterals = built.flatMap((system) => system.plan!.laterals);
+	const stations = built.flatMap((system) => system.plan!.stations ?? []);
+	const remediations = built.flatMap((system) => system.plan!.remediations ?? []);
+	// A plan carries ONE manifold and this yard has several. The main tap's is
+	// the one that answers "where is the headworks?", and every other island's
+	// is on its own system — which is where a reader has to look anyway, since
+	// the boxes on it are fed by a different bib.
+	const main = built.find((system) => system.tap?.kind === 'main-tap') ?? built[0];
+
+	const endGrid = profiler.start('the water report');
+	const report = analyze(yard, zones, sprinklers, dripNets);
+	endGrid();
+
+	// The refusal lands on the zone it is about. A person reading the water
+	// report sees "0 mm" and has to be told why in the same breath.
+	for (const system of systems) {
+		if (system.plan !== null) continue;
+		for (const zone of system.zones) {
+			const stats = report.zones.find((z) => z.zoneId === zone.id);
+			if (stats) stats.notes.push(...system.notes);
+		}
+	}
+
+	return {
+		yard,
+		zones,
+		sprinklers,
+		dripNets,
+		laterals,
+		manifold: main ? main.plan!.manifold : emptyManifold(yard),
+		stations,
+		remediations,
+		systems,
+		report
+	};
+}
+
+/** The manifold of a yard where nothing could be plumbed at all. */
+function emptyManifold(yard: Yard): Manifold {
+	const grid = trenchGrid(yard);
+	return {
+		grid,
+		tapCell: { col: 0, row: 0 },
+		tapAt: yard.poc,
+		backflowAt: yard.poc,
+		boxes: [],
+		runs: [],
+		notes: ['No tap reaches any planting on this property — there is nothing to plumb.']
+	};
 }
 
 /**

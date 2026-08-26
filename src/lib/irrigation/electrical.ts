@@ -25,6 +25,7 @@ import type { BomLine } from './bom';
 import type { Manifold } from './manifold';
 import { planManifold, trenchPathM, valveBoxOf } from './manifold';
 import type { DripNetwork, SprinklerLayout, Vec2, Yard } from './types';
+import { HOSE_END_TIMER, HOSE_END_TIMER_ITEM, hoseEndTimerSpecLine } from './components';
 
 /**
  * Controller sizes you can actually buy: a 4-station base plus 3-station
@@ -76,13 +77,22 @@ export interface WireRun {
 
 /** Everything electric the yard needs. */
 export interface ElectricalPlan {
-	/** The controller size to buy — a member of `CONTROLLER_SIZES`. */
+	/**
+	 * The controller size to buy — a member of `CONTROLLER_SIZES`, or `0` on a
+	 * patch running on battery timers, where there is no wall controller at all.
+	 */
 	controllerStations: number;
-	/** One solenoid valve per station. */
+	/** One solenoid valve per station. Zero on battery timers: the timer IS the valve. */
 	solenoids: number;
 	wireRuns: WireRun[];
 	/** Whether the 24 VAC transformer can carry the stations you want at once. */
 	transformerOk: boolean;
+	/**
+	 * Battery hose-end timers at the bib, one per station — set where wire
+	 * cannot reach this ground from the main controller (components.ts
+	 * `HOSE_END_TIMER`). Absent on every wired plan, which is the ordinary one.
+	 */
+	hoseEndTimers?: number;
 	notes: string[];
 }
 
@@ -113,10 +123,16 @@ export function planElectrical(
 	sprinklers: SprinklerLayout[],
 	dripNets: DripNetwork[],
 	yard: Yard,
-	opts: { concurrency?: number; manifold?: Manifold } = {}
+	opts: { concurrency?: number; manifold?: Manifold; wired?: boolean } = {}
 ): ElectricalPlan {
 	const concurrency = opts.concurrency ?? 1;
 	const notes: string[] = [];
+
+	// A patch the wire cannot reach is not a wiring problem to be solved with
+	// thicker wire; it is a patch with no wire. Say so and buy the timer that
+	// needs none. Nothing else about the station changes — same valve count,
+	// same program — so this is a substitution, not a different plan.
+	if (opts.wired === false) return batteryTimers(stations, notes);
 
 	// A caller holding a plan already has the manifold and should pass it; one
 	// that does not gets it placed here rather than being quietly handed
@@ -165,6 +181,35 @@ export function planElectrical(
 	};
 }
 
+/**
+ * The electricals of a patch wire cannot get to: one battery timer per station,
+ * screwed to the bib, and no wire, no transformer and no wall controller at all.
+ *
+ * A hose-end timer holds {@link HOSE_END_TIMER}`.outlets` stations. Past that
+ * it is more timers, not a bigger one — which is a genuine cost of the slab
+ * and belongs in the notes rather than being quietly rounded away.
+ */
+function batteryTimers(stations: Station[], notes: string[]): ElectricalPlan {
+	const timers = Math.ceil(stations.length / HOSE_END_TIMER.outlets);
+	notes.push(
+		'Wire can\'t cross the slab — this patch runs on battery timers at the bib, not off the timer on the wall.'
+	);
+	if (stations.length > 0) {
+		notes.push(
+			`${timers} ${HOSE_END_TIMER_ITEM}${timers === 1 ? '' : 's'} (${hoseEndTimerSpecLine()}), ` +
+				`one per valve. Change the cells about once a year.`
+		);
+	}
+	return {
+		controllerStations: 0,
+		solenoids: 0,
+		wireRuns: [],
+		transformerOk: true,
+		hoseEndTimers: timers,
+		notes
+	};
+}
+
 /** Ascending by code unit — locale-independent, so the order is the same everywhere. */
 const byItem = (a: BomLine, b: BomLine): number => (a.item < b.item ? -1 : a.item > b.item ? 1 : 0);
 
@@ -177,15 +222,25 @@ const byItem = (a: BomLine, b: BomLine): number => (a.item < b.item ? -1 : a.ite
  * (except the wire, which carries `unit: 'm'`).
  */
 export function electricalBom(plan: ElectricalPlan): BomLine[] {
-	const lines: BomLine[] = [
-		{
+	const lines: BomLine[] = [];
+	if (plan.controllerStations > 0) {
+		lines.push({
 			category: 'device',
 			item: `sprinkler timer, ${plan.controllerStations} stations`,
 			spec: `${plan.controllerStations}-station outdoor timer, 24 VAC`,
 			quantity: 1,
 			unit: 'each'
-		}
-	];
+		});
+	}
+	if (plan.hoseEndTimers) {
+		lines.push({
+			category: 'device',
+			item: HOSE_END_TIMER_ITEM,
+			spec: hoseEndTimerSpecLine(),
+			quantity: plan.hoseEndTimers,
+			unit: 'each'
+		});
+	}
 
 	if (plan.solenoids > 0) {
 		lines.push({
