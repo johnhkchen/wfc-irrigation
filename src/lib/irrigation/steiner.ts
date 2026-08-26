@@ -59,6 +59,7 @@ import { networkPolylines, withTautMeters } from './taut';
 import { networkRiskM, riskExtraM, riskNote, withoutRisk, worstRiskDisk } from './risk';
 import type { RiskDisk } from './risk';
 import { routeOpen } from './open-tree';
+import { routeTrident, teeSpacingCov } from './trident';
 import type { DripCell, DripNetwork, Yard } from './types';
 import { E, N, S, W } from './types';
 import type { DripInput } from './wfc';
@@ -66,6 +67,7 @@ import type { PriceList } from './wfc';
 import {
 	OPEN_TRENCH,
 	PARALLEL_RUN_PENALTY,
+	installerScore,
 	pricesFor,
 	scoreFor,
 	scoreTerms,
@@ -1149,6 +1151,22 @@ export interface SupplyRouteOptions {
 	 * Without one, this is exactly the router that shipped before T-019-01.
 	 */
 	yard?: Yard;
+	/**
+	 * Offer the CONSTRUCTED trident (trident.ts) alongside the free-space
+	 * Steiner tree, and ship whichever of the two costs the installer less
+	 * (T-024-02).
+	 *
+	 * Set by the callers laying a TRENCHED run out to a spread of devices — the
+	 * sprinkler laterals (laterals.ts) and the drip supply spines (plan.ts) —
+	 * because those are the runs a crew digs as string lines and the ones a
+	 * spine-and-branches shape is a real answer for. The mainline is not one of
+	 * them: it runs from the tap to a handful of valve boxes, there is no
+	 * lattice under it, and asking a second router about it would be a solve
+	 * bought for a note that always reads "the Steiner tree ships".
+	 *
+	 * Off leaves this function exactly what it was before T-024-02.
+	 */
+	trident?: boolean;
 }
 
 /**
@@ -1360,26 +1378,42 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 		: Infinity;
 	const openWins =
 		openFresh < gridFresh - 1e-6 || (openFresh <= gridFresh + 1e-6 && openM < gridM - 1e-6);
-	const net = open && openWins ? open : grid;
+	const steinerNet = open && openWins ? open : grid;
 	const openLaidM = open ? (open.tautM ?? open.tubingM) : Infinity;
 	const gridLaidM = grid.tautM ?? grid.tubingM;
-	if (open && net === open)
-		net.notes.push(
+	// The second shape (T-024-02), settled BEFORE anything else is written down:
+	// every note below — what the trees cost, which router laid it, what the
+	// sampler would have done — is a note about the run that ships, and writing
+	// them onto a layout that then loses the duel would leave the shipped run
+	// silent about itself.
+	// A caller that has turned the open plan off is standing up the pre-T-019-01
+	// control, and the trident is planned in exactly that continuous space — so
+	// it is off in that arm too. Otherwise a control meant to measure one change
+	// would be measuring two.
+	const duel =
+		opts.trident && opts.yard && opts.openRoute !== false
+			? bestOfShapes(input, steinerNet, opts.yard)
+			: null;
+	const net = duel ? duel.net : steinerNet;
+	if (open && steinerNet === open)
+		steinerNet.notes.push(
 			`planned in the open against the grid route: ${openLaidM.toFixed(2)} m laid against ` +
 				`${gridLaidM.toFixed(2)} m — the open plan ships`
 		);
 	else if (open)
-		net.notes.push(
+		steinerNet.notes.push(
 			`planned in the open as well and it laid ${openLaidM.toFixed(2)} m against this ` +
 				`${gridLaidM.toFixed(2)} m, so the grid route ships`
 		);
+	if (duel) net.notes.push(...duel.notes);
 
 	// What the trees cost this run, and what going round them bought — said
 	// whichever way the choice went, because "we paid it knowingly" is exactly
 	// as much a decision as "we went round".
 	if (riskFactor > 1) {
-		const shippedRiskM = net === open ? openRiskM : gridRiskM;
-		const shippedLaidM = net === open ? openLaidM : gridLaidM;
+		const shippedRiskM =
+			net === open ? openRiskM : net === grid ? gridRiskM : networkRiskM(net, disks);
+		const shippedLaidM = net === open ? openLaidM : (net.tautM ?? net.tubingM);
 		net.notes.push(
 			riskNote({
 				what: input.zoneId,
@@ -1394,11 +1428,15 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 
 	const made = opts.tubing ? ` of ${opts.tubing}` : '';
 	net.notes.push(
-		net === open
-			? `router: free-space Steiner, deterministic — ${net.tubingM.toFixed(2)} m${made} on the ` +
+		net !== open && net !== grid
+			? `router: trident, constructed and deterministic — ${net.tubingM.toFixed(2)} m${made} on ` +
+					`the grid, ${(net.tautM ?? net.tubingM).toFixed(2)} m as it is really laid: one spine ` +
+					`down the grain of this ground with straight branches square off it`
+			: net === open
+				? `router: free-space Steiner, deterministic — ${net.tubingM.toFixed(2)} m${made} on the ` +
 					`grid, ${(net.tautM ?? net.tubingM).toFixed(2)} m as it is really laid, planned in ` +
 					`continuous space from fixed terminals and validated on the grid`
-			: `router: ${net === greedy ? 'greedy' : 'refined'} Steiner, deterministic — ` +
+				: `router: ${net === greedy ? 'greedy' : 'refined'} Steiner, deterministic — ` +
 					`${net.tubingM.toFixed(2)} m${made}, laid from fixed terminals with no sampling and no seed`
 	);
 
@@ -1426,4 +1464,105 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 				`the cheaper install (${scoreTerms(pricesFor(input))})`
 		);
 	return net;
+}
+
+/**
+ * How close two layouts have to be in price before the SHAPE gets to choose
+ * between them: **1%**.
+ *
+ * The number is not this ticket's to pick. It is the operator ruling behind
+ * T-021-02, quoted as it was written: prefer the layout the ground asks for
+ * where the two are "within 1% of equal cost". freespace.ts declined to spend
+ * it on meters and says at length why — a band wide enough to buy pipe is a
+ * band wide enough to wander. Here nothing is bought with it either: both
+ * layouts are already laid and already priced, and this only settles which of
+ * two near-equal bills ships.
+ */
+export const SHAPE_TIE_BAND = 0.01;
+
+/**
+ * The free-space Steiner tree against the constructed trident, priced the way
+ * the crew installs them, and the cheaper one shipped (T-024-02).
+ *
+ * Both are judged by the PASS-AWARE {@link installerScore} — the yard in hand,
+ * so every setup the trencher makes is on the bill (passes.ts). That is the
+ * whole reason this duel is worth having: on meters alone the discovered tree
+ * usually wins, and on meters plus setups a spine somebody can string a line
+ * down usually does.
+ *
+ * **The tie-break, and only as a tie-break.** Inside {@link SHAPE_TIE_BAND} of
+ * equal cost the layout whose tees are more EVENLY spaced ships — the lower
+ * coefficient of variation (trident.ts `teeSpacingCov`), which is what "every
+ * so many meters down one line" measures. Where that cannot separate them —
+ * neither has two gaps to compare, or the two are equal — the standing answer
+ * stands, and the standing answer is the tree that shipped before this existed.
+ * Nothing here buys a meter: the band only chooses between two bills that are
+ * already the same.
+ *
+ * Both scores go in the notes whichever way it went, because "we looked and
+ * kept what we had" is exactly as much a decision as "we changed shape".
+ */
+function bestOfShapes(
+	input: DripInput,
+	steinerNet: DripNetwork,
+	yard: Yard
+): { net: DripNetwork; notes: string[] } {
+	const price = (net: DripNetwork): number =>
+		installerScore(
+			net,
+			input.parallelRunPenalty ?? PARALLEL_RUN_PENALTY,
+			input.openGround,
+			undefined,
+			undefined,
+			yard
+		);
+	const steinerScore = price(steinerNet);
+	const trident = routeTrident(input, {
+		yard,
+		maxBands: bandCeiling(input),
+		gate: input.portals ?? null,
+		// The two shapes disagree about the ground the zone waters, not about how
+		// the water gets there — so the trident borrows this run's approach and
+		// the duel is fought over the part that is genuinely in dispute.
+		approach: steinerNet
+	});
+	if (!trident) {
+		return {
+			net: steinerNet,
+			notes: [
+				`best of two shapes: free-space Steiner ${steinerScore.toFixed(2)} against a trident — ` +
+					`no spine down this ground reaches everything it waters, so the Steiner tree ships`
+			]
+		};
+	}
+	const tridentScore = price(trident);
+	const tied =
+		Math.abs(tridentScore - steinerScore) <=
+		SHAPE_TIE_BAND * Math.min(tridentScore, steinerScore) + 1e-9;
+	const steinerCov = teeSpacingCov(steinerNet, yard);
+	const tridentCov = teeSpacingCov(trident, yard);
+	const tridentWins = tied
+		? tridentCov !== null && (steinerCov === null || tridentCov < steinerCov - 1e-9)
+		: tridentScore < steinerScore - 1e-9;
+	const winner = tridentWins ? trident : steinerNet;
+	const said =
+		`best of two shapes, priced the way they get installed with every trench setup on the ` +
+		`bill: free-space Steiner ${steinerScore.toFixed(2)} against trident ` +
+		`${tridentScore.toFixed(2)} — the ${tridentWins ? 'trident' : 'Steiner tree'} ships by ` +
+		`${Math.abs(tridentScore - steinerScore).toFixed(2)}`;
+	const covSaid = (cov: number | null): string =>
+		cov === null ? 'too few tees to compare' : cov.toFixed(3);
+	const notes = [
+		said,
+		tied
+			? `within ${(SHAPE_TIE_BAND * 100).toFixed(0)}% of equal cost, so the T-021-02 ruling ` +
+				`settles it as a tie-break and nothing more — the evener tee spacing ships: ` +
+				`Steiner ${covSaid(steinerCov)} against trident ${covSaid(tridentCov)}`
+			: `not a tie — ${(SHAPE_TIE_BAND * 100).toFixed(0)}% apart is ` +
+				`${(SHAPE_TIE_BAND * Math.min(tridentScore, steinerScore)).toFixed(2)} here and these ` +
+				`two are ${Math.abs(tridentScore - steinerScore).toFixed(2)} apart, so the bill ` +
+				`decides and the tee spacing is information only (Steiner ${covSaid(steinerCov)}, ` +
+				`trident ${covSaid(tridentCov)})`
+	];
+	return { net: winner, notes };
 }

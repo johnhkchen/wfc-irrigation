@@ -190,6 +190,16 @@ export interface LateralOptions {
 	 */
 	openRoute?: boolean;
 	/**
+	 * Offer every station's run as a constructed TRIDENT as well as a
+	 * free-space Steiner tree, and ship whichever costs the installer less
+	 * (T-024-02, trident.ts). Default true, and true is the shipping behavior.
+	 *
+	 * Only a test standing up the pre-T-024-02 control has any business turning
+	 * it off. Routing only: no hard rule, no domain and no validator reads it,
+	 * and both shapes are held to exactly the same validator.
+	 */
+	trident?: boolean;
+	/**
 	 * What a meter of 19 mm lateral inside a TREE'S RISK DISK costs, as a
 	 * multiple of the same meter on ordinary ground (risk.ts). Default
 	 * `RISK_COST_FACTOR`, and that is the shipping behavior: a sprinkler
@@ -497,6 +507,11 @@ function routeOne(
 	const route = {
 		tubing: LATERAL_PIPE_CLASS,
 		yard,
+		// A lateral is trenched end to end and runs out to a lattice of heads,
+		// so the constructed trident (trident.ts) is a real answer for it and
+		// gets to compete with the free-space tree on the installer's bill
+		// (T-024-02).
+		trident: opts.trident !== false,
 		...(opts.router ? { router: opts.router } : {}),
 		...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
 	};

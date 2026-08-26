@@ -1192,7 +1192,7 @@ function dropCollinear(points: readonly Vec2[]): Vec2[] {
  * twenty centimeters into the plant would be the wrong answer. The cell the
  * validator checks is unchanged either way.
  */
-function anchorFor(fs: FreeSpace, p: Vec2, cellM: number): Vec2 | null {
+export function anchorFor(fs: FreeSpace, p: Vec2, cellM: number): Vec2 | null {
 	if (freeAt(fs, p)) return p;
 	const step = cellM / 4;
 	for (let ring = 1; ring <= ANCHOR_REACH_CELLS * 4; ring++) {

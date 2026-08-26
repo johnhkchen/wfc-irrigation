@@ -542,6 +542,10 @@ function layDripZone(
 			routeSupply(i, {
 				tubing: `${DRIP_PIPE_CLASS} drip spine`,
 				yard,
+				// A drip spine out to scattered plants is trenched between them, so
+				// it gets the constructed trident as a second candidate exactly as
+				// a sprinkler lateral does (T-024-02, trident.ts).
+				trident: true,
 				...(opts.router ? { router: opts.router } : {}),
 				...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
 			});
