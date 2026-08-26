@@ -353,26 +353,57 @@ describe('wired into the plan', () => {
 		// every lateral now carries, plus the trench ledger under whatever did
 		// move.
 		//
+		// Repointed on T-026-01, and all four moved — this is the widest of these
+		// repoints so far, because the session behind it changed four things at
+		// once and every one of them reaches every yard:
+		//
+		// - **Drip went LOW-PRESSURE end to end.** A drip zone's passability is
+		//   `layableMask` rather than `diggableMask` (keep-out.ts `isLayable`),
+		//   so a drip line may lie ACROSS unflagged paving on grade, out to
+		//   `SURFACE_CROSS_REACH_M` from the slab's own edge — and a meter beside
+		//   hard standing is billed `surface` instead of `sleeve` (laying.ts).
+		//   Every drip network on every board has more ground to use and a
+		//   cheaper bill for using it.
+		// - **Junctions settle on the installer's bill.** `relaxJunctions` no
+		//   longer solves for the Fermat point alone: each junction also tries
+		//   the three TEE points and keeps whichever candidate costs least
+		//   meters plus twist plus trench setup (open-tree.ts `junctionCost`).
+		//   Trunks came back straight enough that the trident stopped winning on
+		//   every board but the hilly yard's upper lawn, and every risk-priced
+		//   run found its way round its tree.
+		// - **The open-vs-grid duel is priced, not measured.** It is judged by
+		//   the same pass-aware `installerScore` every other selector uses,
+		//   with the opened ground handed in (steiner.ts `duelPrice`), instead
+		//   of on fresh trench meters alone.
+		// - **Wandering tours pay for their turns.** `wanderingTour` prices
+		//   `TWIST_COST` per degree at each stop, so two staggered rows come out
+		//   serpentine rather than zigzag (wandering.ts).
+		//
+		// Downstream of all four: the sample yard's drip zones stopped buying a
+		// box over a tee — their supply beside the slab is no longer sleeved, so
+		// the headworks won the arithmetic — which takes a spur, a remote box and
+		// its wire off the sample plan entirely.
+		//
 		// They are still a byte-for-byte pin. A change that moves one of these
 		// without meaning to has moved a plan, and that is what this says.
 		{
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: '54a23aad0894f0bb15bcc6d74399c600'
+			plan: '54547119264dfad0acf87305e57f6063'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'ed9f5a922e095b88003dc6952776f98d' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'a473fc81135d846fed80dc1cb36a9db0' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
 			zones: madronaZones,
-			plan: 'a77edd0449926f90f1e404e46b82980e'
+			plan: '130ccf6686b0ef9345736a29b183d2e8'
 		},
 		{
 			name: 'crescent',
 			yard: crescentYard(),
 			zones: crescentZones(),
-			plan: '0fb5ad030f19bbb44ea9f8d76c533c6f'
+			plan: 'cbc8f8db122034feb46b71e5c67cbadc'
 		}
 	];
 
