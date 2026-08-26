@@ -404,15 +404,47 @@ export interface ParallelStretch {
 	to: Vec2;
 }
 
-/** Distance from `p` to the nearest point of the polyline `line`. */
-function distToPolyline(p: Vec2, line: readonly Vec2[]): number {
-	if (line.length === 1) return dist(p, line[0]);
+/** Distance from `p` to the nearest point of any of `lines`. */
+function distToPolyline(p: Vec2, lines: readonly (readonly Vec2[])[]): number {
 	let best = Infinity;
-	for (let i = 1; i < line.length; i++) {
-		const d = distToSegment(p, line[i - 1], line[i]);
-		if (d < best) best = d;
+	for (const line of lines) {
+		if (line.length === 1) {
+			const d = dist(p, line[0]);
+			if (d < best) best = d;
+			continue;
+		}
+		for (let i = 1; i < line.length; i++) {
+			const d = distToSegment(p, line[i - 1], line[i]);
+			if (d < best) best = d;
+		}
 	}
 	return best;
+}
+
+/**
+ * A run cut down to the stretches the caller is asking about: every unbroken
+ * piece of it whose points `keep` accepts.
+ *
+ * Both sides of a pair go through this, and that is the point. `keep` says
+ * which pipe the question is about — "the supply, not the bed's own lattice" —
+ * and a filter applied to one run of a pair and not the other answers a
+ * different question: it finds the supply lying beside the very lattice it was
+ * told to ignore. Whole line back when there is no filter, so a caller that
+ * asks about the whole network measures exactly what it always did.
+ */
+function keptPieces(line: readonly Vec2[], keep?: (p: Vec2) => boolean): Vec2[][] {
+	if (!keep) return [line.map((p) => [p[0], p[1]] as Vec2)];
+	const pieces: Vec2[][] = [];
+	let run: Vec2[] = [];
+	for (const p of line) {
+		if (keep(p)) run.push([p[0], p[1]]);
+		else {
+			if (run.length > 0) pieces.push(run);
+			run = [];
+		}
+	}
+	if (run.length > 0) pieces.push(run);
+	return pieces;
 }
 
 /**
@@ -430,6 +462,12 @@ function distToPolyline(p: Vec2, line: readonly Vec2[]): number {
  * the two sides of one tee are touching by construction — and `keep` skips
  * whatever else the caller is not asking about, which is how a bed's own
  * emitter lattice is left out of a question about its supply.
+ *
+ * `keep` filters BOTH sides of every pair ({@link keptPieces}). Filtering only
+ * the run being walked would leave the lattice standing as something to be
+ * found beside, and "the supply never doubles back" would quietly become "the
+ * supply never runs near the bed line" — a different and much stricter claim
+ * about pipe that is not even in a trench.
  */
 export function selfParallelStretches(
 	net: DripNetwork,
@@ -442,6 +480,7 @@ export function selfParallelStretches(
 	const taut = networkPolylines(net, opts.yard);
 	const ends = taut.map((line) => [line[0], line[line.length - 1]] as const);
 	const walks = taut.map((line) => sampleAlong(line, step));
+	const kept = taut.map((line) => keptPieces(line, opts.keep));
 
 	const found: ParallelStretch[] = [];
 	for (let a = 0; a < taut.length; a++) {
@@ -456,7 +495,7 @@ export function selfParallelStretches(
 			let openFrom: Vec2 = taut[a][0];
 			for (const { at, p } of walks[a]) {
 				const beside =
-					distToPolyline(p, taut[b]) <= withinM &&
+					distToPolyline(p, kept[b]) <= withinM &&
 					!shared.some((j) => dist(p, j) <= clearM) &&
 					(!opts.keep || opts.keep(p));
 				if (!beside) {
