@@ -215,7 +215,7 @@ export {
 	trenchSharingNote
 } from './irrigation/trenches';
 export type { OpenGround, TrenchLedger, TrenchShare } from './irrigation/trenches';
-export { REMEDIATION_PASSES, buildPlan } from './irrigation/plan';
+export { REMEDIATION_PASSES, buildPlan, dripInputFor } from './irrigation/plan';
 export type { PlanOptions } from './irrigation/plan';
 export {
 	coarserClass,
@@ -231,6 +231,42 @@ export type {
 	RemediationAttempt,
 	Rung
 } from './irrigation/remediate';
+export {
+	DRIP_SUPPLY_CLASS,
+	MAINLINE_CONTACT_M,
+	MAINLINE_TEE_ID,
+	ORIGIN_SHORTLIST,
+	SHADOW_NEAR_M,
+	SHADOW_RUN_M,
+	TAP_IN_SAMPLE_M,
+	WIRE_COST_PER_M,
+	applyOrigin,
+	chooseOrigin,
+	costOrigin,
+	mainlineCells,
+	mainlineContacts,
+	mainlineLines,
+	mainlinePolyline,
+	mainlineShadows,
+	originCandidates,
+	remoteValveBox,
+	spurCostField,
+	supplyCostField,
+	supplyPolylines,
+	tapIntoMainline,
+	validateSupplyAgainstMainline,
+	zoneGroundCells
+} from './irrigation/tap-in';
+export type {
+	OriginCandidate,
+	OriginChoice,
+	OriginCost,
+	OriginKind,
+	Shadow,
+	SpurField,
+	SupplyField,
+	TappedIn
+} from './irrigation/tap-in';
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';
 export { madronaYard, madronaZones } from './irrigation/fixtures/madrona-yard';
 export { crescentYard, crescentZones } from './irrigation/fixtures/crescent-yard';
@@ -245,6 +281,8 @@ export {
 	HEADWORKS_ROW_STEP,
 	HEADWORKS_WORD_ROOM,
 	HEADWORKS_WORD_CHARS,
+	REMOTE_VALVE_ROW,
+	REMOTE_KIT_ROW,
 	CONTROL_ZONE_ITEM,
 	SOLENOID_ITEM,
 	timerItem

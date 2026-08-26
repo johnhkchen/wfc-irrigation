@@ -357,12 +357,30 @@
 								: numbers.length === 1
 									? `Valve ${numbers[0]}`
 									: `Valves ${numbers.join(', ')}`;
+						/**
+						 * A box out over a tee in the mainline holds its zone's filter
+						 * and reducer too — the water steps down HERE, not at the tap —
+						 * so the card follows through to the kit as well as the valve.
+						 */
+						const kits = box.remote
+							? planner.zones
+									.filter((zone) =>
+										box.stationIds.some(
+											(id) =>
+												planner.stations.find((station) => station.id === id)?.zoneId === zone.id
+										)
+									)
+									.map((zone) => `kit-${zone.id}`)
+							: [];
 						return {
 							id: box.id,
 							at: box.at,
 							word,
-							label: `${word} — in a box in the ground; open the headworks to see them`,
-							parts: numbers.map((n) => `valve-${n}`)
+							label: box.remote
+								? `${word} — teed into the mainline ${(box.tapInAtM ?? 0).toFixed(1)} m from ` +
+									`the tap, with this zone's filter and reducer in the same box`
+								: `${word} — in a box in the ground; open the headworks to see them`,
+							parts: [...numbers.map((n) => `valve-${n}`), ...kits]
 						};
 					})
 		);

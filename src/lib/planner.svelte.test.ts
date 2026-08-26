@@ -258,8 +258,11 @@ describe('moving the tap', () => {
 		expect(delta!.movedM).toBeGreaterThan(20);
 		expect(delta!.rows.map((r) => r.what)).toContain('wire');
 		expect(delta!.sentence).toMatch(/^Moving the tap here /);
-		// The far corner is a longer trench: more wire than it was.
-		expect(delta!.rows.find((r) => r.what === 'wire')!.delta).toBeGreaterThan(0);
+		// The north-west corner is where the fence bed is, so the bed stops
+		// needing a box of its own out on the mainline (T-022-02) and the wire
+		// that fed it comes back off the spool. The card says so either way; what
+		// this pins is that it says a real number about the wire.
+		expect(delta!.rows.find((r) => r.what === 'wire')!.delta).toBeLessThan(0);
 
 		planner.dismissTapDelta();
 		expect(planner.tapDelta).toBeNull();

@@ -613,7 +613,8 @@ export class Planner {
 			stations: this.stations,
 			zones: this.zones,
 			electrical: this.electrical,
-			bom: this.bom
+			bom: this.bom,
+			manifold: this.manifold
 		})
 	);
 
@@ -1361,6 +1362,9 @@ export class Planner {
 				break;
 			case 'drip':
 				this.dripNets = commit.dripNets;
+				// The boxes again: a drip zone that teed into the mainline put one
+				// in the ground out by its planting, and that only settles here.
+				this.manifold = commit.manifold;
 				break;
 			case 'report':
 				// The plan entire, in case a stage above shipped something the

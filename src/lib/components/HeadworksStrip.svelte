@@ -64,14 +64,20 @@
 	const timer = $derived(works.parts.find((p) => p.kind === 'timer'));
 	const backflow = $derived(works.parts.find((p) => p.kind === 'backflow'));
 
+	/** The valves out in a box of their own, over a tee in the mainline. */
+	const remote = $derived(works.parts.filter((p) => p.kind === 'valve' && p.remote));
+
 	/**
-	 * The manifold: the header the valves all sit on, from the backflow to the
-	 * last valve. It is one pipe, so it is one line.
+	 * The manifold: the header the valves at the tap all sit on, from the
+	 * backflow to the last of them. It is one pipe, so it is one line — and it
+	 * stops at the last valve BOLTED TO IT, because a valve out in the yard is
+	 * not on this header however far along the timer its slot is.
 	 */
 	const spine = $derived.by(() => {
-		if (!backflow || valves.length === 0) return null;
-		const last = valves[valves.length - 1];
-		return { x1: backflow.at[0], x2: last.at[0], y: backflow.at[1] };
+		if (!backflow) return null;
+		const onIt = valves.filter((v) => !v.remote);
+		if (onIt.length === 0) return null;
+		return { x1: backflow.at[0], x2: onIt[onIt.length - 1].at[0], y: backflow.at[1] };
 	});
 
 	const accent = (part: HeadworksPart): string =>
@@ -114,6 +120,25 @@
 			stroke-width="0.05"
 			stroke-dasharray="0.14 0.12"
 		/>
+	{/if}
+
+	<!--
+		A valve out in its own box hangs off the mainline rather than the header,
+		so it is drawn reaching down to its own line from where the header ends:
+		the run of buried main that goes out to it.
+	-->
+	{#if spine}
+		{#each remote as valve (valve.id)}
+			<path
+				class="carried"
+				d="M {f(spine.x2)} {f(spine.y)} V {f(valve.at[1])} H {f(valve.at[0])}"
+				fill="none"
+				stroke="var(--clay-ink-soft)"
+				stroke-width="0.06"
+				stroke-dasharray="0.22 0.14"
+				stroke-linecap="round"
+			/>
+		{/each}
 	{/if}
 
 	<!-- each kit drops off the valve where its zone leaves the manifold -->
