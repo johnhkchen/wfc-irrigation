@@ -88,9 +88,12 @@ describe('what the page is handed on the way', () => {
 		// every run is in when pipes commits, and so on: a layer arrives whole.
 		expect(heads.sprinklers).toEqual(plan!.sprinklers);
 		expect(pipes.laterals).toEqual(plan!.laterals);
-		expect(pipes.manifold).toEqual(plan!.manifold);
 		expect(pipes.stations).toEqual(plan!.stations);
 		expect(drip.dripNets).toEqual(plan!.dripNets);
+		// The boxes by the tap are all there when the pipes commit; the boxes out
+		// over a tee are chosen by the drip, so the manifold settles with it.
+		expect(pipes.manifold.boxes.every((box) => !box.remote)).toBe(true);
+		expect(drip.manifold).toEqual(plan!.manifold);
 	});
 
 	it('breathes at every seam, not only at the commits', async () => {

@@ -29,7 +29,7 @@
  *   here to keep that a decision rather than a drift.
  */
 import { describe, expect, it } from 'vitest';
-import { buildPlan } from './plan';
+import { buildPlan, dripInputFor } from './plan';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { madronaYard, madronaZones } from './fixtures/madrona-yard';
 import { crescentYard, crescentZones } from './fixtures/crescent-yard';
@@ -49,7 +49,7 @@ import { routeSupply } from './steiner';
 import { selfParallelStretches } from './taut';
 import { diggableMask } from './keep-out';
 import { trenchGrid } from './manifold';
-import { buildDripInput, installerScore, laidM, validateNetwork } from './wfc';
+import { installerScore, laidM, validateNetwork } from './wfc';
 import { buildLateralInput, lateralStations, materializeLaterals } from './laterals';
 import { buildStations } from './stations';
 import { effectiveSupplyLpm } from './supply';
@@ -57,7 +57,6 @@ import { auditLateral } from './hydraulic-audit';
 import { pointInRing, rectRing } from './geometry';
 import type { DripInput } from './wfc';
 import type { DripNetwork, Hydrozone, IrrigationPlan, Vec2, Yard } from './types';
-import { inputBehind } from './wandering';
 
 const SEED = 7;
 
@@ -318,7 +317,7 @@ describe('every zone is entered once', () => {
 			for (const zone of zones) {
 				const net = plan.dripNets.find((d) => d.zoneId === zone.id);
 				if (!net) continue;
-				const input = inputBehind(net, buildDripInput(zone, yard, { seed: SEED }), zone, yard);
+				const input = dripInputFor(plan, net, { seed: SEED })!;
 				expect(validateNetwork(net, input, yard), `${name} ${zone.id}`).toEqual([]);
 			}
 		});

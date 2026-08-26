@@ -8,8 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { madronaYard, madronaZones } from './madrona-yard';
 import { ringArea, pointInRing } from '../geometry';
 import { isDiggable, plotIsKeepOut } from '../keep-out';
-import { buildPlan } from '../plan';
-import { buildDripInput, validateNetwork } from '../wfc';
+import { buildPlan, dripInputFor } from '../plan';
+import { validateNetwork } from '../wfc';
 import { buildLateralInput, lateralStations } from '../laterals';
 import { buildStations } from '../stations';
 import { elevationAt, slopeAt } from '../terrain';
@@ -18,7 +18,6 @@ import { trenchAccount } from '../bom';
 import { trenchSharingNote } from '../trenches';
 import { MAINLINE_LABEL, WIRE_LABEL } from '../manifold';
 import type { Ring, Vec2 } from '../types';
-import { inputBehind } from '../wandering';
 
 const SEED = 3;
 
@@ -174,13 +173,7 @@ describe('the Madrona property solves out of the box', () => {
 		// Drip re-validates from first principles against a freshly built input,
 		// with the yard passed so keep-out is re-asked of every pipe cell.
 		for (const net of plan.dripNets) {
-			const zone = madronaZones.find((z) => z.id === net.zoneId)!;
-			const input = inputBehind(
-				net,
-				buildDripInput(zone, madronaYard, { seed: SEED }),
-				zone,
-				madronaYard
-			);
+			const input = dripInputFor(plan, net, { seed: SEED })!;
 			expect(validateNetwork(net, input, madronaYard), net.zoneId).toEqual([]);
 		}
 

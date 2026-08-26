@@ -5,7 +5,7 @@ import { buildDripInput, scoreFor, validateNetwork } from './wfc';
 import { bedSegments, routeHeaderStrips } from './strips';
 import type { StripSegment } from './strips';
 import { layoutTape } from './tape';
-import { buildPlan } from './plan';
+import { buildPlan, dripInputFor } from './plan';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { madronaYard, madronaZones } from './fixtures/madrona-yard';
 
@@ -294,9 +294,10 @@ describe('an in-bed drip zone solves best-of-three', () => {
 		const router = net.notes.find((n) => n.startsWith('router: '));
 		expect(router).toContain('header-and-strips');
 		const zone = sampleZones.find((z) => z.id === 'z-bed')!;
-		const input = buildDripInput(zone, sampleYard, { seed: 7 });
-		expect(bedSegments(input)[0].strips).toBe(3);
-		expect(validateNetwork(net, buildDripInput(zone, sampleYard, { seed: 7 }))).toEqual([]);
+		expect(bedSegments(buildDripInput(zone, sampleYard, { seed: 7 }))[0].strips).toBe(3);
+		// Against the input the PLANNER used: this zone tees into the mainline
+		// out by the bed (tap-in.ts), so its run opens there and not at the tap.
+		expect(validateNetwork(net, dripInputFor(plan, net, { seed: 7 })!)).toEqual([]);
 	});
 });
 

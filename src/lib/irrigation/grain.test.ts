@@ -309,26 +309,36 @@ describe('wired into the plan', () => {
 		// open ladder still wins every bed on every fixture. Crescent never
 		// prints one of those notes, which is why it does not move.
 		//
+		// Repointed again on T-022-02, and all four moved, because this one really
+		// does move plans: every drip zone now CHOOSES where its supply opens —
+		// the valve box by the tap, or a tee cut into the mainline out where its
+		// planting is (tap-in.ts) — and a run that opens somewhere else is a
+		// different run. Three of the four yards buy a tee: the sample fence bed,
+		// madrona's west bed, and crescent's wall trees, each with the arithmetic
+		// in its network's notes. Hilly buys none and moves anyway, because even
+		// a zone that stays at the headworks now opens at its own valve box
+		// rather than at the diggable cell nearest the spigot.
+		//
 		// They are still a byte-for-byte pin. A change that moves one of these
 		// without meaning to has moved a plan, and that is what this says.
 		{
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: 'dcff66b518f68f95d3bf3bc6d1fcd6e5'
+			plan: 'df3508389c41dfff07ce184c528a62d7'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'a566214eb96d6153de18c79ab987e679' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: '68d07b84cbe7722d6200392731d41782' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
 			zones: madronaZones,
-			plan: 'a0b6f42d817f8162d7b1240c3159e3fb'
+			plan: '9cee495366b920c9dd9961a3481dc70a'
 		},
 		{
 			name: 'crescent',
 			yard: crescentYard(),
 			zones: crescentZones(),
-			plan: 'bbdd2e9f607df53542e0a20b6d21f97b'
+			plan: '49fa9cfa28966fe0de24445bcdbf328e'
 		}
 	];
 

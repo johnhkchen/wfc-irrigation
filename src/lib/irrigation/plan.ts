@@ -22,7 +22,7 @@
  * predecessors opened (trenches.ts) so it can share a trench instead of
  * digging its own a cell away.
  */
-import type { DripNetwork, Hydrozone, IrrigationPlan, SprinklerLayout, Yard } from './types';
+import type { DripNetwork, Hydrozone, IrrigationPlan, SprinklerLayout, Vec2, Yard } from './types';
 import type { PortalGate } from './portals';
 import type { DripInput } from './wfc';
 import { layoutSprinklerZone } from './heads';
@@ -30,7 +30,7 @@ import { buildDripInput, pricesFor, scoreFor, scoreTerms, solveDrip } from './wf
 import type { SupplyRouter } from './steiner';
 import { improveSteiner, routeSteiner, routeSupply } from './steiner';
 import { routeHeaderStrips } from './strips';
-import { routeWanderingLine, wanderingInputFor } from './wandering';
+import { inputBehind, routeWanderingLine, wanderingInputFor } from './wandering';
 import { analyze } from './analysis';
 import type { Station } from './stations';
 import { buildStations } from './stations';
@@ -45,7 +45,10 @@ import { rectRing } from './geometry';
 import type { OpenGround } from './trenches';
 import { openGround, openGroundMask, recordTrench } from './trenches';
 import { crossesOnce, planPortals, withoutGate, zoneAreas } from './portals';
+import type { OriginChoice } from './tap-in';
+import { applyOrigin, chooseOrigin, tapIntoMainline } from './tap-in';
 import { effectiveSupplyLpm, tapPressureKPa } from './supply';
+import { LPH_PER_LPM } from './hydraulic-flow';
 import type { Profiler } from './profile';
 import { NOOP_PROFILER } from './profile';
 
@@ -89,6 +92,16 @@ export interface PlanOptions {
 	 * this off.
 	 */
 	feedPoint?: boolean;
+	/**
+	 * Whether each drip zone's supply is allowed to open from a tee cut into
+	 * the mainline out where its planting is, rather than always from the
+	 * manifold by the tap (tap-in.ts, default true — the shipping behavior).
+	 *
+	 * Only a test standing up the pre-T-022-02 control, where every drip run
+	 * started at the headworks however far the bed was, has any business
+	 * turning this off.
+	 */
+	tapIn?: boolean;
 	/**
 	 * Where the planner's time goes (profile.ts). Hand one in and every stage
 	 * below names itself: the heads, each zone's routing, the ladder's rungs,
@@ -182,7 +195,17 @@ function plainName(zone: Hydrozone): string {
 export type PlanCommit =
 	| { kind: 'heads'; sprinklers: SprinklerLayout[] }
 	| { kind: 'pipes'; stations: Station[]; manifold: Manifold; laterals: LateralNetwork[] }
-	| { kind: 'drip'; dripNets: DripNetwork[] }
+	| {
+			kind: 'drip';
+			dripNets: DripNetwork[];
+			/**
+			 * The manifold again, because the drip is what finishes it: a zone
+			 * that tees into the mainline puts a box in the ground out where its
+			 * planting is, and until every drip zone has chosen its origin the
+			 * boxes shipped with `pipes` are only the ones by the tap (T-022-02).
+			 */
+			manifold: Manifold;
+	  }
 	| { kind: 'report'; plan: IrrigationPlan };
 
 /** One seam in the run of the planner, where a caller may take the thread back. */
@@ -368,11 +391,29 @@ export function* planSteps(
 	// Now the drip, over ground the pipe crews have already opened.
 	const dripNets: DripNetwork[] = [];
 	const sharedFixes: Remediation[] = [];
+	// The manifold as the sprinkler crews left it — every valve in a box by the
+	// tap. Kept so the yard can be handed back unchanged if the shared-ground
+	// drip turns out not to be what ships.
+	const boxedManifold = manifold;
+	// Where each drip zone's supply opens from (T-022-02, tap-in.ts): the valve
+	// box its solenoid sits in, or a tee cut into the pressurized line out where
+	// the planting is. Priced before anything is routed, because the answer
+	// decides what gets routed — and where it says "tee", the main is carried
+	// out and the box set over it BEFORE the drip leaves it.
+	const origins: OriginChoice[] = [];
 	for (const zone of dripZones) {
 		const end = profiler.start(`route: ${label(zone)}`);
 		const input = buildDripInput(zone, yard, { seed: opts.seed });
+		const choice = chooseDripOrigin(zone, yard, manifold, stations, opts);
+		if (choice) {
+			origins.push(choice);
+			if (choice.remote) manifold = tapIn(manifold, yard, choice, stations, ground, opts);
+			applyOrigin(input, originAt(manifold, choice));
+		}
+		// After the tee, not before: a spur is trench the drip may share.
 		input.openGround = openGroundMask(ground, input.grid);
 		const net = routeDripZone(zone, yard, input, opts, sharedFixes, profiler);
+		if (net && choice) net.notes.push(...choice.notes);
 		end();
 		if (net) {
 			recordTrench(ground, `the ${zone.id} drip line`, net);
@@ -389,7 +430,11 @@ export function* planSteps(
 	// plan whose parts disagree with each other.
 	const sharing = sameValveCut(sprinklers, coldDrip, dripNets, yard, opts, splits);
 	const shipped = sharing ? dripNets : coldDrip;
-	yield { span: 'the drip', commit: { kind: 'drip', dripNets: [...shipped] } };
+	// The tees stay cut only where the shared-ground drip is what ships: the
+	// cold networks were laid before any origin was chosen, so a box set for a
+	// run nobody kept would be a box in the ground feeding nothing.
+	if (!sharing) manifold = boxedManifold;
+	yield { span: 'the drip', commit: { kind: 'drip', dripNets: [...shipped], manifold } };
 
 	const endGrid = profiler.start('the water report');
 	const report = analyze(yard, zones, sprinklers, shipped);
@@ -582,6 +627,135 @@ function routeEmitterField(
 }
 
 /** Whether two sets of drip networks cut the same valves, by id and in order. */
+/**
+ * Where one drip zone's supply opens from — the manifold by the tap, or a tee
+ * cut into the mainline out where the planting is (tap-in.ts).
+ *
+ * A zone whose flow needed two valves is still one run of drip off one origin,
+ * so the choice is priced against the zone's FIRST station: that is the wire
+ * the note quotes, and the other solenoid rides the same trench to the same
+ * box. A zone with no station of its own — nothing was cut for it — has no
+ * origin to choose and keeps whatever `buildDripInput` handed it.
+ */
+function chooseDripOrigin(
+	zone: Hydrozone,
+	yard: Yard,
+	manifold: Manifold,
+	stations: readonly Station[],
+	opts: PlanOptions
+): OriginChoice | null {
+	if (opts.tapIn === false) return null;
+	const own = stations.find((station) => station.zoneId === zone.id);
+	if (!own) return null;
+	return chooseOrigin(zone, yard, manifold, own.id);
+}
+
+/**
+ * The input a shipped drip network was really routed from — origin included.
+ *
+ * `buildDripInput` describes the zone's demand, and for most of this planner's
+ * life that was the whole story. It is not any more: where a run OPENS is
+ * chosen before it is routed (tap-in.ts), and a wandering line is laid off a
+ * different demand again (wandering.ts). So anything asking "does this network
+ * answer its input?" — `validateNetwork` above all — has to be handed the
+ * input the planner actually used, and this is the one place that is put back
+ * together.
+ *
+ * The origin goes on FIRST, because a wandering line's tour is walked from
+ * wherever the coil leaves the valve. Pass the same options the plan was built
+ * with; a plan whose zone or station is missing gets null.
+ */
+export function dripInputFor(
+	plan: IrrigationPlan,
+	net: DripNetwork,
+	opts: PlanOptions = {}
+): DripInput | null {
+	const zone = plan.zones.find((z) => z.id === net.zoneId);
+	if (!zone) return null;
+	const input = buildDripInput(zone, plan.yard, { seed: opts.seed });
+	const choice = plan.stations
+		? chooseDripOrigin(zone, plan.yard, plan.manifold, plan.stations, opts)
+		: null;
+	if (choice) applyOrigin(input, originAt(plan.manifold, choice));
+	return inputBehind(net, input, zone, plan.yard);
+}
+
+/**
+ * Cut this zone's tee: carry the main out to the chosen point, set the box
+ * over it, and hand back the manifold that now holds both.
+ *
+ * A remote station's solenoid is not at the headworks any more, so it leaves
+ * the box by the tap and takes its own — one box, over its tee, holding that
+ * zone's valves and its filter-and-reducer kit. Everything that asks the
+ * manifold where a station's valve is (`valveBoxOf`, `trenchPathM`, the wire
+ * runs, the plan's own glyphs) reads the answer off this.
+ *
+ * Where no trench reaches the point after all, the manifold comes back exactly
+ * as it went in: the arithmetic still says a tee would be cheaper, and the
+ * ground still says there is no way to it, and the ground wins. The choice's
+ * own note is the record either way.
+ */
+function tapIn(
+	manifold: Manifold,
+	yard: Yard,
+	choice: OriginChoice,
+	stations: readonly Station[],
+	ground: OpenGround,
+	opts: PlanOptions
+): Manifold {
+	const ids = stations
+		.filter((station) => station.zoneId === choice.zoneId)
+		.map((station) => station.id);
+	const home = manifold.boxes.find((box) => box.stationIds.includes(choice.stationId));
+	// One valve opens at a time, so a spur carries the same water the trunk
+	// does: the thirstiest station on the yard.
+	const carriedLph = stations.reduce((most, s) => Math.max(most, s.flowLpm), 0) * LPH_PER_LPM;
+	const tapped = tapIntoMainline(
+		manifold,
+		yard,
+		choice,
+		manifold.boxes.filter((b) => b.remote).length,
+		{
+			stationIds: ids.length > 0 ? ids : [choice.stationId],
+			carriedLph,
+			openGround: ground,
+			...(home ? { homeBoxId: home.id } : {}),
+			...(opts.seed === undefined ? {} : { seed: opts.seed }),
+			...(opts.router ? { router: opts.router } : {}),
+			...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
+		}
+	);
+	if (!tapped) {
+		choice.notes.push(
+			`and then did not: no trench reaches that tee, so ${choice.zoneId} stayed at the headworks.`
+		);
+		choice.remote = false;
+		return manifold;
+	}
+	const moved = new Set(tapped.box.stationIds);
+	return {
+		...manifold,
+		boxes: [
+			...manifold.boxes.map((box) => ({
+				...box,
+				stationIds: box.stationIds.filter((id) => !moved.has(id))
+			})),
+			tapped.box
+		],
+		runs: tapped.run ? [...manifold.runs, tapped.run] : manifold.runs,
+		notes: [...manifold.notes, ...choice.notes]
+	};
+}
+
+/**
+ * Where a chosen origin actually landed — the box that was set over the tee,
+ * or the point the choice named where no box was set.
+ */
+function originAt(manifold: Manifold, choice: OriginChoice): Vec2 {
+	const box = manifold.boxes.find((b) => b.stationIds.includes(choice.stationId));
+	return box ? box.at : choice.best.candidate.at;
+}
+
 function sameValveCut(
 	sprinklers: readonly SprinklerLayout[],
 	cold: readonly DripNetwork[],

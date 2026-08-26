@@ -41,6 +41,10 @@ const VALVE_KPA = 300;
 const plan = buildPlan(sampleYard, sampleZones, { seed: 1 });
 const stations = buildStations(plan.sprinklers, plan.dripNets, sampleYard.supplyLpm, 1);
 const manifold = plan.manifold;
+/** The boxes `planManifold` itself placed — the ones by the tap. */
+const boxes = manifold.boxes.filter((box) => !box.remote);
+/** The mainline's trunk: tap out to those boxes, no branches. */
+const trunk = manifold.runs.filter((run) => !run.spur);
 
 /** What the mainline carries: one valve opens at a time, so the thirstiest one. */
 const MAINLINE_LPH = Math.max(...stations.map((s) => s.flowLpm)) * 60;
@@ -57,16 +61,33 @@ describe('valveBoxCount', () => {
 
 describe('planManifold on the sample yard', () => {
 	it('puts every valve in a box on diggable ground near the tap', () => {
-		expect(manifold.boxes.length).toBe(valveBoxCount(stations.length));
-		expect(manifold.boxes.length).toBeLessThanOrEqual(MAX_VALVE_BOXES);
+		// The boxes THIS module places. A drip zone that teed into the mainline
+		// has a box of its own out by its planting (T-022-02, tap-in.ts), and the
+		// whole point of it is that it is nowhere near the tap.
+		expect(boxes.length).toBe(valveBoxCount(stations.length));
+		expect(boxes.length).toBeLessThanOrEqual(MAX_VALVE_BOXES);
 
-		for (const box of manifold.boxes) {
+		for (const box of boxes) {
 			expect(isDiggable(box.at, sampleYard), box.id).toBe(true);
 			const away = dist(box.at, sampleYard.poc);
 			// Near enough to service from the tap, far enough for the backflow.
 			expect(away, box.id).toBeGreaterThanOrEqual(MANIFOLD_MIN_TAP_M - 1e-9);
 			expect(away, box.id).toBeLessThanOrEqual(MANIFOLD_NEAR_TAP_M + 1e-9);
 			expect(box.stationIds.length, box.id).toBeLessThanOrEqual(VALVES_PER_BOX);
+		}
+	});
+
+	it('gives a box over a tee its own name, and remembers where it came from', () => {
+		for (const box of manifold.boxes.filter((b) => b.remote)) {
+			expect(box.id, box.id).toMatch(/^box-r\d+$/);
+			expect(isDiggable(box.at, sampleYard), box.id).toBe(true);
+			// It knows what the water travels to reach it and which box by the tap
+			// its solenoid left, because both are decisions a reader may re-ask.
+			expect(box.tapInAtM, box.id).toBeGreaterThan(0);
+			expect(
+				boxes.map((b) => b.id),
+				box.id
+			).toContain(box.homeBoxId);
 		}
 	});
 
@@ -79,16 +100,16 @@ describe('planManifold on the sample yard', () => {
 	});
 
 	it('routes the mainline through diggable ground, tap first then box to box', () => {
-		expect(manifold.runs.length).toBe(manifold.boxes.length);
-		expect(manifold.runs[0].fromId).toBe('the tap');
-		expect(manifold.runs[0].toId).toBe('box-1');
-		if (manifold.runs.length > 1) {
-			expect(manifold.runs[1].fromId).toBe('box-1');
-			expect(manifold.runs[1].toId).toBe('box-2');
+		expect(trunk.length).toBe(boxes.length);
+		expect(trunk[0].fromId).toBe('the tap');
+		expect(trunk[0].toId).toBe('box-1');
+		if (trunk.length > 1) {
+			expect(trunk[1].fromId).toBe('box-1');
+			expect(trunk[1].toId).toBe('box-2');
 		}
 
 		const passable = diggableMask(manifold.grid, sampleYard);
-		for (const run of manifold.runs) {
+		for (const run of trunk) {
 			expect(run.net, `${run.fromId} → ${run.toId}`).not.toBeNull();
 			expect(run.lengthM).toBeGreaterThan(0);
 			// The solver's own guarantees, re-asked of the yard rather than the mask.
@@ -99,6 +120,19 @@ describe('planManifold on the sample yard', () => {
 			for (const cell of run.net!.cells) {
 				expect(isDiggable(cellCenter(manifold.grid, cell.col, cell.row), sampleYard)).toBe(true);
 			}
+		}
+	});
+
+	it('carries a spur out to every box over a tee, and marks it as a branch', () => {
+		const remote = manifold.boxes.filter((box) => box.remote);
+		const spurs = manifold.runs.filter((run) => run.spur);
+		expect(spurs.length).toBe(remote.length);
+		for (const spur of spurs) {
+			expect(remote.map((box) => box.id)).toContain(spur.toId);
+			expect(spur.net, spur.toId).not.toBeNull();
+			expect(spur.lengthM, spur.toId).toBeGreaterThan(0);
+			for (const cell of spur.net!.cells)
+				expect(isDiggable(cellCenter(manifold.grid, cell.col, cell.row), sampleYard)).toBe(true);
 		}
 	});
 

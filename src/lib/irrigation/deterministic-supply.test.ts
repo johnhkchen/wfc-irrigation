@@ -13,21 +13,20 @@
  * give one identical plan.
  */
 import { describe, expect, it } from 'vitest';
-import { buildPlan } from './plan';
+import { buildPlan, dripInputFor } from './plan';
 import { buildStations } from './stations';
 import { effectiveSupplyLpm } from './supply';
 import { buildLateralInput, lateralStations, materializeLaterals, routeLaterals } from './laterals';
 import { MAINLINE_PIPE_CLASS, planManifold } from './manifold';
 import type { Manifold } from './manifold';
 import { materialize } from './materialize';
-import { buildDripInput, validateNetwork } from './wfc';
+import { validateNetwork } from './wfc';
 import { auditLateral } from './hydraulic-audit';
 import { isDiggable } from './keep-out';
 import type { DripSystem } from './components';
 import type { DripNetwork, Hydrozone, IrrigationPlan, Vec2, Yard } from './types';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { madronaYard, madronaZones } from './fixtures/madrona-yard';
-import { inputBehind } from './wandering';
 
 const SEED = 7;
 const VALVE_KPA = 300;
@@ -54,16 +53,29 @@ function hasBed(zoneId: string, p: IrrigationPlan): boolean {
 	return p.yard.plots.some((plot) => plot.kind === 'bed' && zone.plotIds.includes(plot.id));
 }
 
-/** Meters of supply pipe in a whole plan — mainline, laterals and drip spines. */
-function supplyTubingM(p: IrrigationPlan): number {
-	return supplyNets(p).reduce((m, s) => m + s.net.tubingM, 0);
+/**
+ * Meters of supply pipe in a whole plan — mainline, laterals and drip spines —
+ * without the spurs carried out to a box over a tee (T-022-02).
+ *
+ * A spur is a single long leg right across the yard, and the two routers do
+ * genuinely lay it differently — the sampler spends about five meters more on
+ * the sample yard. That is a fact about a long leg, not about the shared-aware
+ * fallback this file is pinning, so the tie is measured on the runs the
+ * fallback actually governs and the spur is left out of it.
+ */
+function trunkTubingM(p: IrrigationPlan): number {
+	const spurs = new Set(p.manifold.runs.filter((run) => run.spur).map((run) => run.net));
+	return supplyNets(p).reduce((m, s) => m + (spurs.has(s.net) ? 0 : s.net.tubingM), 0);
 }
 
 describe('every supply network says who laid it', () => {
 	it('names the deterministic router and the tubing it spent', () => {
 		const nets = supplyNets(plan);
-		// Two mainline legs, one run per sprinkler valve, and the z-trees spine.
-		expect(nets.length).toBe(2 + plan.laterals.length + 1);
+		// Two mainline legs, one spur out to each box over a tee (T-022-02), one
+		// run per sprinkler valve, and the z-trees spine.
+		const spurs = plan.manifold.runs.filter((run) => run.spur).length;
+		expect(spurs).toBeGreaterThan(0);
+		expect(nets.length).toBe(2 + spurs + plan.laterals.length + 1);
 		for (const { label, net } of nets) {
 			const router = net.notes.find((n) => n.startsWith('router: '));
 			expect(router, `${label}: names its router`).toBeDefined();
@@ -125,8 +137,11 @@ describe('the deterministic plan against a WFC-primary one', () => {
 		controlLaterals.reduce((m, l) => m + (l.net?.tubingM ?? 0), 0);
 
 	it('spends strictly less supply tubing', () => {
+		// The trunk alone on both sides: `planManifold` never cuts a tee, so a
+		// spur the drip asked for later (T-022-02) has no opposite number in the
+		// control and counting it would be comparing two different yards.
 		const shippedM =
-			plan.manifold.runs.reduce((m, r) => m + (r.net?.tubingM ?? 0), 0) +
+			plan.manifold.runs.reduce((m, r) => m + (r.spur ? 0 : (r.net?.tubingM ?? 0)), 0) +
 			plan.laterals.reduce((m, l) => m + (l.net?.tubingM ?? 0), 0);
 		expect(controlM).toBeGreaterThan(0);
 		expect(shippedM).toBeLessThan(controlM);
@@ -153,7 +168,7 @@ describe('the deterministic plan against a WFC-primary one', () => {
 				portals: false,
 				openRoute: false
 			});
-			expect(supplyTubingM(wfcPrimary)).toBeCloseTo(supplyTubingM(free), 9);
+			expect(trunkTubingM(wfcPrimary)).toBeCloseTo(trunkTubingM(free), 9);
 		}
 	);
 });
@@ -293,8 +308,7 @@ describe.each([
 			expect(validateNetwork(lateral.net!, input, yard), lateral.stationId).toEqual([]);
 		}
 		for (const net of built.dripNets) {
-			const zone = zones.find((z) => z.id === net.zoneId)!;
-			const input = inputBehind(net, buildDripInput(zone, yard, { seed: SEED }), zone, yard);
+			const input = dripInputFor(built, net, { seed: SEED })!;
 			expect(validateNetwork(net, input, yard), net.zoneId).toEqual([]);
 		}
 	});

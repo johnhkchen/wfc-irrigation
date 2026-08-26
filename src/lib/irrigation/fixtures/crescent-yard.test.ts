@@ -8,15 +8,14 @@ import { describe, expect, it } from 'vitest';
 import { CRESCENT_MARKS, crescentYard, crescentZones } from './crescent-yard';
 import { dist, distToRing, pointInRing, polylineLength, ringArea } from '../geometry';
 import { isDiggable, plotIsKeepOut } from '../keep-out';
-import { buildPlan } from '../plan';
-import { buildDripInput, validateNetwork } from '../wfc';
+import { buildPlan, dripInputFor } from '../plan';
+import { validateNetwork } from '../wfc';
 import { buildLateralInput, lateralStations } from '../laterals';
 import { buildStations } from '../stations';
 import { unroutablePlots } from '../reach';
 import { materialize } from '../materialize';
 import { auditDrip, auditSprinklers } from '../hydraulic-audit';
 import type { GridSpec, Ring, Vec2 } from '../types';
-import { inputBehind } from '../wandering';
 
 const SEED = 3;
 
@@ -229,8 +228,7 @@ describe('the crescent yard solves out of the box', () => {
 		// Drip re-validates from first principles against a freshly built input,
 		// with the yard passed so keep-out is re-asked of every pipe cell.
 		for (const net of plan.dripNets) {
-			const zone = zones.find((z) => z.id === net.zoneId)!;
-			const input = inputBehind(net, buildDripInput(zone, yard, { seed: SEED }), zone, yard);
+			const input = dripInputFor(plan, net, { seed: SEED })!;
 			expect(validateNetwork(net, input, yard), net.zoneId).toEqual([]);
 		}
 

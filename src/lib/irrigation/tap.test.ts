@@ -25,9 +25,9 @@ import type { Vec2, Yard } from './types';
 const HOUSE_EAST_X = 22;
 
 /** The whole plan, priced, for a yard whose tap sits wherever you put it. */
-function tallyAt(poc: Vec2): ReturnType<typeof tallyPlan> {
+function tallyAt(poc: Vec2, opts: { tapIn?: boolean } = {}): ReturnType<typeof tallyPlan> {
 	const yard: Yard = { ...sampleYard, poc };
-	const plan = buildPlan(yard, sampleZones, { seed: 1 });
+	const plan = buildPlan(yard, sampleZones, { seed: 1, ...opts });
 	const stations = buildStations(plan.sprinklers, plan.dripNets, effectiveSupplyLpm(yard), 1);
 	return tallyPlan({
 		yard,
@@ -152,9 +152,26 @@ describe('pricing a plan', () => {
 		'moving the tap into the far corner costs wire — the trench got longer',
 		{ timeout: 60_000 },
 		() => {
+			// Measured with every valve at the headworks, which is the arrangement
+			// this claim is about: the wire follows the mainline out to the boxes,
+			// and a tap in the corner is a longer walk to all of them.
+			const here = tallyAt(sampleYard.poc, { tapIn: false });
+			const corner = tallyAt([0.2, 0.2], { tapIn: false });
+			expect(corner.wireM).toBeGreaterThan(here.wireM);
+		}
+	);
+
+	it(
+		'and a tap beside the bed saves it: the bed no longer needs a box of its own',
+		{ timeout: 60_000 },
+		() => {
+			// The fence bed runs down the west fence, so a tap in the north-west
+			// corner is already beside it and no tee earns its assembly. The tap
+			// where the sample house really has it is 21 m away, and there one
+			// does — which is a longer wire, and worth it (tap-in.ts).
 			const here = tallyAt(sampleYard.poc);
 			const corner = tallyAt([0.2, 0.2]);
-			expect(corner.wireM).toBeGreaterThan(here.wireM);
+			expect(corner.wireM).toBeLessThan(here.wireM);
 		}
 	);
 });

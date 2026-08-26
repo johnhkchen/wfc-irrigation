@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildPlan } from './plan';
-import { buildDripInput, validateNetwork } from './wfc';
+import { buildPlan, dripInputFor } from './plan';
+import { validateNetwork } from './wfc';
 import { materialize } from './materialize';
 import { buildStations } from './stations';
 import { TAPE_SPEC } from './components';
@@ -19,8 +19,7 @@ describe('buildPlan', () => {
 
 		// Drip networks re-validate from first principles against freshly built inputs.
 		for (const net of plan.dripNets) {
-			const zone = sampleZones.find((z) => z.id === net.zoneId)!;
-			const input = buildDripInput(zone, sampleYard, { seed: 7 });
+			const input = dripInputFor(plan, net, { seed: 7 })!;
 			expect(validateNetwork(net, input)).toEqual([]);
 		}
 
