@@ -281,7 +281,7 @@ describe('the sharing credit is capped', () => {
 		// What sharing takes off this bill: the digging, capped — plus the one
 		// trencher setup, because a run laid end to end in standing trench is
 		// not a run anybody brings the machine out for either (wfc.ts
-		// `passPrice`). Not a meter more than those two.
+		// `machinePrice`). Not a meter more than those two.
 		expect(fresh - shared).toBeCloseTo(digging + PASS_SETUP_COST, 9);
 	});
 
@@ -364,11 +364,20 @@ describe('every lateral the yards ship', () => {
 		// failure has anything to do with trench sharing) and both constructed
 		// shapes decline the ground as well ("this ground does not take one").
 		// The runs they ship are still kink-free, which is the tooth above.
+		//
+		// Re-pointed this session (T-026-04): the floor comes down from two to
+		// one. z-back-s3's open plan laid 24.06 m against the grid comb's 28.00 m
+		// and cut them on FIVE bearings against the comb's two — a 2.81
+		// m-equivalent lead before the new term and 6.19 behind it after, which
+		// is the near-tie the bearing charge exists to break (passes.ts
+		// `BEARING_FAMILY_COST`). Still a floor and not an equality, and still
+		// the direction this is meant to go — but the shape-carrying router now
+		// has to lay its meters on few enough bearings to keep them.
 		let carried = 0;
 		for (const [, yard, zones] of YARDS)
 			for (const lateral of buildPlan(yard, zones, { seed: SEED }).laterals)
 				if ((lateral.net?.routes?.length ?? 0) > 0) carried++;
-		expect(carried).toBeGreaterThanOrEqual(2);
+		expect(carried).toBeGreaterThanOrEqual(1);
 	});
 });
 
@@ -383,6 +392,16 @@ describe('the sample yard’s laterals dig less trench than they did', () => {
 		// against 319.436 m on the T-026-02 state — the laterals lay 3.9 m less
 		// trench between them. A bound, not a pin: less is the direction this
 		// is meant to go.
+		//
+		// Re-pointed this session (T-026-04): back to 319.436 m, which is where
+		// T-026-02 left it. The 3.9 m came from one valve — z-back-s3 — whose
+		// open plan bought them by cutting that lawn on five bearings instead of
+		// two, and a bearing is now a re-sight somebody pays for (passes.ts
+		// `BEARING_FAMILY_COST`). Priced whole, four meters of pipe is the
+		// cheaper half of that trade and three string lines is the dearer one, so
+		// the comb ships and its meters come back. The bound is still a bound and
+		// still points the same way; what moved is what a meter is being weighed
+		// against.
 		const plan = buildPlan(sampleYard, [...sampleZones], { seed: SEED });
 		let metersM = 0;
 		for (const lateral of plan.laterals) {
@@ -392,6 +411,6 @@ describe('the sample yard’s laterals dig less trench than they did', () => {
 			);
 		}
 		expect(metersM).toBeGreaterThan(0);
-		expect(metersM).toBeLessThanOrEqual(315.5);
+		expect(metersM).toBeLessThanOrEqual(319.5);
 	});
 });

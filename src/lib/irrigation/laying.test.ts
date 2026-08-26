@@ -311,7 +311,7 @@ describe('installerScore with the ground in hand', () => {
 		// cells are one more than the meters between them, and without the cap
 		// that extra cell is credit for pipe nobody laid. The trencher setup
 		// goes with it — ground standing open is nobody's pass (wfc.ts
-		// `passPrice`) — and those two together are the whole of the saving.
+		// `machinePrice`) — and those two together are the whole of the saving.
 		expect(fresh - shared).toBeCloseTo(RUN_M * DIG_COST_PER_M + PASS_SETUP_COST, 9);
 		expect(RUN_CELLS * runGrid.cellM * DIG_COST_PER_M).toBeGreaterThan(RUN_M * DIG_COST_PER_M);
 	});

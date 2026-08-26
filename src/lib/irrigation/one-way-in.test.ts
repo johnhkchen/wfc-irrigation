@@ -533,11 +533,17 @@ describe('what one way in costs, against the same run with the rule off', () => 
 		// something to hold again. Six of the yard's six station runs move; what
 		// this pin is for is noticing that the SET moved, not defending any
 		// particular member of it.
+		//
+		// Re-pinned again this session (T-026-04): z-back-s3 drops off once more.
+		// Its open plan cut that lawn on five separate bearings against the grid
+		// comb's two, and a bearing is now a re-sight somebody pays for
+		// (passes.ts `BEARING_FAMILY_COST`) — so the comb ships, and a comb comes
+		// onto its lawn once by construction with nothing left for the portal to
+		// hold.
 		const stations = [...moved].filter(([label]) => !label.startsWith('drip '));
 		expect(stations.map(([label]) => label).sort()).toEqual([
 			'z-back-s1',
 			'z-back-s2',
-			'z-back-s3',
 			'z-front-s1',
 			'z-front-s2',
 			'z-front-s3'
@@ -569,11 +575,20 @@ describe('what one way in costs, against the same run with the rule off', () => 
 		// pipe carries a fitting less. The rule did not make that run dearer, so
 		// "dearer" is asked of every run it did; the ceiling is asked of all of
 		// them.
+		//
+		// Re-pinned again this session (T-026-04): the one that comes out cheaper
+		// is z-front-s1 rather than z-back-s3. z-back-s3 ships as a grid comb now
+		// that a bearing costs something (passes.ts `BEARING_FAMILY_COST`), and a
+		// comb comes onto its lawn once whatever the portal says — so it stopped
+		// moving at all, and the run the gate steers into a cheaper basin is the
+		// front lawn's first valve instead. The claim is unchanged: where the
+		// rule made a run dearer it is asked to have, and where it did not it is
+		// named.
 		const gotCheaper = stations
 			.filter(([, [was, now]]) => now < was)
 			.map(([label]) => label)
 			.sort();
-		expect(gotCheaper).toEqual(['z-back-s3']);
+		expect(gotCheaper).toEqual(['z-front-s1']);
 		for (const [label, [was, now]] of stations) {
 			if (!gotCheaper.includes(label))
 				expect(now, `${label} got dearer, not cheaper`).toBeGreaterThan(was);

@@ -418,11 +418,21 @@ describe('wired into the plan', () => {
 		// - **Ground standing open rides in nobody's pass.** The score stops
 		//   charging a trencher setup for stretches an earlier run already dug,
 		//   exactly as `digPasses` already stopped charging them meters
-		//   (passes.ts, wfc.ts `passPrice`).
+		//   (passes.ts, wfc.ts `machinePrice`).
 		//
 		// Downstream of those: every yard's laterals are laid on a different
 		// bill, so the ground they open moves, and the drip zones sharing it
 		// move with them.
+		//
+		// Re-measured again this session (T-026-04), and all four moved again.
+		// One thing did it: **a bearing is a re-sight somebody pays for.** Every
+		// family of parallel cuts past the orthogonal pair costs
+		// `BEARING_FAMILY_COST` (passes.ts `bearingFamilies`, wfc.ts
+		// `machinePrice`), so a layout that saves meters by cutting a lawn on
+		// five directions now has to save enough of them to buy the string lines.
+		// On the sample yard that flips one valve — z-back-s3 — off its
+		// five-bearing open plan and back onto a two-bearing grid comb, and the
+		// ground that valve opens moves under everything sharing it.
 		//
 		// They are still a byte-for-byte pin. A change that moves one of these
 		// without meaning to has moved a plan, and that is what this says.
@@ -430,20 +440,20 @@ describe('wired into the plan', () => {
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: 'f6bbe770be35dbf04f9ed67dbe2313de'
+			plan: '8709bbb11b2e28ec9dfb5a066ad7836f'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'b70f697e828d6f68584b91740aa66a55' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'af3bb2a3b2a5ba1914b91f543a60dfca' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
 			zones: madronaZones,
-			plan: '3833787a2048c6f1e693b32079e9ac37'
+			plan: '27a0e6bfd2578080be107f63c67caa5d'
 		},
 		{
 			name: 'crescent',
 			yard: crescentYard(),
 			zones: crescentZones(),
-			plan: '9f9c674511a4ecca2e939ac1b9efb2b4'
+			plan: '22604fb3f9f9c749ab9b85d637d8b4d9'
 		}
 	];
 
