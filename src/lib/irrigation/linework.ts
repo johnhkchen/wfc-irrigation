@@ -232,6 +232,65 @@ export const PIPE_LEGEND_ROWS: readonly PipeLegendRow[] = PIPE_CLASS_ORDER.map((
 }));
 
 // ---------------------------------------------------------------------------
+// The hose
+// ---------------------------------------------------------------------------
+
+/**
+ * How wide a garden hose is drawn, plan meters: a ¾″ hose is about 25 mm
+ * across the outside — the same as the mainline — but it is drawn at HALF the
+ * legibility scale every pipe class shares.
+ *
+ * That is the whole point of the mark. A hose is not pipe: it lies on top of
+ * the ground, it is coiled up again after the watering, and nothing about the
+ * plan depends on where it happens to lie today. A line as heavy as the
+ * mainline would read as infrastructure. This one reads as something somebody
+ * unrolled.
+ */
+export const HOSE_WIDTH_M = round6((25 / 1000) * (PIPE_RENDER_SCALE / 2));
+
+/**
+ * The dots a hose run wears, `[dot, gap]` in plan meters.
+ *
+ * Buried pipe is DASHED — the drafting convention this plan already uses
+ * ({@link BURIED_DASH_M}) — so the hose must not be, or the two read as the
+ * same kind of thing seen at different scales. Dots at a round cap are the
+ * ordinary drafting mark for a line that is there but not built in, and at
+ * 0.12 m on 0.24 m a 3 m run shows a dozen of them.
+ */
+export const HOSE_DOT_M: readonly [number, number] = [0.12, 0.24] as const;
+
+/**
+ * How a hose run is drawn: a light, warm-gray, round-capped dotted line, half
+ * the weight of the mainline it is emphatically not.
+ *
+ * Warm gray rather than ink for the same reason it is thin — it must not
+ * compete with a single meter of the pipe that IS being built. Shape carries
+ * the meaning here as everywhere: this survives grayscale, because it never
+ * used color to say anything.
+ */
+export const HOSE_LINEWORK = Object.freeze({
+	widthM: HOSE_WIDTH_M,
+	stroke: WARM_GRAY,
+	dashArray: `${HOSE_DOT_M[0]} ${HOSE_DOT_M[1]}`,
+	cap: 'round' as const,
+	label: 'hose run',
+	where: 'not buried'
+});
+
+/** What the legend calls a hose run — the one string the plan and the key share. */
+export const HOSE_LEGEND_WORDS = `${HOSE_LINEWORK.label} — ${HOSE_LINEWORK.where}`;
+
+/** Path data for a hose run: the polyline it walks, corner to corner. */
+export function hosePath(points: readonly Vec2[]): string {
+	if (points.length === 0) return '';
+	const [first, ...rest] = points;
+	return [
+		`M ${round6(first[0])} ${round6(first[1])}`,
+		...rest.map((p) => `L ${round6(p[0])} ${round6(p[1])}`)
+	].join(' ');
+}
+
+// ---------------------------------------------------------------------------
 // Geometry the linework needs
 // ---------------------------------------------------------------------------
 

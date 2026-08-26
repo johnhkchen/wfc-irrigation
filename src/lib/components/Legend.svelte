@@ -1,5 +1,11 @@
 <script lang="ts">
-	import { PIPE_LEGEND_ROWS, PLANTING_CLASSES, WANDERING_LEGEND_WORDS } from '#lib';
+	import {
+		HOSE_LEGEND_WORDS,
+		HOSE_LINEWORK,
+		PIPE_LEGEND_ROWS,
+		PLANTING_CLASSES,
+		WANDERING_LEGEND_WORDS
+	} from '#lib';
 	import { DEPTH_STOPS, DIVERGING_STOPS } from '../heatmap.ts';
 	import type { HeatmapMode } from '../heatmap.ts';
 	import { Planner } from '../planner.svelte.ts';
@@ -55,6 +61,12 @@
 		)
 	);
 
+	/**
+	 * Whether the key has to explain a hose run — only where the plan is drawing
+	 * one, exactly as the pipe rows only appear for pipe this yard has got.
+	 */
+	const showHose = $derived(planner.layers.pipes && planner.hoseRuns.length > 0);
+
 	/** What the close-up adds, said in the order it sits on the plan. */
 	const DETAIL_MARKS = [
 		{ key: 'fitting', words: 'fittings — every elbow and tee the pipe needs' },
@@ -102,7 +114,7 @@
 		</div>
 	{/if}
 
-	{#if lines.length > 0}
+	{#if lines.length > 0 || showHose}
 		<div class="row" role="group" aria-label="What the lines are">
 			{#each lines as line (line.cls)}
 				<span class="clay-chip line-chip">
@@ -121,6 +133,26 @@
 					{line.words}
 				</span>
 			{/each}
+			{#if showHose}
+				<span class="clay-chip line-chip">
+					<svg
+						class="sample"
+						viewBox="0 0 {SAMPLE_M.w} {SAMPLE_M.h}"
+						style="width: {SAMPLE_M.w * 1.1}rem"
+						aria-hidden="true"
+					>
+						<path
+							d="M 0.05 {SAMPLE_M.h / 2} L {SAMPLE_M.w - 0.05} {SAMPLE_M.h / 2}"
+							fill="none"
+							stroke={HOSE_LINEWORK.stroke}
+							stroke-width={HOSE_LINEWORK.widthM}
+							stroke-dasharray={HOSE_LINEWORK.dashArray}
+							stroke-linecap={HOSE_LINEWORK.cap}
+						/>
+					</svg>
+					{HOSE_LEGEND_WORDS}
+				</span>
+			{/if}
 		</div>
 	{/if}
 

@@ -1,6 +1,9 @@
 <script lang="ts">
 	import {
 		HEAD_BODY_R_M,
+		HOSE_LEGEND_WORDS,
+		HOSE_LINEWORK,
+		hosePath,
 		LATERAL_PIPE_CLASS,
 		MAINLINE_PIPE_CLASS,
 		TARGET_MM_PER_WEEK,
@@ -1259,6 +1262,32 @@
 				should sit ON its lateral rather than behind it. No zone color comes
 				near any of it; these are materials, and they read as materials.
 			-->
+			<!--
+				The hose runs (hose.ts, T-025-02). Drawn FIRST, under every buried
+				run, and drawn as dots rather than dashes: a hose lies on top of the
+				ground and is coiled back on its hook afterwards, so it must not read
+				as one more thing that got trenched in. It is in the Plan view and not
+				the close-up because it is how the yard actually works — a patch past
+				the slab is watered by somebody walking a hose out to it.
+			-->
+			{#if !preview && planner.layers.pipes && planner.hoseRuns.length > 0}
+				<g class="hose" pointer-events="none" data-testid="hose-layer">
+					{#each planner.hoseRuns as run (run.islandId)}
+						<path
+							d={hosePath(run.path)}
+							fill="none"
+							stroke={HOSE_LINEWORK.stroke}
+							stroke-width={HOSE_LINEWORK.widthM}
+							stroke-dasharray={HOSE_LINEWORK.dashArray}
+							stroke-linecap={HOSE_LINEWORK.cap}
+							stroke-linejoin="round"
+						>
+							<title>{HOSE_LEGEND_WORDS} — {run.pathM.toFixed(1)} m to {run.islandId}</title>
+						</path>
+					{/each}
+				</g>
+			{/if}
+
 			{#if !preview && planner.layers.pipes}
 				<g pointer-events={planner.tool === 'select' ? 'stroke' : 'none'} data-testid="pipes-layer">
 					{#each mainline as leg (leg.key)}

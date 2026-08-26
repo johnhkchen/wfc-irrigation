@@ -58,6 +58,9 @@ import type {
 	Yard
 } from '#lib';
 import { billOfMaterials } from './irrigation/bom.ts';
+import { hoseRuns } from './irrigation/hose.ts';
+import type { HoseRun } from './irrigation/hose.ts';
+import { islandsOf, isPartitioned } from './irrigation/islands.ts';
 import type { BomLine } from './irrigation/bom.ts';
 import { buildDripInput, dripTrouble } from './irrigation/wfc.ts';
 import type { DripTrouble } from './irrigation/wfc.ts';
@@ -67,7 +70,7 @@ import { dist } from './irrigation/geometry.ts';
 import { isWanderingLine } from './irrigation/wandering.ts';
 import { electricalBom, planElectrical } from './irrigation/electrical.ts';
 import type { ElectricalPlan } from './irrigation/electrical.ts';
-import { emptyManifold } from './irrigation/manifold.ts';
+import { emptyManifold, trenchGrid } from './irrigation/manifold.ts';
 import { planHeadworks } from './irrigation/headworks.ts';
 import type { Headworks } from './irrigation/headworks.ts';
 import { materialize } from './irrigation/materialize.ts';
@@ -975,6 +978,25 @@ export class Planner {
 	 * to know.
 	 */
 	hasWanderingLine: boolean = $derived(this.dripNets.some((net) => isWanderingLine(net)));
+
+	/**
+	 * The hose runs this yard is watered by (hose.ts, T-025-02): a patch beyond
+	 * every trench, served overland off the nearest bib.
+	 *
+	 * Derived from the GROUND rather than from the solved plan, because it is a
+	 * fact about the ground: which pockets of dirt a slab cuts off, and which
+	 * bib is within a hose of each. That makes it cheap, and it makes it true
+	 * before a single run has been laid — the hose is drawn from the moment the
+	 * yard is loaded, which is when a person wants to see it.
+	 *
+	 * Empty on the ordinary yard, where every zone and the tap stand on one
+	 * connected piece of ground.
+	 */
+	hoseRuns: HoseRun[] = $derived.by(() => {
+		const zones = $state.snapshot(this.zones) as Hydrozone[];
+		const map = islandsOf(trenchGrid(this.yard), this.yard, zones);
+		return isPartitioned(map) ? hoseRuns(map, this.yard) : [];
+	});
 
 	pipeClassesOnPlan: PipeClass[] = $derived.by(() => {
 		if (!this.layers.pipes) return [];

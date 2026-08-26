@@ -56,6 +56,11 @@ export type { DripDrawing, DripRun, TurnKind } from './irrigation/drip-path';
 export {
 	BURIED_DASH_M,
 	HEAD_BODY_R_M,
+	HOSE_DOT_M,
+	HOSE_LEGEND_WORDS,
+	HOSE_LINEWORK,
+	HOSE_WIDTH_M,
+	hosePath,
 	HEAD_NOZZLE_M,
 	PIPE_CASING_M,
 	PIPE_LEGEND_ROWS,
