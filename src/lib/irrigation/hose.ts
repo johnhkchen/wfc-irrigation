@@ -52,7 +52,7 @@ import { MIN_MACHINE_PASS_M, PASS_SETUP_COST, SHORT_PASS_FACTOR } from './passes
 import { plantsOf } from './plants';
 import { defaultProgram } from './soilclock';
 import { yardTaps } from './supply';
-import type { Hydrozone, Plot, Tap, Vec2, Yard } from './types';
+import type { Hydrozone, IrrigationPlan, Plot, Tap, Vec2, Yard } from './types';
 
 // ---------------------------------------------------------------------------
 // How far a hose goes
@@ -794,4 +794,103 @@ export function planHoseZones(systems: readonly { hose?: HoseZone }[]): HoseZone
 	return systems
 		.map((system) => system.hose)
 		.filter((hose): hose is HoseZone => hose !== undefined);
+}
+
+// ---------------------------------------------------------------------------
+// The zone list, grouped by the bib it hangs off
+// ---------------------------------------------------------------------------
+
+/** Every zone hanging off one tap, piped and hosed, said in one phrase. */
+export interface BibGroup {
+	/** The tap this group is fed from; null on the patches with no water at all. */
+	bib: Tap | null;
+	/** How a person names it: "east bib", "west tap", or "no bib". */
+	word: string;
+	/** Every plan-level zone in the group, in plan order. */
+	zones: Hydrozone[];
+	/** The zones of it that are on a hose rather than on pipe. */
+	hose: HoseZone[];
+	/** True on the group of patches no tap reaches. */
+	refused: boolean;
+	/** The phrase itself: `east bib — 2 zones`, `west bib — hose zone`. */
+	label: string;
+}
+
+/** `1 zone`, `2 zones` — the count with its noun. One hose zone is just “hose zone”. */
+const zoneWords = (n: number, what = 'zone'): string => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+/**
+ * The plan's zones grouped by the tap that waters them: `east bib — 2 zones ·
+ * west bib — hose zone`.
+ *
+ * On a partitioned lot "which zones are there?" is the wrong question and
+ * "which zones come off which bib?" is the right one — they are separate
+ * systems on separate ground, and a person standing at one bib can only act on
+ * the zones it feeds. A hose zone is listed under the bib the hose SCREWS ONTO
+ * rather than the hose end it was planned off, because that is the tap
+ * somebody turns.
+ *
+ * The patches with no water are their own group at the end, counted as
+ * refused, so a zone list never quietly loses one.
+ *
+ * A yard with one system comes back as a single group, so a caller need not
+ * know which kind of yard it is holding.
+ */
+export function zonesByBib(plan: IrrigationPlan): BibGroup[] {
+	const groups: BibGroup[] = [];
+	const byKey = new Map<string, BibGroup>();
+	const key = (tap: Tap | null): string => (tap ? `${tap.at[0]},${tap.at[1]}` : 'none');
+	const group = (tap: Tap | null): BibGroup => {
+		const k = key(tap);
+		const held = byKey.get(k);
+		if (held) return held;
+		const made: BibGroup = {
+			bib: tap,
+			word: tap ? bibWord(plan.yard, tap) : 'no bib',
+			zones: [],
+			hose: [],
+			refused: tap === null,
+			label: ''
+		};
+		byKey.set(k, made);
+		groups.push(made);
+		return made;
+	};
+
+	/** Zones of each group that are on a hose rather than on pipe. */
+	const hosed = new Map<BibGroup, number>();
+
+	if (!plan.systems) {
+		const [main] = yardTaps(plan.yard);
+		group(main ?? null).zones.push(...plan.zones);
+	} else {
+		for (const system of plan.systems) {
+			// The hose hangs off the bib at the wall, not off its own end.
+			const tap = system.hose ? system.hose.run.bib : system.tap;
+			const held = group(tap);
+			held.zones.push(...system.zones);
+			if (system.hose) {
+				held.hose.push(system.hose);
+				hosed.set(held, (hosed.get(held) ?? 0) + system.zones.length);
+			}
+		}
+	}
+
+	for (const held of groups) {
+		const piped = held.zones.length - (hosed.get(held) ?? 0);
+		const parts: string[] = [];
+		if (held.refused) parts.push(`${zoneWords(held.zones.length)} refused`);
+		else if (piped > 0) parts.push(zoneWords(piped));
+		if (held.hose.length === 1) parts.push('hose zone');
+		else if (held.hose.length > 1) parts.push(zoneWords(held.hose.length, 'hose zone'));
+		held.label = `${held.word} — ${parts.join(', ')}`;
+	}
+	return groups;
+}
+
+/** {@link zonesByBib} as the one line a zone list is headed with. */
+export function zonesByBibLine(plan: IrrigationPlan): string {
+	return zonesByBib(plan)
+		.map((group) => group.label)
+		.join(' · ');
 }

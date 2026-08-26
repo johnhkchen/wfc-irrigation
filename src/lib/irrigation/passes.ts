@@ -539,3 +539,49 @@ export function passesByNetwork(passes: readonly Pass[]): { id: string; passes: 
 	}
 	return [...rows].map(([id, own]) => ({ id, passes: own }));
 }
+
+// ---------------------------------------------------------------------------
+// One dig day per island
+// ---------------------------------------------------------------------------
+
+/** One island's trench work, and which island it is. */
+export interface IslandPasses {
+	/** `island-1`, `island-2` (islands.ts); a one-system yard comes back as `island-1`. */
+	islandId: string;
+	/** The passes cut on that patch, empty where nothing is dug there at all. */
+	passes: Pass[];
+}
+
+/**
+ * The trench work PER ISLAND, which on a concrete-partitioned lot is the only
+ * honest way to count it.
+ *
+ * A whole-yard plan carries every island's pipe side by side, so asking
+ * {@link digPasses} of it adds five patches of ditch into one imaginary dig
+ * day — 40 meters in 17 runs, as if a machine were walked from the first to
+ * the last without ever crossing a slab. It is not one day's work in one
+ * place: it is five small ones, each with its own setup, and each on ground
+ * the trencher has to be carried onto. Asked island by island it says that.
+ *
+ * A yard with one system comes back as one entry, so a caller need not know
+ * which kind of yard it is holding. An island with no system — planting and no
+ * water — has no passes, and no entry is invented for it.
+ */
+export function digPassesByIsland(plan: IrrigationPlan): IslandPasses[] {
+	if (!plan.systems) return [{ islandId: 'island-1', passes: digPasses(plan) }];
+	return plan.systems.map((system) => ({
+		islandId: system.islandId,
+		passes: system.plan ? digPasses(system.plan) : []
+	}));
+}
+
+/**
+ * Every island's dig day in one sentence each, prefixed by which patch it is
+ * about. One island returns the plain line and no prefix — the same shape
+ * `blastRadiusLines` (repair.ts) answers in, and for the same reason.
+ */
+export function digDayLines(plan: IrrigationPlan): string[] {
+	const byIsland = digPassesByIsland(plan);
+	if (byIsland.length === 1) return [digDayNote(byIsland[0].passes)];
+	return byIsland.map(({ islandId, passes }) => `${islandId}: ${digDayNote(passes)}`);
+}
