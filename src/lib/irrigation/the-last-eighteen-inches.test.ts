@@ -147,7 +147,15 @@ describe('a row of heads that will not sit still', () => {
 		const control = laid({ swing: false, trident: false });
 		expect(control.net).not.toBeNull();
 		const lines = networkPolylines(control.net!, yard);
-		expect(turns(lines), 'corners in the control run').toBeGreaterThanOrEqual(4);
+		// Re-pinned from 4 this session. The control is planned in the open like
+		// everything else, and the open plan's junctions now settle on the
+		// installer's bill — twist and trench setups on top of meters
+		// (open-tree.ts `junctionCost`) — so even the run that visits each head
+		// in turn comes back with two corners instead of a full zigzag. It is
+		// still bendier than the swung run, which holds dead straight at zero,
+		// and that is the whole comparison.
+		expect(turns(lines), 'corners in the control run').toBeGreaterThanOrEqual(2);
+		expect(turns(networkPolylines(laid({}).net!, yard))).toBe(0);
 		// It is not only bendier, it is longer: the zigzag is bought pipe.
 		expect(control.net!.tautM ?? control.net!.tubingM).toBeGreaterThan(
 			laid({}).net!.tautM ?? laid({}).net!.tubingM

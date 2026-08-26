@@ -507,10 +507,16 @@ describe('what one way in costs, against the same run with the rule off', () => 
 			if (Math.abs(was - now) > 1e-9) moved.set(label, [was, now]);
 		}
 		// Five station runs move on this yard: the three the render showed walking
-		// into the front lawn more than once, and the two on the back lawn that a
-		// run planned in the open (T-019-01) now also walks into twice — a route
+		// into the front lawn more than once, and two on the back lawn that a run
+		// planned in the open (T-019-01) now also walks into twice — a route
 		// chosen on true distances cuts the corner of a lawn where a rectilinear
 		// one stepped round it, so the rule has more to hold.
+		//
+		// Re-pinned this session: z-back-s3 dropped off the list. Junctions now
+		// settle on the installer's bill rather than on the Fermat point
+		// (open-tree.ts `junctionCost`), and the trunk that valve gets is
+		// straight enough to come onto its lawn once on its own — so holding it
+		// to one way in costs it nothing and its score does not move.
 		const stations = [...moved].filter(([label]) => !label.startsWith('drip '));
 		expect(stations.map(([label]) => label).sort()).toEqual([
 			'z-back-s1',
@@ -526,21 +532,27 @@ describe('what one way in costs, against the same run with the rule off', () => 
 		// straight past its heads by their swing pipe lays less pipe — so the
 		// same absolute price of crossing once reads as a bigger share of a
 		// smaller number. The worst here is z-front-s3 at about 1.41.)
-		// One run is exempt from "dearer", and it is exempt for a reason worth
-		// naming: since T-024-02 two SHAPES compete for every lateral, and where
-		// the portal changes which of them wins, the rule has not made the run
-		// dearer — it has made a different layout the cheaper one. That is the
-		// rule earning its keep rather than costing, and the exemption is pinned
-		// to the one station it applies to and to the note that says so.
+		// There used to be exemptions from "dearer", and they were exemptions
+		// worth naming: since T-024-02 two SHAPES compete for every lateral, and
+		// where the portal changed which of them won, the rule had not made the
+		// run dearer — it had made a different layout the cheaper one.
+		//
+		// Re-pinned this session: there are none left. Junctions now settle on
+		// the installer's bill rather than on the Fermat point (open-tree.ts
+		// `junctionCost`), the free-space tree came back straight enough to beat
+		// the trident outright on every lateral this yard has, and z-back-s3 —
+		// the other exemption, where the portal steered the greedy build into a
+		// cheaper basin — stopped moving at all. So the rule costs something on
+		// every run it touches, and nothing anywhere else, which is the plainest
+		// shape this claim has ever had.
 		const changedShape = new Set(
 			zoneSupply(shipped, sampleZones)
 				.filter(({ net }) => net.notes.some((n) => n.startsWith('router: trident')))
 				.map(({ label }) => label)
 		);
-		expect([...changedShape].sort()).toEqual(['z-back-s1', 'z-front-s2']);
+		expect([...changedShape].sort()).toEqual([]);
 		for (const [label, [was, now]] of stations) {
-			if (!changedShape.has(label))
-				expect(now, `${label} got dearer, not cheaper`).toBeGreaterThan(was);
+			expect(now, `${label} got dearer, not cheaper`).toBeGreaterThan(was);
 			expect(now, `${label} stayed inside half again`).toBeLessThanOrEqual(was * 1.45);
 		}
 		// The drip zones are not held to the rule by their own routing — an
