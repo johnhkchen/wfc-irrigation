@@ -51,7 +51,7 @@ export type {
 	TapWall
 } from './irrigation/tap';
 export { materialize, FEEDER_STUB_M, FACING_NOTE, KIT_NODE_ID } from './irrigation/materialize';
-export { dripDrawing, SWEEP_RADIUS_M } from './irrigation/drip-path';
+export { dripDrawing, swingPath, SWEEP_RADIUS_M, SWING_BOW_FRACTION } from './irrigation/drip-path';
 export type { DripDrawing, DripRun, TurnKind } from './irrigation/drip-path';
 export {
 	BURIED_DASH_M,

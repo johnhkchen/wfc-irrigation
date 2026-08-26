@@ -4,8 +4,8 @@
 		LATERAL_PIPE_CLASS,
 		MAINLINE_PIPE_CLASS,
 		TARGET_MM_PER_WEEK,
-		cellCenter,
 		dripDrawing,
+		swingPath,
 		headNozzleEnd,
 		pipeRunLabel,
 		pointInRing,
@@ -197,40 +197,31 @@
 					}))
 	);
 
-	/** Every head on the plan, by id — what a lateral's feed cell has to reach. */
-	const headById = $derived(
-		new Map(planner.sprinklers.flatMap((layout) => layout.heads.map((head) => [head.id, head])))
-	);
-
 	/**
 	 * One station's lateral run: the 19 mm poly tree from its valve, plus the
-	 * short riser stub from each feed cell to the head standing on it. Without
-	 * the stubs a head half a cell off the pipe reads as floating, which is the
-	 * one thing this layer exists to prevent.
+	 * last eighteen inches out to each head — the swing assembly (T-023-01),
+	 * drawn as the short bowed flex it is rather than as more lateral.
 	 */
 	const laterals: Array<{
 		stationId: string;
 		drawing: DripDrawing;
-		risers: Array<{ key: string; from: Vec2; to: Vec2; lengthM: number }>;
+		swings: Array<{ key: string; d: string; lengthM: number }>;
 	}> = $derived(
 		preview
 			? []
 			: planner.laterals
 					.filter((lateral) => lateral.net !== null)
-					.map((lateral) => {
-						const net = lateral.net!;
-						return {
-							stationId: lateral.stationId,
-							drawing: dripDrawing(net, undefined, LATERAL_PIPE_CLASS, yard),
-							risers: lateral.heads.flatMap((feed) => {
-								const head = headById.get(feed.headId);
-								if (!head) return [];
-								const at = cellCenter(net.grid, feed.col, feed.row);
-								if (spanM(at, head.at) < 1e-6) return [];
-								return [{ key: feed.headId, from: at, to: head.at, lengthM: spanM(at, head.at) }];
-							})
-						};
-					})
+					.map((lateral) => ({
+						stationId: lateral.stationId,
+						drawing: dripDrawing(lateral.net!, undefined, LATERAL_PIPE_CLASS, yard),
+						swings: lateral.swings
+							.filter((swing) => swing.lengthM > 1e-6)
+							.map((swing) => ({
+								key: swing.headId,
+								d: swingPath(swing.from, swing.to),
+								lengthM: swing.lengthM
+							}))
+					}))
 	);
 
 	/**
@@ -1287,17 +1278,28 @@
 								label={pipeRunLabel(LATERAL_PIPE_CLASS, polylineLengthM(run.points))}
 							/>
 						{/each}
-						<!-- the riser: the last handspan from the trench up to the head -->
-						{#each lateral.risers as riser (riser.key)}
-							<PipeRun
-								cls={LATERAL_PIPE_CLASS}
-								from={riser.from}
-								to={riser.to}
-								label={pipeRunLabel(LATERAL_PIPE_CLASS, riser.lengthM)}
-							/>
-						{/each}
 					{/each}
 				</g>
+				<!--
+					The swing joints, in the close-up only (S-012 layer rules): the
+					last eighteen inches of flexible pipe from the lateral out to each
+					head. Bowed and thin on purpose — it is not another run of
+					lateral, it is the slack tail that lets the head be set to grade
+					and bend under a boot.
+				-->
+				{#if detail}
+					<g class="swing" pointer-events={planner.tool === 'select' ? 'stroke' : 'none'}>
+						{#each laterals as lateral (lateral.stationId)}
+							{#each lateral.swings as swing (swing.key)}
+								<path d={swing.d}
+									><title
+										>swing joint — {swing.lengthM.toFixed(2)} m of flexible pipe out to {swing.key}</title
+									></path
+								>
+							{/each}
+						{/each}
+					</g>
+				{/if}
 				<!-- an elbow the mainline really needs: a ring, the way drip draws one -->
 				{#if detail}
 					<g pointer-events="none">
@@ -1966,6 +1968,19 @@
 		font-weight: 700;
 		fill: var(--clay-ink);
 		dominant-baseline: central;
+	}
+
+	/*
+	 * The swing joint in the close-up: flexible pipe, not lateral — half the
+	 * weight of the 19 mm run it leaves, solid (it is above the trench, not in
+	 * it) and round-capped like the poly it is.
+	 */
+	.swing path {
+		fill: none;
+		stroke: var(--clay-ink);
+		stroke-opacity: 0.7;
+		stroke-width: 0.05px;
+		stroke-linecap: round;
 	}
 
 	/* The wire in the close-up: cable, not pipe — thin, dashed, stepped back. */

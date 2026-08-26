@@ -130,6 +130,43 @@ export function dripDrawing(
 	return { runs, fittings };
 }
 
+/**
+ * How far a swing pipe bows off the straight line between the lateral and its
+ * head, as a fraction of that line: **a quarter**.
+ *
+ * Flexible pipe is left slack on purpose — the whole reason for the assembly is
+ * that the head can be squared up and set to grade afterwards, and that a mower
+ * bends it instead of cracking the lateral. Drawing it as a taut straight line
+ * would say the opposite. A quarter is enough bow to read as flex at yard scale
+ * and never enough to reach into anything beside it.
+ */
+export const SWING_BOW_FRACTION = 0.25;
+
+/**
+ * Path data for one swing assembly: a single quadratic bowed off the line from
+ * the lateral to the head (components.ts `SwingConnection`).
+ *
+ * The same one-curve grammar {@link dripDrawing} sweeps a corner with, which is
+ * what keeps it reading as pipe rather than as an annotation — and bowed, so it
+ * reads as the flexible tail it is rather than as another straight run.
+ *
+ * `bow` is which way it bends and how far, as a fraction of the gap; the sign
+ * is fixed by the geometry, so the same swing draws the same way twice.
+ */
+export function swingPath(from: Vec2, to: Vec2, bow: number = SWING_BOW_FRACTION): string {
+	const dx = to[0] - from[0];
+	const dy = to[1] - from[1];
+	const len = Math.hypot(dx, dy);
+	if (len < 1e-9) return `M ${pt(from)} L ${pt(to)}`;
+	// The control point: the middle of the gap, pushed sideways along the left
+	// normal. Half the bow, because a quadratic only reaches halfway to its
+	// control point.
+	const mid: Vec2 = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
+	const off = len * bow * 2;
+	const c: Vec2 = [mid[0] - (dy / len) * off, mid[1] + (dx / len) * off];
+	return `M ${pt(from)} Q ${pt(c)} ${pt(to)}`;
+}
+
 /** Unit vector from `a` towards `b`; the zero vector if they coincide. */
 function towards(a: Vec2, b: Vec2): Vec2 {
 	const dx = b[0] - a[0];
