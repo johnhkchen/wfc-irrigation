@@ -17,6 +17,7 @@ export type { PlotReach, ReachField, UnroutablePlot } from './irrigation/reach';
 export {
 	BESIDE_TRENCH,
 	OPEN_TRENCH,
+	SHARED_CREDIT_CAP_PER_DUG_M,
 	SHARED_TRENCH_WEIGHT,
 	buildDripInput,
 	dripTrouble,

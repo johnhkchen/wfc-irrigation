@@ -34,6 +34,7 @@ import type { RunRisk } from './risk';
 export { TWIST_COST } from './grain';
 import type { LayingMeters } from './laying';
 import {
+	DIG_COST_PER_M,
 	LAYING_COST_PER_M,
 	addLaying,
 	layingContext,
@@ -712,7 +713,7 @@ function pricedScore(
 	const t = tallyNetwork(net, openGround);
 	return (
 		tubingCostM(net, yard) -
-		sharedCreditM(net, t.sharedM, openGround, yard) +
+		Math.min(sharedCreditM(net, t.sharedM, openGround, yard), sharedCreditCapM(net, yard)) +
 		TWIST_COST * excessTurningDeg(net, grain) +
 		prices.elbow * t.elbows +
 		prices.tee * t.tees +
@@ -722,7 +723,7 @@ function pricedScore(
 		prices.depth * t.deepest +
 		parallelPenalty * parallelRunPairs(net) +
 		pressurePenalty(net, pressure) +
-		passPrice(net, prices, yard) +
+		passPrice(net, prices, yard, openGround) +
 		closureCost(net, prices, openGround, yard)
 	);
 }
@@ -737,12 +738,37 @@ function pricedScore(
  * trenched meter from a meter of dripline unrolled on a bed, and only trenched
  * meters ride in a pass. Zero too on a price list with no setup cost, which is
  * the surveyor's — it never counted them and it still does not.
+ *
+ * **Ground somebody already opened rides in nobody's pass.** With `openGround`
+ * in hand the stretches already dug are dropped before the passes are cut,
+ * exactly as `digPasses` (passes.ts) drops them when it writes the dig day:
+ * the trencher is not brought back for a trench that is standing open, and a
+ * run charged a setup for ground it merely LIES in would be told, in the same
+ * breath, that its meters there are free and that following them costs four
+ * meters a time. That contradiction is what kept the discovered sweep off the
+ * shared corridor: it would drop in, be billed for the privilege, and lose to
+ * the comb (T-026-03).
  */
-function passPrice(net: DripNetwork, prices: PriceList, yard?: Yard): number {
+function passPrice(
+	net: DripNetwork,
+	prices: PriceList,
+	yard?: Yard,
+	openGround?: Uint8Array
+): number {
 	if (!yard || prices.passSetup <= 0) return 0;
+	const { origin, cellM, cols, rows } = net.grid;
+	const alreadyDug = openGround
+		? (at: Vec2): boolean => {
+				const c = Math.floor((at[0] - origin[0]) / cellM);
+				const r = Math.floor((at[1] - origin[1]) / cellM);
+				if (c < 0 || c >= cols || r < 0 || r >= rows) return false;
+				return openGround[r * cols + c] === OPEN_TRENCH;
+			}
+		: undefined;
 	return passCostM(
 		networkPasses(net.zoneId, net, SCORED_RUN_CLASS, yard, {
-			toleranceDeg: PASS_BEARING_TOLERANCE_DEG
+			toleranceDeg: PASS_BEARING_TOLERANCE_DEG,
+			...(alreadyDug ? { alreadyDug } : {})
 		}),
 		prices.passSetup,
 		prices.shortPass
@@ -789,6 +815,50 @@ export function networkLaying(net: DripNetwork, yard: Yard): LayingMeters {
  * one to open the ground, so a shared meter is still free and a score cannot
  * credit itself more than it charged.
  */
+/**
+ * The most a network may claim back for riding trenches somebody else opened,
+ * per meter of its own pipe that goes in the ground: {@link DIG_COST_PER_M} —
+ * the digging, and only the digging.
+ *
+ * A run that drops into an open trench saves the spade work and still has to
+ * pull the pipe, so the whole of what sharing can be worth is what the digging
+ * would have cost: **a run can ride trenches to free, never to profit**.
+ *
+ * That is not what the credit did on its own. It is counted per CELL — a cell
+ * of open trench is a cell of the raster — while the pipe it comes off is
+ * counted along the POLYLINE the run really lays, and a run planned in the
+ * open lays a diagonal where its cell chain steps a staircase. Sharing a
+ * corridor at 45 degrees therefore credited about √2 meters for every meter of
+ * pipe, and a run long enough in a trench came out with a NEGATIVE pipe bill:
+ * the more of the yard it rode, the more the score paid it to ride. Capped
+ * here, at the one number the arithmetic allows.
+ */
+export const SHARED_CREDIT_CAP_PER_DUG_M = DIG_COST_PER_M;
+
+/**
+ * The meters of a network that go in the GROUND — the dug ones and the sleeved
+ * ones both, because a sleeve is a trench with a conduit in it (laying.ts) and
+ * the spade work under it is the same spade work. The bed meters are left out:
+ * dripline unrolled on mulch never had digging to save.
+ */
+function trenchedM(net: DripNetwork, yard: Yard): number {
+	const laying = networkLaying(net, yard);
+	return laying.dig + laying.sleeve;
+}
+
+/**
+ * The ceiling {@link sharedCreditM} is held to: what digging THIS run's own
+ * meters would cost, whether or not any of them turned out to be shared.
+ *
+ * Without a yard every meter is a plain meter — exactly as {@link tubingCostM}
+ * reads them there — so the cap is the meters themselves, and a network still
+ * cannot credit itself more pipe than it lays.
+ */
+function sharedCreditCapM(net: DripNetwork, yard?: Yard): number {
+	if (!yard) return laidM(net);
+	return SHARED_CREDIT_CAP_PER_DUG_M * trenchedM(net, yard);
+}
+
 function sharedCreditM(
 	net: DripNetwork,
 	sharedM: number,
@@ -1083,7 +1153,8 @@ export function scoreFor(input: DripInput, net: DripNetwork): number {
 /** How a price list reads in a plan note — the terms, in the order they add. */
 export function scoreTerms(prices: PriceList): string {
 	const parts = [
-		'score = tubingM',
+		`score = tubingM - shared trench meters (credited at most ` +
+			`${SHARED_CREDIT_CAP_PER_DUG_M}x this run's own dug meters)`,
 		`${prices.elbow}*elbows`,
 		`${prices.tee}*tees`,
 		`${prices.cross}*crosses`,

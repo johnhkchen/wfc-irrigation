@@ -303,11 +303,40 @@ describe('installerScore with the ground in hand', () => {
 
 	it('charges a meter somebody else already dug once, not twice', () => {
 		const open = new Uint8Array(RUN_CELLS).fill(OPEN_TRENCH);
-		const fresh = installerScore(net, undefined, undefined, undefined, undefined, groundYard);
-		const shared = installerScore(net, undefined, open, undefined, undefined, groundYard);
+		const fresh = installerScore(net, undefined, undefined, undefined, undefined, bareYard);
+		const shared = installerScore(net, undefined, open, undefined, undefined, bareYard);
 		// The credit is the shared cells at what this run would have paid for
 		// them — so a shared meter is free and never worth more than it cost.
-		expect(fresh - shared).toBeCloseTo(RUN_CELLS * runGrid.cellM * SURFACE_COST_PER_M, 9);
+		// Capped (T-026-03) at what digging this run's OWN meters comes to: the
+		// cells are one more than the meters between them, and without the cap
+		// that extra cell is credit for pipe nobody laid. The trencher setup
+		// goes with it — ground standing open is nobody's pass (wfc.ts
+		// `passPrice`) — and those two together are the whole of the saving.
+		expect(fresh - shared).toBeCloseTo(RUN_M * DIG_COST_PER_M + PASS_SETUP_COST, 9);
+		expect(RUN_CELLS * runGrid.cellM * DIG_COST_PER_M).toBeGreaterThan(RUN_M * DIG_COST_PER_M);
+	});
+
+	it('rides a trench to free and never past it', () => {
+		// The whole run in ground somebody else opened. Its pipe comes off the
+		// bill down to the last meter and no further, and so does the setup:
+		// what is left is the fittings and the depth, which sharing a trench
+		// never paid for. Never below zero — a network cannot be paid to exist.
+		const open = new Uint8Array(RUN_CELLS).fill(OPEN_TRENCH);
+		const fresh = installerScore(net, undefined, undefined, undefined, undefined, bareYard);
+		const shared = installerScore(net, undefined, open, undefined, undefined, bareYard);
+		expect(shared).toBeGreaterThanOrEqual(0);
+		expect(shared).toBeCloseTo(fresh - RUN_M * DIG_COST_PER_M - PASS_SETUP_COST, 9);
+		expect(shared).toBeLessThan(RUN_M);
+	});
+
+	it('credits a surface run nothing: nobody dug for dripline on mulch', () => {
+		// The same run unrolled in a bed. Sharing a trench saves the digging,
+		// and a line laid on grade never had any to save — so the ground being
+		// open under it is worth exactly nothing to it.
+		const open = new Uint8Array(RUN_CELLS).fill(OPEN_TRENCH);
+		const fresh = installerScore(net, undefined, undefined, undefined, undefined, groundYard);
+		const shared = installerScore(net, undefined, open, undefined, undefined, groundYard);
+		expect(fresh - shared).toBeCloseTo(0, 9);
 	});
 
 	it('totals a network’s laying at exactly the meters it lays', () => {
