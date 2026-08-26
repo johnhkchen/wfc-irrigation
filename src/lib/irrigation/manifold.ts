@@ -101,6 +101,33 @@ export interface ValveBox {
 	cell: { col: number; row: number };
 	/** The stations whose solenoids sit in this box, in station order. */
 	stationIds: string[];
+	/**
+	 * True where this box is NOT part of the manifold by the tap but a box of
+	 * its own, set over a tee cut into the mainline out where its zone's
+	 * planting is (T-022-02, tap-in.ts). A remote box holds one solenoid and
+	 * that zone's filter-and-reducer kit, and it is a real station in every
+	 * other respect: same glyphs, same timer slot, same program.
+	 *
+	 * Absent on every manifold box, which is every box this planner placed
+	 * before remote stations existed.
+	 */
+	remote?: boolean;
+	/**
+	 * How far the water travels along pressurized pipe from the tap to this
+	 * box's tee, meters — set on a remote box and nowhere else. It is what the
+	 * solenoid's wire has to run, and it is the number the origin note quotes.
+	 */
+	tapInAtM?: number;
+	/**
+	 * The box by the tap this station's solenoid WOULD have sat in — set on a
+	 * remote box and nowhere else.
+	 *
+	 * A remote box is a decision, and a decision has to stay askable: this is
+	 * what lets anything holding a finished plan re-price the choice against
+	 * the control it was actually weighed against, rather than against a
+	 * manifold that has already moved.
+	 */
+	homeBoxId?: string;
 }
 
 /** One leg of the mainline, tap → box or box → box. */
@@ -113,6 +140,17 @@ export interface MainlineRun {
 	net: DripNetwork | null;
 	/** Ground opened by this leg, meters. Zero when the box sits on the tap's own cell. */
 	lengthM: number;
+	/**
+	 * True where this leg is a BRANCH off the trunk rather than the next
+	 * stretch of it: the main carried out to a remote valve box's tee
+	 * (T-022-02, tap-in.ts).
+	 *
+	 * It is still mainline in every way that matters — same class, same trench,
+	 * same parts list — but it does not extend the line, so anything measuring
+	 * how far along the mainline a point stands has to walk the trunk alone.
+	 * Absent on every leg the manifold itself routes.
+	 */
+	spur?: boolean;
 }
 
 /** The manifold: the boxes, the mainline that feeds them, and what to know about it. */
@@ -632,9 +670,23 @@ export function valveBoxOf(manifold: Manifold, stationId: string): ValveBox | nu
  */
 export function trenchPathM(manifold: Manifold, stationId: string): number {
 	const box = valveBoxOf(manifold, stationId);
-	if (!box) return 0;
+	return box ? trenchPathToBoxM(manifold, box) : 0;
+}
+
+/**
+ * The same measurement for a box you already have in your hand — the trunk
+ * legs out to it, or, for a box set over a tee, the pressurized run the water
+ * really takes to reach it.
+ *
+ * A remote box does not sit at the end of the trunk, so walking the trunk to
+ * find it would walk past it: what it costs to reach is what tap-in.ts
+ * measured when it cut the tee, and that is what it carries.
+ */
+export function trenchPathToBoxM(manifold: Manifold, box: ValveBox): number {
+	if (box.remote) return box.tapInAtM ?? 0;
 	let total = 0;
 	for (const run of manifold.runs) {
+		if (run.spur) continue;
 		total +=
 			run.lengthM > 0 ? run.lengthM : dist(atOf(manifold, run.fromId), atOf(manifold, run.toId));
 		if (run.toId === box.id) return total;
