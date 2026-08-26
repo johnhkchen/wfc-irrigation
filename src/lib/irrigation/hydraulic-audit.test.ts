@@ -280,6 +280,7 @@ describe('auditSprinklers', () => {
 				flowLpm: 6
 			}
 		],
+		rows: [],
 		spacingM: 3,
 		notes: []
 	};

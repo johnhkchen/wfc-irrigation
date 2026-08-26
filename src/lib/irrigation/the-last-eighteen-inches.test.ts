@@ -112,7 +112,7 @@ function rowStation(): LateralStation {
 		arcDeg: 360,
 		flowLpm: 6
 	}));
-	return { id: 'z-lawn-s1', zoneId: 'z-lawn', heads };
+	return { id: 'z-lawn-s1', zoneId: 'z-lawn', heads, rows: [] };
 }
 
 describe('a row of heads that will not sit still', () => {

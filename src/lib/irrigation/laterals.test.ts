@@ -221,7 +221,7 @@ describe('a run that cannot be laid', () => {
 	});
 
 	it('has nothing to run pipe to when a valve has no heads', () => {
-		const empty: LateralStation = { id: 'z-none-s1', zoneId: 'z-none', heads: [] };
+		const empty: LateralStation = { id: 'z-none-s1', zoneId: 'z-none', heads: [], rows: [] };
 		const [lateral] = routeLaterals([empty], sampleYard);
 		expect(lateral.net).toBeNull();
 		expect(lateral.heads).toEqual([]);

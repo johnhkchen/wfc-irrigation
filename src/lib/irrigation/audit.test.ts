@@ -62,7 +62,7 @@ function makePlan(heads: SprinklerHead[], extraPlots: Plot[] = [], supplyLpm = 6
 		soil: 'loam'
 	};
 	const sprinklers = [
-		{ zoneId: 'z', modelId: MODEL.id, heads, spacingM: MODEL.radiusM, notes: [] }
+		{ zoneId: 'z', modelId: MODEL.id, heads, rows: [], spacingM: MODEL.radiusM, notes: [] }
 	];
 	return {
 		yard,

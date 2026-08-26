@@ -54,7 +54,7 @@ function layout(): SprinklerLayout {
 		head('h3', [3, 3 + R]),
 		head('h4', [3 + R, 3 + R])
 	];
-	return { zoneId: 'z', modelId: SPRAY.id, heads, spacingM: R, notes: [] };
+	return { zoneId: 'z', modelId: SPRAY.id, heads, rows: [], spacingM: R, notes: [] };
 }
 
 function zone(minutes: number, runsPerWeek: number): Hydrozone {

@@ -124,6 +124,24 @@ export interface DripInput {
 		 */
 		reachM?: number;
 	}>;
+	/**
+	 * The head ROWS this run feeds, where the caller had a layout to read them
+	 * off (heads.ts `HeadRow`, carried through laterals.ts) — indices into
+	 * {@link emitters}, in order along each row, and the bearing the row runs
+	 * on.
+	 *
+	 * A sprinkler layout places its heads in ROWS and then routing used to
+	 * forget it, treating them as loose terminals and splitting a row with a
+	 * connector in the middle of the lawn. The rows ride along so the one
+	 * router that lays a line down each of them (row-lines.ts) reads the
+	 * structure rather than re-inferring it from where the heads happen to
+	 * stand. Two heads sharing one cell share one emitter, so a row names that
+	 * emitter once.
+	 *
+	 * Routing only, and only by that router: no hard rule, no domain and no
+	 * validator reads it, and absent leaves every router exactly as it was.
+	 */
+	headRows?: Array<{ emitters: number[]; bearingDeg: number }>;
 	maxBands: number;
 	emitterLph: number;
 	/**

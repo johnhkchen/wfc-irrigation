@@ -32,6 +32,7 @@
 import type {
 	Hydrozone,
 	HeadModel,
+	HeadRow,
 	Plot,
 	Ring,
 	SprinklerHead,
@@ -41,6 +42,7 @@ import type {
 } from './types';
 import type { BBox } from './geometry';
 import { NOZZLE_REDUCTION, pickHeadModel } from './catalog';
+import { SWING_PIPE_MAX_M } from './components';
 import { isDiggable } from './keep-out';
 import {
 	add,
@@ -902,6 +904,62 @@ function replanPlot(
 	return { placed, spacings, notes, tooNarrow: false };
 }
 
+// ---------------------------------------------------------------------------
+// The rows the lattice stands in
+// ---------------------------------------------------------------------------
+
+/**
+ * How far off a row's own line a head may stand and still be called part of
+ * it, meters: half a swing's reach (components.ts `SWING_PIPE_MAX_M`).
+ *
+ * A row is one straight pull with risers off it, so the heads on it have to
+ * sit inside the flexible tail that closes the last few centimeters — half the
+ * swing either side of the line is exactly that, and it is far under any real
+ * lattice spacing, so two rows of a lawn are never folded into one. The same
+ * number, for the same reason, as trident.ts `BRANCH_COLUMN_TOLERANCE_M`.
+ */
+export const HEAD_ROW_TOLERANCE_M = SWING_PIPE_MAX_M / 2;
+
+/**
+ * The rows a lawn's heads stand in, in order across the lawn — indices into
+ * `placed`, each row's own heads in order along it.
+ *
+ * A lattice is laid in the plot's OWN frame (`frameOf`), so a row is simply a
+ * line of constant frame-y and its bearing is the frame's: nothing here
+ * clusters positions or fits a line, it reads back the structure the placement
+ * pass already worked in. Heads that slid off a keep-out along their row stay
+ * on it; one that had to slide across lands in a row of its own, which is the
+ * honest answer — a head a stride off the line is not on that pull.
+ *
+ * A CURVED lawn has none. Its heads are paced out along the boundary's own arc
+ * and the inside filled for coverage, and grouping that by frame-y would invent
+ * rows nobody laid. Empty, and said so.
+ */
+function rowsOf(placed: readonly Placed[], curved: boolean): number[][] {
+	if (curved || placed.length === 0) return [];
+	const order = placed.map((_, i) => i);
+	order.sort(
+		(a, b) => placed[a].at[1] - placed[b].at[1] || placed[a].at[0] - placed[b].at[0] || a - b
+	);
+	const rows: number[][] = [];
+	let cur: number[] = [];
+	for (const i of order) {
+		if (
+			cur.length > 0 &&
+			placed[i].at[1] - placed[cur[cur.length - 1]].at[1] > HEAD_ROW_TOLERANCE_M
+		) {
+			rows.push(cur);
+			cur = [];
+		}
+		cur.push(i);
+	}
+	if (cur.length > 0) rows.push(cur);
+	// Along the row, so a router reading it walks the heads the way somebody
+	// pulling one line down the lawn would.
+	for (const row of rows) row.sort((a, b) => placed[a].at[0] - placed[b].at[0] || a - b);
+	return rows;
+}
+
 /**
  * Where this lawn's heads go: the plain lattice when every one of its points
  * stands on ground that may be dug, and a re-plan against the placement
@@ -962,6 +1020,7 @@ export function layoutSprinklerZone(zone: Hydrozone, yard: Yard): SprinklerLayou
 	);
 
 	const heads: SprinklerHead[] = [];
+	const rows: HeadRow[] = [];
 	let spacingM = 0;
 	let n = 0;
 	let tooNarrowForSpray = false;
@@ -977,6 +1036,12 @@ export function layoutSprinklerZone(zone: Hydrozone, yard: Yard): SprinklerLayou
 		for (const s of spacings) spacingM = Math.max(spacingM, s);
 		const probeM = Math.min(MAX_PROBE_M, PROBE_FRACTION * frame.shortDimM);
 		const curved = !isRectilinear(plot.ring);
+		// The rows, read off the frame the lattice was laid in and carried out
+		// on the layout — indices into the ZONE's head list, which is the list
+		// every consumer has in hand.
+		const base = heads.length;
+		for (const row of rowsOf(placed, curved))
+			rows.push({ heads: row.map((i) => base + i), bearingDeg: normDeg(frame.thetaDeg) });
 		for (const spot of placed) {
 			const at = toWorld(frame, spot.at);
 			const probesM = curved ? [probeM, ARC_FAR_PROBE_FRACTION * spot.radiusM] : [probeM];
@@ -1004,5 +1069,12 @@ export function layoutSprinklerZone(zone: Hydrozone, yard: Yard): SprinklerLayou
 		);
 	}
 
-	return { zoneId: zone.id, modelId: model.id, heads, spacingM, notes, tooNarrowForSpray };
+	if (rows.length > 0)
+		notes.push(
+			`${rows.length} head ${rows.length === 1 ? 'row' : 'rows'} carried out on the layout, ` +
+				`${rows.map((r) => r.heads.length).join('/')} heads on them — one line through each ` +
+				`row is what a hand-drawn plan pulls, and nothing downstream has to guess at them`
+		);
+
+	return { zoneId: zone.id, modelId: model.id, heads, rows, spacingM, notes, tooNarrowForSpray };
 }

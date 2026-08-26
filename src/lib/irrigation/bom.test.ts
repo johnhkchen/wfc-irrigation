@@ -166,6 +166,7 @@ const handPlan = {
 			zoneId: 'z-hand',
 			modelId: 'spray-15',
 			heads: [head('h-q', 90), head('h-h', 180), head('h-f', 270), head('h-360', 360)],
+			rows: [],
 			spacingM: 3.7,
 			notes: []
 		}

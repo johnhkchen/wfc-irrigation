@@ -276,11 +276,44 @@ export interface SprinklerHead {
 	flowLpm: number;
 }
 
+/**
+ * One ROW of heads, as the layout laid them.
+ *
+ * Heads are not scattered: they are placed in rows down a lawn's own frame
+ * (heads.ts), and a hand-drawn plan runs ONE line through each of those rows.
+ * The row is therefore carried out of the layout as data rather than left for
+ * a router downstream to re-infer from a cloud of positions — re-clustering
+ * would guess at a structure the placement pass already knows for certain, and
+ * guess it differently every time the lattice moved a hand's width.
+ *
+ * A row is an axis, not a direction: the bearing says which way the line runs,
+ * and running it the other way is the same row.
+ */
+export interface HeadRow {
+	/**
+	 * Which heads stand on it — indices into the head list this row belongs to,
+	 * in order along the row.
+	 */
+	heads: number[];
+	/** The bearing the row runs on, degrees (see the angle convention above). */
+	bearingDeg: number;
+}
+
 /** The head layout for one zone. */
 export interface SprinklerLayout {
 	zoneId: string;
 	modelId: string;
 	heads: SprinklerHead[];
+	/**
+	 * The rows the heads were laid in, in order across the lawn — the structure
+	 * {@link HeadRow} describes, indices into {@link heads}.
+	 *
+	 * Only the lawns that were LATTICED have rows: a curved boundary is paced
+	 * out along its own arc and filled for coverage (heads.ts), and there is no
+	 * row of anything in the result to run a line down. Empty is therefore a
+	 * real answer, and it means "this zone has no rows", not "nobody looked".
+	 */
+	rows: HeadRow[];
 	/** Actual lattice spacing used per axis after stretch-to-fit, meters (max across plots). */
 	spacingM: number;
 	/**

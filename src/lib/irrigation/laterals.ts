@@ -43,6 +43,7 @@ import type {
 	DripCell,
 	DripNetwork,
 	GridSpec,
+	HeadRow,
 	Hydrozone,
 	SprinklerHead,
 	SprinklerLayout,
@@ -102,6 +103,17 @@ export interface LateralStation {
 	zoneId: string;
 	/** The heads on this valve, in the station's own order. */
 	heads: SprinklerHead[];
+	/**
+	 * The rows those heads stand in (heads.ts `HeadRow`), narrowed to this
+	 * valve — indices into {@link heads}, in order along each row.
+	 *
+	 * A station is a slice of a zone's heads, so a row of the LAYOUT can land
+	 * on two valves; each keeps the part of it that is really on its own run,
+	 * and a row left with nothing on this valve is dropped. Empty where the
+	 * layout laid no rows at all — a curved lawn paced out along its boundary —
+	 * which is the honest answer and not a missing lookup.
+	 */
+	rows: HeadRow[];
 }
 
 /** Where one head takes its water off the lateral. */
@@ -200,6 +212,16 @@ export interface LateralOptions {
 	 */
 	trident?: boolean;
 	/**
+	 * Offer every station's run as constructed ROW LINES as well — one straight
+	 * pull down each row of heads the layout laid, with a header joining their
+	 * ends (T-026-02, row-lines.ts). Default true, and true is the shipping
+	 * behavior; it changes nothing on a station whose heads stand in no rows.
+	 *
+	 * Only a test standing up the pre-T-026-02 control has any business turning
+	 * it off. Routing only: no hard rule, no domain and no validator reads it.
+	 */
+	rowLines?: boolean;
+	/**
 	 * What a meter of 19 mm lateral inside a TREE'S RISK DISK costs, as a
 	 * multiple of the same meter on ordinary ground (risk.ts). Default
 	 * `RISK_COST_FACTOR`, and that is the shipping behavior: a sprinkler
@@ -263,7 +285,19 @@ export function lateralStations(
 	sprinklers: readonly SprinklerLayout[]
 ): LateralStation[] {
 	const byId = new Map<string, SprinklerHead>();
-	for (const layout of sprinklers) for (const head of layout.heads) byId.set(head.id, head);
+	// Which row of which layout each head stands in, by head id — the layout's
+	// own answer, carried across rather than re-derived from the positions.
+	const rowOf = new Map<string, { key: string; bearingDeg: number; order: number }>();
+	for (const layout of sprinklers) {
+		for (const head of layout.heads) byId.set(head.id, head);
+		layout.rows.forEach((row, ri) => {
+			row.heads.forEach((hi, order) => {
+				const head = layout.heads[hi];
+				if (head)
+					rowOf.set(head.id, { key: `${layout.zoneId}#${ri}`, bearingDeg: row.bearingDeg, order });
+			});
+		});
+	}
 	const out: LateralStation[] = [];
 	for (const station of stations) {
 		if (!station.headIds) continue; // a drip station: its pipe is the network itself
@@ -272,7 +306,33 @@ export function lateralStations(
 			const head = byId.get(id);
 			if (head) heads.push(head);
 		}
-		out.push({ id: station.id, zoneId: station.zoneId, heads });
+		// The layout's rows, narrowed to the heads this valve actually turns on
+		// and kept in the layout's own order — across the lawn, and along each
+		// row. A row with nothing left on this station is not a row here.
+		const buckets = new Map<
+			string,
+			{ bearingDeg: number; on: Array<{ i: number; order: number }> }
+		>();
+		const keyOrder: string[] = [];
+		heads.forEach((head, i) => {
+			const row = rowOf.get(head.id);
+			if (!row) return;
+			let bucket = buckets.get(row.key);
+			if (!bucket) {
+				bucket = { bearingDeg: row.bearingDeg, on: [] };
+				buckets.set(row.key, bucket);
+				keyOrder.push(row.key);
+			}
+			bucket.on.push({ i, order: row.order });
+		});
+		const rows: HeadRow[] = keyOrder.map((key) => {
+			const bucket = buckets.get(key)!;
+			return {
+				heads: [...bucket.on].sort((a, b) => a.order - b.order).map((m) => m.i),
+				bearingDeg: bucket.bearingDeg
+			};
+		});
+		out.push({ id: station.id, zoneId: station.zoneId, heads, rows });
 	}
 	return out;
 }
@@ -348,8 +408,11 @@ export function buildLateralInput(
 
 	// feedCells keeps the station's own head order, so the two lists zip.
 	const atCell = new Map<number, { lph: number; heads: SprinklerHead[] }>();
+	/** Which cell each head of the station is fed from, by its own index. */
+	const cellOfHead: number[] = [];
 	feedCells(station, grid, passable).forEach((feed, k) => {
 		const i = feed.row * grid.cols + feed.col;
+		cellOfHead[k] = i;
 		const seen = atCell.get(i) ?? { lph: 0, heads: [] };
 		seen.lph += station.heads[k].flowLpm * LPH_PER_LPM;
 		seen.heads.push(station.heads[k]);
@@ -379,6 +442,26 @@ export function buildLateralInput(
 		maxBands: Math.floor((opts.maxRunM ?? LATERAL_MAX_RUN_M) / cellM),
 		emitterLph: 0
 	};
+	// The rows, translated from heads to the TERMINALS the router speaks in:
+	// one entry per emitter, in order along the row. Two heads sharing a cell
+	// share an emitter and the row names it once — that is one tee with two
+	// risers, and the row still runs straight through it.
+	const emitterAt = new Map<number, number>();
+	input.emitters.forEach((e, i) => emitterAt.set(e.row * grid.cols + e.col, i));
+	const headRows = station.rows
+		.map((row) => {
+			const seen = new Set<number>();
+			const emitters: number[] = [];
+			for (const hi of row.heads) {
+				const at = emitterAt.get(cellOfHead[hi]);
+				if (at === undefined || seen.has(at)) continue;
+				seen.add(at);
+				emitters.push(at);
+			}
+			return { emitters, bearingDeg: row.bearingDeg };
+		})
+		.filter((row) => row.emitters.length > 0);
+	if (headRows.length > 0) input.headRows = headRows;
 	if (opts.seed !== undefined) input.seed = opts.seed;
 	// The trees (T-023-02). A lateral holds line pressure and lives in a trench,
 	// so its meters under a tree are meters somebody reopens through roots.
@@ -512,6 +595,7 @@ function routeOne(
 		// gets to compete with the free-space tree on the installer's bill
 		// (T-024-02).
 		trident: opts.trident !== false,
+		rowLines: opts.rowLines !== false,
 		...(opts.router ? { router: opts.router } : {}),
 		...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
 	};

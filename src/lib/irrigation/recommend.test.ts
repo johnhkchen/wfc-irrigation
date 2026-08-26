@@ -138,7 +138,7 @@ const mixedZones: Hydrozone[] = [
 
 function mixedLayout(): SprinklerLayout {
 	const heads = [head('h1', [3, 4]), head('h2', [3 + SPRAY.radiusM, 4])];
-	return { zoneId: 'lawn', modelId: SPRAY.id, heads, spacingM: SPRAY.radiusM, notes: [] };
+	return { zoneId: 'lawn', modelId: SPRAY.id, heads, rows: [], spacingM: SPRAY.radiusM, notes: [] };
 }
 
 const mixedNets = [dripLine('bed', 2)];
