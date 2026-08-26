@@ -1,0 +1,7 @@
+{
+  "disposition": "note",
+  "reason": null,
+  "criterion_quote": "on the sample yard AND madrona front lawns, the shipped lateral leaves every head row unsplit — for each `HeadRow`, the heads of that row lie on ONE run of the shipped network (no interior connector tees into a row between two of its heads)",
+  "evidence_citation": "src/lib/irrigation/the-rows-are-the-pipe.test.ts",
+  "summary": "Four of the five front-lawn valves keep every row whole; the sample yard's z-front-s3, the one valve watering two lawns with the front walk between them, still ships a Steiner tree that tees into a row, and the test names that exception rather than hiding it."
+}
