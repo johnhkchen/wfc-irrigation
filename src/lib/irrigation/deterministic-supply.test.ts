@@ -242,6 +242,10 @@ function termini(p: IrrigationPlan, manifold: Manifold): Set<string> {
 		if (!lateral.net) continue;
 		ok.add(at(cellCenterOf(lateral.net, lateral.net.source.col, lateral.net.source.row)));
 		for (const head of lateral.heads) ok.add(at(cellCenterOf(lateral.net, head.col, head.row)));
+		// And the swing joint (T-023-01): a lateral relaxed past a head stops at
+		// the take-off rather than in the middle of the head's cell, and that is
+		// a place a run is allowed to end — the flexible tail carries on from it.
+		for (const swing of lateral.swings) ok.add(at(swing.from));
 	}
 	for (const net of p.dripNets) {
 		ok.add(at(cellCenterOf(net, net.source.col, net.source.row))); // the bed inlet

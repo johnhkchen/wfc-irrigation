@@ -287,9 +287,13 @@ describe('rung 1: the supply is brought onto the grass somewhere else', () => {
 // ---------------------------------------------------------------------------
 
 describe('rung 2: the trunk spine runs a size coarser', () => {
-	// Same tap, more grass: the flow is what breaks this one, and one class up
-	// the pipe list is what holds it.
-	const yard = stripYard({ lengthM: 35, widthM: 8, staticKPa: 400 });
+	// More grass and a softer tap: the flow is what breaks this one, and one
+	// class up the pipe list is what holds it. (The static pressure came down
+	// from 400 kPa with T-023-01: a run held straight past its heads by their
+	// swing pipe is a shorter run, and at 400 this yard now climbs the ladder
+	// and comes back down again without any of the upsizes surviving into the
+	// plan that ships — which leaves this test nothing to weigh.)
+	const yard = stripYard({ lengthM: 35, widthM: 8, staticKPa: 350 });
 	const plan = buildPlan(yard, stripZones, { seed: SEED });
 
 	it('reaches the upsize rung and clears the audit there', () => {

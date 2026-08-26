@@ -191,7 +191,13 @@ describe('a straight eight-head lateral, teed into its interior', () => {
 		// first, so the pass leaves the run end-fed — and buys nothing.
 		const { yard, station } = straightRun(X0);
 		const shipped = routeLaterals([station], yard, OPTS)[0].net!;
-		const control = endFedControl(yard, station).net;
+		// The control is the same run with the pass turned off — which is what
+		// "buys nothing" means. (It used to be `endFedControl`, the run pinned to
+		// cross at the first head's cell; since T-023-01 that pin is a different
+		// run from the free one, because a lateral held straight past its heads
+		// by their swing pipe no longer has to come to the first head's cell at
+		// all. The question here was never about the pin.)
+		const control = routeLaterals([station], yard, { ...OPTS, feedPoint: false })[0].net!;
 		expect(tees(shipped)).toBe(0);
 		expect(worstPathLossKPa(shipped, flows)).toBeCloseTo(worstPathLossKPa(control, flows), 6);
 		expect(routeLaterals([station], yard, OPTS)[0].notes).toEqual([]);

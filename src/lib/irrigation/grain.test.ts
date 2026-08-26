@@ -325,20 +325,20 @@ describe('wired into the plan', () => {
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: 'df3508389c41dfff07ce184c528a62d7'
+			plan: '245425bcc4913098734ddc324f166a67'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: '68d07b84cbe7722d6200392731d41782' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: '4042fab3c41dfeffd14ca214de41bffb' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
 			zones: madronaZones,
-			plan: '9cee495366b920c9dd9961a3481dc70a'
+			plan: 'a64b05fef279ea821f7990b2a86b126c'
 		},
 		{
 			name: 'crescent',
 			yard: crescentYard(),
 			zones: crescentZones(),
-			plan: '49fa9cfa28966fe0de24445bcdbf328e'
+			plan: 'bee2c6c6483e0a125fffe0b0adacd344'
 		}
 	];
 

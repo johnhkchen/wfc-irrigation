@@ -519,9 +519,16 @@ describe('what one way in costs, against the same run with the rule off', () => 
 			'z-front-s2',
 			'z-front-s3'
 		]);
+		// A run held to one way in gets dearer, and the wall is that it stays
+		// within about half again of the run that walked in wherever it liked —
+		// past that something has gone wrong rather than merely dear. (It was a
+		// third until T-023-01: the free run got CHEAPER — a lateral held
+		// straight past its heads by their swing pipe lays less pipe — so the
+		// same absolute price of crossing once reads as a bigger share of a
+		// smaller number. The worst here is z-front-s3 at about 1.41.)
 		for (const [label, [was, now]] of stations) {
 			expect(now, `${label} got dearer, not cheaper`).toBeGreaterThan(was);
-			expect(now, `${label} stayed inside a third`).toBeLessThanOrEqual(was * 1.34);
+			expect(now, `${label} stayed inside half again`).toBeLessThanOrEqual(was * 1.45);
 		}
 		// The drip zones are not held to the rule by their own routing — an
 		// emitter field is the solver's job either way — so where one of them

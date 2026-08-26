@@ -269,6 +269,7 @@ describe('materializeLaterals', () => {
 			zoneId: 'z-none',
 			heads: [],
 			net: null,
+			swings: [],
 			notes: []
 		};
 		expect(() => materializeLaterals(unrouted, sampleYard)).toThrow(/no routed lateral/);
