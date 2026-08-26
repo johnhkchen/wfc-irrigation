@@ -35,6 +35,7 @@ import { buildStations } from './stations';
 import { effectiveSupplyLpm } from './supply';
 import { buildLateralInput, lateralStations } from './laterals';
 import { buildMainlineInput, trenchGrid } from './manifold';
+import { withoutRisk } from './risk';
 import { diggableMask, isDiggable } from './keep-out';
 import type { DripNetwork, Hydrozone, Vec2, Yard } from './types';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
@@ -61,7 +62,13 @@ function supplyInputs(
 		const to = run.net.cells.find((c) => c.emitter)!;
 		out.push({
 			label: `mainline ${run.fromId} -> ${run.toId}`,
-			input: buildMainlineInput(grid, passable, run.net.source, to, to.emitterLph ?? 0, SEED)
+			// Laid free of the T-023-02 tree-risk price too, and for the same
+			// reason as the gate below: this file routes one input at two turn
+			// prices, and a second price in the same fan-out would move both arms
+			// and leave neither answering the question.
+			input: withoutRisk(
+				buildMainlineInput(grid, passable, run.net.source, to, to.emitterLph ?? 0, SEED)
+			)
 		});
 	}
 	const stations = lateralStations(
@@ -72,8 +79,8 @@ function supplyInputs(
 		// Laid free of the T-016-01 portal rule: this file routes one input at two
 		// turn prices, and a rule that re-routes only the arm that happens to
 		// break it would have the two arms answering different questions.
-		const input = withoutGate(
-			buildLateralInput(station, yard, { seed: SEED, manifold: plan.manifold })
+		const input = withoutRisk(
+			withoutGate(buildLateralInput(station, yard, { seed: SEED, manifold: plan.manifold }))
 		);
 		out.push({ label: `station ${station.id}`, input });
 	}

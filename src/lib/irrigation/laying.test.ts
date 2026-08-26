@@ -42,6 +42,7 @@ import { LAYING_ITEM, billOfMaterials, layingAccount } from './bom';
 import { materialize } from './materialize';
 import { MAINLINE_LABEL, mainlineM } from './manifold';
 import { buildPlan } from './plan';
+import { MIN_JUNCTION_SPACING_M, junctionsOf } from './repair';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 
 // ---------------------------------------------------------------------------
@@ -318,13 +319,20 @@ describe('the parts list speaks installer', () => {
 			mainlineM(plan.manifold);
 		expect(layingTotalM(account.total)).toBeCloseTo(partsM, 6);
 
-		// Way two: off the taut polylines the networks are really laid as.
+		// Way two: off the taut polylines the networks are really laid as, less
+		// the junction nudge (T-023-02, repair.ts). Materialization slides a
+		// junction the raster left stacked on its neighbour a few centimeters
+		// further along its pipe so both can be dug out and repaired, and the
+		// pipe feeding a fitting that moved is not the length the raster
+		// measured. The nudge is bounded by the spacing itself — one per
+		// junction, never more than MIN_JUNCTION_SPACING_M of pipe apiece — so
+		// the two columns still say the same thing to within what was moved.
 		const tautM = plan.dripNets.reduce((sum, net) => sum + tautNetworkM(net), 0);
-		expect(
-			account.byNetwork
-				.filter((row) => plan.dripNets.some((net) => net.zoneId === row.id))
-				.reduce((sum, row) => sum + layingTotalM(row.meters), 0)
-		).toBeCloseTo(tautM, 6);
+		const nudgeM = MIN_JUNCTION_SPACING_M * systems.reduce((n, s) => n + junctionsOf(s).length, 0);
+		const dripBilledM = account.byNetwork
+			.filter((row) => plan.dripNets.some((net) => net.zoneId === row.id))
+			.reduce((sum, row) => sum + layingTotalM(row.meters), 0);
+		expect(Math.abs(dripBilledM - tautM)).toBeLessThanOrEqual(nudgeM);
 
 		// And the line on the list says the same thing in words.
 		const bom = billOfMaterials(plan, systems, supply);

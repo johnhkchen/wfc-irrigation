@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { GridSpec, Vec2 } from './types';
 import { withoutGate } from './portals';
+import { withoutRisk } from './risk';
 import { dist, pointInRing, rectRing, ringCentroid } from './geometry';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { hillyYard, hillyZones } from './fixtures/hilly-yard';
@@ -740,7 +741,14 @@ describe('the parallel-run price', () => {
 			// the deterministic tree the sampler is shaped toward runs straighter,
 			// and on a run as short as z-back-s3 both arms now sample the same one
 			// pair. z-front-s1 is long enough that the penalty still decides.
-			const input = sampleInputs().find(({ label }) => label === 'station z-front-s1')!.input;
+			//
+			// Laid free of the T-023-02 tree-risk price as well: both arms are
+			// shaped by the deterministic tree routed first (the trunk bias), and
+			// a second price in that fan-out moves both trees and leaves the
+			// parallel-run term measuring somebody else's decision.
+			const input = withoutRisk(
+				sampleInputs().find(({ label }) => label === 'station z-front-s1')!.input
+			);
 			const priced = solveDrip({ ...input, tubingBound: Infinity })!;
 			const control = solveDrip({ ...input, tubingBound: Infinity, parallelRunPenalty: 0 })!;
 			expect(parallelRunPairs(priced)).toBeLessThan(parallelRunPairs(control));

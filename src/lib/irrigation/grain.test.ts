@@ -319,26 +319,39 @@ describe('wired into the plan', () => {
 		// a zone that stays at the headworks now opens at its own valve box
 		// rather than at the diggable cell nearest the spigot.
 		//
+		// Repointed once more on T-023-02, and all four moved again — this time
+		// two of the reasons are notes and one is geometry. Every pressurized run
+		// (the mainline, every sprinkler lateral) now carries a `tree risk:` line
+		// saying how much of it lies inside a tree's risk disk and what going
+		// round one bought, which moves every yard whether or not its pipe moved.
+		// The pipe itself moves where a tree was worth avoiding: on the sample
+		// yard station z-back-s3 goes round the fig, and on Madrona the front
+		// lawn, the courtyard and the back lawn between them take 3.5 m of pipe
+		// out from under trees for 2.5% LESS install cost. And every drip and
+		// lateral system's fittings are nudged apart where the raster left two
+		// junctions inside a spade's width (repair.ts), which moves a handful of
+		// segment ends by centimeters.
+		//
 		// They are still a byte-for-byte pin. A change that moves one of these
 		// without meaning to has moved a plan, and that is what this says.
 		{
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: '245425bcc4913098734ddc324f166a67'
+			plan: '50e6e1033779af6ac66837df9bfce7cf'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: '4042fab3c41dfeffd14ca214de41bffb' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'b496093fb7edafa887c4fec0a4e2aaf4' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
 			zones: madronaZones,
-			plan: 'a64b05fef279ea821f7990b2a86b126c'
+			plan: 'd9ee5119265db5f3aebda4504040b801'
 		},
 		{
 			name: 'crescent',
 			yard: crescentYard(),
 			zones: crescentZones(),
-			plan: 'bee2c6c6483e0a125fffe0b0adacd344'
+			plan: '42eb1c87bdfa729b9f0394045be007df'
 		}
 	];
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FACING_NOTE, KIT_NODE_ID, materialize } from './materialize';
+import { MIN_JUNCTION_SPACING_M, junctionsOf } from './repair';
 import type { DripPartRef, DripSystem, SourceSpec } from './components';
 import { POINT_EMITTER_REGULATOR_KPA } from './components';
 import { E, N, S, W } from './types';
@@ -174,11 +175,25 @@ describe('materialize over the sample yard', () => {
 			// Taut, not rectilinear (T-015-03): what is laid is the pulled-taut
 			// length of every run, which is never more than the grid's own
 			// cell-to-cell count and is less wherever a staircase collapsed.
+			//
+			// Plus the junction nudge (T-023-02, repair.ts): where the raster left
+			// two junctions inside a spade's width of each other, materialization
+			// slides the deeper one a few centimeters further along its pipe so
+			// both can be dug out and repaired. That moves real meters — a fitting
+			// that is not where the raster put it is fed by pipe that is not the
+			// length the raster measured — and it is bounded by the spacing
+			// itself, one nudge per junction and never more than
+			// MIN_JUNCTION_SPACING_M of pipe apiece.
+			const nudgeM = MIN_JUNCTION_SPACING_M * junctionsOf(system).length;
 			expect(laid, `${dripNet.zoneId} tubing`).toBeGreaterThan(0);
-			expect(laid, `${dripNet.zoneId} tubing`).toBeLessThanOrEqual(dripNet.tubingM + 1e-6);
+			expect(laid, `${dripNet.zoneId} tubing`).toBeLessThanOrEqual(dripNet.tubingM + nudgeM + 1e-6);
 			expect(laid, `${dripNet.zoneId} tubing`).toBeGreaterThanOrEqual(
-				(dripNet.tautM ?? dripNet.tubingM) - 1e-6
+				(dripNet.tautM ?? dripNet.tubingM) - nudgeM - 1e-6
 			);
+			// And it is a NUDGE: without any junctions to space there is nothing
+			// to move, and then the two numbers are still exactly equal.
+			if (junctionsOf(system).length < 2)
+				expect(laid, `${dripNet.zoneId} tubing`).toBeCloseTo(dripNet.tautM ?? dripNet.tubingM, 6);
 
 			expect(system.devices.length, `${dripNet.zoneId} devices`).toBeGreaterThan(0);
 			for (const d of system.devices) {
