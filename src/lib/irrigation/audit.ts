@@ -23,6 +23,7 @@ import type { IrrigationPlan, Plot, PlotKind, SprinklerHead, Vec2 } from './type
 import type { Station } from './stations';
 import { angleInArc, angleOfDeg, pointInRing } from './geometry';
 import { blastRadius, blastRadiusLine, findabilityNote, planFindability } from './repair';
+import { digDayNote, digPasses } from './passes';
 import { MAINLINE_LABEL } from './manifold';
 
 // ---------------------------------------------------------------------------
@@ -333,10 +334,12 @@ export const CLEAN_PLAN_LINE = 'Nothing to fix — every station waters what it 
  * quiet stations their clean bill too; without it the report only covers the
  * stations that turned something up.
  *
- * Pass `plan` as well and the report opens with the two things that are true
- * of the WHOLE yard rather than of any one station (T-023-02, repair.ts): how
- * much of it one break takes down, and how much of its pipe somebody could
- * find again. Leave it out and the report is exactly what it was.
+ * Pass `plan` as well and the report opens with the three things that are true
+ * of the WHOLE yard rather than of any one station: how much of it one break
+ * takes down and how much of its pipe somebody could find again (T-023-02,
+ * repair.ts), and what the digging day looks like — how many times somebody
+ * sets a trencher down (T-024-01, passes.ts). Leave it out and the report is
+ * exactly what it was.
  */
 export function renderAuditReport(
 	findings: readonly AuditFinding[],
@@ -358,6 +361,7 @@ export function renderAuditReport(
 		lines.push(`- ${blastRadiusLine(blastRadius(plan))}`);
 		const main = planFindability(plan).find((f) => f.id === MAINLINE_LABEL);
 		if (main) lines.push(`- ${findabilityNote(main)}.`);
+		lines.push(`- ${digDayNote(digPasses(plan))}.`);
 		lines.push('');
 	}
 

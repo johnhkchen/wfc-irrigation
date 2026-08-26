@@ -38,6 +38,7 @@ import { E, W } from './types';
 import type { DripCell, DripNetwork, GridSpec, Vec2, Yard } from './types';
 import { OPEN_TRENCH, installerScore, laidM, networkLaying } from './wfc';
 import { tautNetworkM } from './taut';
+import { PASS_SETUP_COST } from './passes';
 import { LAYING_ITEM, billOfMaterials, layingAccount } from './bom';
 import { materialize } from './materialize';
 import { MAINLINE_LABEL, mainlineM } from './manifold';
@@ -271,9 +272,13 @@ describe('installerScore with the ground in hand', () => {
 		const inBed = installerScore(net, undefined, undefined, undefined, undefined, groundYard);
 		const inLawn = installerScore(net, undefined, undefined, undefined, undefined, lawnYard);
 		const onDirt = installerScore(net, undefined, undefined, undefined, undefined, bareYard);
+		// Since T-024-01 a score that knows the ground also counts the SETUPS
+		// (passes.ts): this run is one straight machinable cut wherever it is
+		// trenched, so lawn and open dirt each carry one `PASS_SETUP_COST` and
+		// the bed — dripline unrolled on the mulch, no machine — carries none.
 		expect(inBed).toBeCloseTo(plain - RUN_M + RUN_M * SURFACE_COST_PER_M, 9);
-		expect(inLawn).toBeCloseTo(plain - RUN_M + RUN_M * SLEEVE_COST_PER_M, 9);
-		expect(onDirt).toBeCloseTo(plain - RUN_M + RUN_M * DIG_COST_PER_M, 9);
+		expect(inLawn).toBeCloseTo(plain - RUN_M + RUN_M * SLEEVE_COST_PER_M + PASS_SETUP_COST, 9);
+		expect(onDirt).toBeCloseTo(plain - RUN_M + RUN_M * DIG_COST_PER_M + PASS_SETUP_COST, 9);
 		// Which is the ordering the whole ticket is about: the same pipe is
 		// cheapest unrolled in a bed and dearest sleeved under turf.
 		expect(inBed).toBeLessThan(onDirt);

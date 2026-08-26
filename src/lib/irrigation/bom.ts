@@ -39,6 +39,8 @@ import { openGround, recordTrench, trenchLedger, trenchSharingNote } from './tre
 import { LATERAL_PIPE_CLASS } from './laterals';
 import type { LayingMeters } from './laying';
 import { addLaying, layingMeters, layingNote, layingTotalM, noLayingMeters } from './laying';
+import type { Pass } from './passes';
+import { digDayNote, digPasses, passesByNetwork } from './passes';
 import type { IrrigationPlan, SprinklerHead } from './types';
 import type { Profiler } from './profile';
 import { NOOP_PROFILER } from './profile';
@@ -90,6 +92,15 @@ export const TRENCH_ITEM = 'trench';
 export const LAYING_ITEM = 'pipe laying';
 
 /**
+ * The `item` of the line that says what the DAY looks like rather than what
+ * goes in the ground: how many times somebody sets a trencher down, how long
+ * the longest cut is, and which stubs are short enough to be dug by hand
+ * (passes.ts). The laying line above it counts the meters; this one counts the
+ * setups those meters are cut in.
+ */
+export const DIG_DAY_ITEM = 'dig day';
+
+/**
  * The `item` of the control-zone line. `headworks.ts` resolves its kit glyphs
  * against exactly this string, so the plan and the list cannot drift apart.
  */
@@ -108,6 +119,12 @@ function dripValveCount(plan: IrrigationPlan, zoneId: string): number {
 		(station) => station.zoneId === zoneId && station.emitterCells !== undefined
 	).length;
 	return Math.max(1, valves);
+}
+
+/** How one network's share of the dig day reads: `3 trench runs, 22.0 m`. */
+function runWord(passes: readonly Pass[]): string {
+	const meters = passes.reduce((sum, pass) => sum + pass.lengthM, 0);
+	return `${passes.length} ${passes.length === 1 ? 'trench run' : 'trench runs'}, ${meters.toFixed(1)} m`;
 }
 
 /** Waste allowance on every pipe run: cut ends, bends, and the piece you ruin. */
@@ -391,6 +408,32 @@ export function billOfMaterials(
 			quantity: Math.ceil(layingTotalM(laying.total)),
 			unit: 'm'
 		});
+	}
+
+	// --- The dig day: how many times the machine is set down -----------------
+	//     The same trenched meters the laying line just counted, cut into the
+	//     passes they are really dug in (T-024-01). Only a plan with a manifold
+	//     has a trench raster to say who shares what, so only that plan gets a
+	//     day; a drip-only list is exactly what it was.
+	if (supply.manifold) {
+		const endDay = profiler.start('the dig day');
+		const passes = digPasses(plan);
+		endDay();
+		if (passes.length > 0) {
+			const perNetwork = passesByNetwork(passes)
+				.map((row) => `${row.id} ${runWord(row.passes)}`)
+				.join('; ');
+			lines.push({
+				category: 'pipe',
+				item: DIG_DAY_ITEM,
+				spec:
+					`${digDayNote(passes)}. The same trenched meters the line above lays, ` +
+					`cut the way they are dug` +
+					(perNetwork ? `. Per run: ${perNetwork}` : ''),
+				quantity: passes.length,
+				unit: 'each'
+			});
+		}
 	}
 
 	// --- Trench: ground opened, counted once, and who shares it ---------------

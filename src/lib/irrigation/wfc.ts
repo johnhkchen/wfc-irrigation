@@ -50,6 +50,26 @@ export {
 	TEE_IN_ASSEMBLY,
 	layingContext
 } from './laying';
+import {
+	PASS_BEARING_TOLERANCE_DEG,
+	PASS_SETUP_COST,
+	SHORT_PASS_FACTOR,
+	networkPasses,
+	passCostM
+} from './passes';
+
+export {
+	MIN_MACHINE_PASS_M,
+	PASS_BEARING_TOLERANCE_DEG,
+	PASS_SETUP_COST,
+	SHORT_PASS_FACTOR,
+	digPasses,
+	digDayNote,
+	networkPasses,
+	passCostM,
+	splitPasses
+} from './passes';
+export type { Pass } from './passes';
 import { diggableMask, isDiggable } from './keep-out';
 import { elevationAt } from './terrain';
 import { nearestOnLines, networkPolylines, servingCell, tautNote, withTautMeters } from './taut';
@@ -675,7 +695,30 @@ function pricedScore(
 		prices.depth * t.deepest +
 		parallelPenalty * parallelRunPairs(net) +
 		pressurePenalty(net, pressure) +
+		passPrice(net, prices, yard) +
 		closureCost(net, prices, openGround, yard)
+	);
+}
+
+/**
+ * What the SETUPS this network's trench needs cost, in meters of tubing —
+ * {@link PASS_SETUP_COST} a pass plus the hand-dig premium on the ones too
+ * short to machine (passes.ts).
+ *
+ * Zero without a yard, and for the same reason {@link tubingCostM} charges
+ * plain meters without one: until the ground is known there is no telling a
+ * trenched meter from a meter of dripline unrolled on a bed, and only trenched
+ * meters ride in a pass. Zero too on a price list with no setup cost, which is
+ * the surveyor's — it never counted them and it still does not.
+ */
+function passPrice(net: DripNetwork, prices: PriceList, yard?: Yard): number {
+	if (!yard || prices.passSetup <= 0) return 0;
+	return passCostM(
+		networkPasses(net.zoneId, net, SCORED_RUN_CLASS, yard, {
+			toleranceDeg: PASS_BEARING_TOLERANCE_DEG
+		}),
+		prices.passSetup,
+		prices.shortPass
 	);
 }
 
@@ -889,6 +932,15 @@ export const DEPTH_WEIGHT = 0.05;
  * ground bends, so a contour row through a curved bed pays nothing for its
  * curve while a zigzag across a straight one pays for every degree.
  *
+ * Since T-024-01 there is a third, and it is about the MACHINE rather than
+ * either: {@link PASS_SETUP_COST} for every trench pass the layout needs, plus
+ * {@link SHORT_PASS_FACTOR} on the meters of a pass under
+ * {@link MIN_MACHINE_PASS_M} (passes.ts). Like the meters themselves it is
+ * only charged where a `yard` says which of them are trenched — without one
+ * this score prices exactly what it always did — and it is what stops a
+ * late-branching layout looking free: a spine runs through a tee and keeps
+ * cutting, while every extra bend is another setup nobody paid for before.
+ *
  * The one term that does not survive: `scoreNetwork`'s 0.3 per non-emitting
  * pipe cell. It is a second, quieter charge for laying pipe on top of
  * `tubingM`, and with fittings priced honestly it only muddies what a meter
@@ -952,6 +1004,14 @@ export interface PriceList {
 	nonEmitter: number;
 	/** Per band of the deepest run in the network. */
 	depth: number;
+	/**
+	 * Per trench pass — one setup of the machine (passes.ts). Zero on a price
+	 * list that does not count setups, and zero on every network priced without
+	 * a yard, because nothing without a yard can say which meters are trenched.
+	 */
+	passSetup: number;
+	/** What the trenched meters of a pass too short to machine cost, as a multiple. */
+	shortPass: number;
 }
 
 /** The prices {@link installerScore} charges — what every selector reads. */
@@ -961,7 +1021,9 @@ export const INSTALLER_PRICES: PriceList = {
 	cross: CROSS_COST,
 	kinkPair: 2,
 	nonEmitter: 0,
-	depth: DEPTH_WEIGHT
+	depth: DEPTH_WEIGHT,
+	passSetup: PASS_SETUP_COST,
+	shortPass: SHORT_PASS_FACTOR
 };
 
 /** The prices {@link scoreNetwork} charges — the control, and nothing else. */
@@ -971,7 +1033,9 @@ export const SURVEYOR_PRICES: PriceList = {
 	cross: 3,
 	kinkPair: 2,
 	nonEmitter: 0.3,
-	depth: 0
+	depth: 0,
+	passSetup: 0,
+	shortPass: 1
 };
 
 /** The price list a given input's routers select by — see `DripInput.selectBy`. */
@@ -1000,6 +1064,11 @@ export function scoreTerms(prices: PriceList): string {
 	];
 	if (prices.nonEmitter > 0) parts.push(`${prices.nonEmitter}*non-emitter pipe cells`);
 	if (prices.depth > 0) parts.push(`${prices.depth}*deepest band`);
+	// The trench-run setups (T-024-01) are deliberately NOT named here. Every
+	// caller that writes this line into a plan note is a router selecting
+	// without a yard, and a score with no yard behind it charges no setups at
+	// all — naming a term the note's own number does not contain would be a
+	// worse lie than leaving it out. `passPrice` says why the yard is the gate.
 	return parts.join(' + ');
 }
 

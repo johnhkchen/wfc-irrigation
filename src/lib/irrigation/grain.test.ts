@@ -332,15 +332,25 @@ describe('wired into the plan', () => {
 		// junctions inside a spade's width (repair.ts), which moves a handful of
 		// segment ends by centimeters.
 		//
+		// Repointed on T-024-01, and only two of the four moved — the two whose
+		// beds print an open-versus-looped duel note. Not one network's SHAPE
+		// moved: `installerScore` now also counts the trench PASSES a layout is
+		// dug in (passes.ts, `PASS_SETUP_COST` a setup), and the duel in
+		// strips.ts is the one selector in this planner that scores with a yard
+		// in hand, so both of its arms pick up the same setups and it keeps the
+		// same open ladder it always kept. What changed is the two numbers that
+		// note quotes out loud. Madrona and crescent print no such note, which
+		// is why they do not move.
+		//
 		// They are still a byte-for-byte pin. A change that moves one of these
 		// without meaning to has moved a plan, and that is what this says.
 		{
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: '50e6e1033779af6ac66837df9bfce7cf'
+			plan: '795bc8de32d5376c19622a81d773b1d5'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'b496093fb7edafa887c4fec0a4e2aaf4' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: '74072a401ffaadf11fcac7a3c72dbe0a' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
