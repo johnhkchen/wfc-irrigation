@@ -423,6 +423,12 @@ export function isPartitioned(map: IslandMap): boolean {
  * Every point of a laid run stands on the island it left from — the assertion
  * behind "cross-island supply is impossible by construction".
  *
+ * A point on NO island — hard standing — is allowed: a low-pressure line may
+ * cross a slab ON GRADE (keep-out.ts `isLayable`), and a crossing lies on
+ * ground that belongs to nobody. What stays forbidden is a point on a
+ * DIFFERENT island: pipe on somebody else's dirt is the thing this bound
+ * exists to make impossible, slab crossing or no.
+ *
  * Returns the points that broke it, empty when nothing did. Nothing here fixes
  * anything: a non-empty answer is a routing bug, not a condition to handle.
  */
@@ -430,7 +436,7 @@ export function offIsland(map: IslandMap, islandId: string, points: readonly Vec
 	const out: Vec2[] = [];
 	for (const p of points) {
 		const island = islandAt(map, p);
-		if (!island || island.id !== islandId) out.push(p);
+		if (island && island.id !== islandId) out.push(p);
 	}
 	return out;
 }

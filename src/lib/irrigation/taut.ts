@@ -239,7 +239,52 @@ export function plannedRun(net: DripNetwork, run: NetworkRun): Vec2[] | null {
 		if (routeKey(route.to, route.from) === routeKey(first, last))
 			return [...route.points].reverse();
 	}
-	return null;
+	// A run can span SEVERAL planned legs: `networkRuns` only breaks at
+	// junction cells, while the open plan also breaks a leg at every terminal
+	// the pipe passes straight through — a head mid-run is a leg end to the
+	// planner and nothing at all to the cell chain. So walk the planned legs
+	// end to end along the run: from the run's first cell, take the leg that
+	// steps to a LATER cell of this same run, and keep stepping until the far
+	// end. Any gap and the answer is honestly null — the corridor takes over.
+	const orderOf = new Map<string, number>();
+	for (let i = 0; i < run.cells.length; i++)
+		orderOf.set(`${run.cells[i].col},${run.cells[i].row}`, i);
+	const points: Vec2[] = [];
+	const used = new Set<number>();
+	let at: { col: number; row: number } = first;
+	let atOrder = 0;
+	while (atOrder < run.cells.length - 1) {
+		let stepped = false;
+		for (let r = 0; r < net.routes.length; r++) {
+			if (used.has(r)) continue;
+			const route = net.routes[r];
+			const fromHere = route.from.col === at.col && route.from.row === at.row;
+			const toHere = route.to.col === at.col && route.to.row === at.row;
+			if (!fromHere && !toHere) continue;
+			const far = fromHere ? route.to : route.from;
+			const farOrder = orderOf.get(`${far.col},${far.row}`);
+			if (farOrder === undefined || farOrder <= atOrder) continue;
+			const legPts = fromHere ? route.points : [...route.points].reverse();
+			for (const p of legPts) {
+				if (points.length > 0 && dist(points[points.length - 1], p) < 1e-9) continue;
+				// A hairpin — out to a point and straight back — is a leg end meeting
+				// the next leg's start (a head the pipe serves in passing): the pipe
+				// carries on, the stub is the swing pipe's business, not the run's.
+				if (points.length > 1 && dist(points[points.length - 2], p) < 1e-9) {
+					points.pop();
+					continue;
+				}
+				points.push([p[0], p[1]]);
+			}
+			used.add(r);
+			at = far;
+			atOrder = farOrder;
+			stepped = true;
+			break;
+		}
+		if (!stepped) return null;
+	}
+	return points.length >= 2 ? points : null;
 }
 
 /**

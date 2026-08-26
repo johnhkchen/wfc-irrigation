@@ -958,6 +958,7 @@ export function routeTrident(input: DripInput, opts: TridentOptions = {}): DripN
 
 	const fs = freeSpaceFor(yard, {
 		cellM,
+		...(input.surfaceCross === true ? { surfaceCross: true } : {}),
 		...(input.grainWeight === undefined ? {} : { grainWeight: input.grainWeight }),
 		...(input.risk === undefined ? {} : { riskFactor: input.risk.factor })
 	});

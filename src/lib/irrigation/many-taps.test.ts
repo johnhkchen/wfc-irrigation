@@ -52,7 +52,7 @@ import {
 	noWaterNote,
 	offIsland
 } from './islands';
-import type { Hydrozone, IrrigationPlan, IslandSystem, Tap, Yard } from './types';
+import type { Hydrozone, IrrigationPlan, IslandSystem, Plot, Tap, Yard } from './types';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { madronaYard, madronaZones } from './fixtures/madrona-yard';
 import { crescentYard, crescentZones } from './fixtures/crescent-yard';
@@ -482,12 +482,30 @@ describe('a two-island yard ships two independent systems', () => {
 // ---------------------------------------------------------------------------
 
 describe('an island with planting and no tap', () => {
-	const yard = splitYard([MAIN_TAP]);
+	// The east bed is walled in as well as tapless: since the hose (T-025-02)
+	// and the overland drip line grew in under this test, a merely tapless
+	// island inside thirty walkable meters is SERVED now, not refused — so the
+	// refusal machinery is held by a patch nothing can reach at all. Meter-thick
+	// walls, square on the cell raster, a courtyard with no gate.
+	const yard: Yard = (() => {
+		const base = splitYard([MAIN_TAP]);
+		const walls: Plot[] = [
+			{ id: 'wall-n', name: 'North wall', kind: 'structure', ring: rectRing(11.75, 2, 7.5, 1) },
+			{ id: 'wall-s', name: 'South wall', kind: 'structure', ring: rectRing(11.75, 9, 7.5, 1) },
+			{ id: 'wall-w', name: 'West wall', kind: 'structure', ring: rectRing(11.75, 2, 1, 8) },
+			{ id: 'wall-e', name: 'East wall', kind: 'structure', ring: rectRing(18.25, 2, 1, 8) }
+		];
+		return { ...base, plots: [...base.plots, ...walls] };
+	})();
 	const zones = splitZones();
 	const plan = buildPlan(yard, zones, { seed: 3 });
 
+	// The walls add sliver islands, so the orphan is found by its zone rather
+	// than by a hardcoded island id.
+	const eastSystem = () => plan.systems!.find((s) => s.zones.some((z) => z.id === 'z-east'))!;
+
 	it('refuses it in plain words, naming the nearest tap and the gap', () => {
-		const orphan = plan.systems!.find((s) => s.islandId === 'island-2')!;
+		const orphan = eastSystem();
 		expect(orphan.plan).toBeNull();
 		expect(orphan.tap).toBeNull();
 		expect(orphan.notes).toHaveLength(1);
@@ -505,7 +523,7 @@ describe('an island with planting and no tap', () => {
 	});
 
 	it('still plans the patch that does have a tap, whole', () => {
-		const west = plan.systems!.find((s) => s.islandId === 'island-1')!;
+		const west = plan.systems!.find((s) => s.zones.some((z) => z.id === 'z-west'))!;
 		expect(west.plan!.dripNets.length).toBeGreaterThan(0);
 		const findings = auditPlan(west.plan!, west.plan!.stations ?? []);
 		expect(findings.filter((f) => f.kind === 'over-capacity').map((f) => f.message)).toEqual([]);
@@ -513,15 +531,14 @@ describe('an island with planting and no tap', () => {
 
 	it('says the same thing straight from the map', () => {
 		const map = islandsOf(trenchGrid(yard), yard, zones);
-		expect(noWaterNote(map, map.list[1], yardTaps(yard))).toBe(
-			plan.systems!.find((s) => s.islandId === 'island-2')!.notes[0]
-		);
+		const island = map.list.find((i) => i.id === eastSystem().islandId)!;
+		expect(noWaterNote(map, island, yardTaps(yard))).toBe(eastSystem().notes[0]);
 	});
 
 	it('reports no blast radius for a patch with no pipe', () => {
 		const byIsland = blastRadiusByIsland(plan);
-		expect(byIsland.find((b) => b.islandId === 'island-2')!.report).toBeNull();
-		expect(blastRadiusLines(plan)[1]).toContain('no pipe on it to break');
+		expect(byIsland.find((b) => b.islandId === eastSystem().islandId)!.report).toBeNull();
+		expect(blastRadiusLines(plan).join(' ')).toContain('no pipe on it to break');
 	});
 });
 

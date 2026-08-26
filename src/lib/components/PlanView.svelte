@@ -3,6 +3,7 @@
 		HEAD_BODY_R_M,
 		HOSE_LEGEND_WORDS,
 		HOSE_LINEWORK,
+		OVERLAND_DRIP_LEGEND_WORDS,
 		hosePath,
 		LATERAL_PIPE_CLASS,
 		MAINLINE_PIPE_CLASS,
@@ -1282,7 +1283,11 @@
 							stroke-linecap={HOSE_LINEWORK.cap}
 							stroke-linejoin="round"
 						>
-							<title>{HOSE_LEGEND_WORDS} — {run.pathM.toFixed(1)} m to {run.islandId}</title>
+							<title
+								>{run.why === 'no-tap-overland' ? OVERLAND_DRIP_LEGEND_WORDS : HOSE_LEGEND_WORDS} — {run.pathM.toFixed(
+									1
+								)} m to {run.islandId}</title
+							>
 						</path>
 					{/each}
 				</g>

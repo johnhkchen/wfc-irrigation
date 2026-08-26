@@ -280,6 +280,13 @@ export const HOSE_LINEWORK = Object.freeze({
 /** What the legend calls a hose run — the one string the plan and the key share. */
 export const HOSE_LEGEND_WORDS = `${HOSE_LINEWORK.label} — ${HOSE_LINEWORK.where}`;
 
+/**
+ * What the legend calls a permanent overland drip supply line (hose.ts
+ * `'no-tap-overland'`). Same dotted mark as the hose — both lie on top of the
+ * ground — but the words must not promise a hose that is not there.
+ */
+export const OVERLAND_DRIP_LEGEND_WORDS = 'drip line on grade — not buried';
+
 /** Path data for a hose run: the polyline it walks, corner to corner. */
 export function hosePath(points: readonly Vec2[]): string {
 	if (points.length === 0) return '';

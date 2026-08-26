@@ -1235,42 +1235,6 @@ export function routeSupply(input: DripInput, opts: SupplyRouteOptions = {}): Dr
 }
 
 /**
- * Meters of a network's real polylines that run over FRESH ground — everything
- * it lays, less whatever already lies in a trench somebody else opened
- * (`DripInput.openGround`, trenches.ts). With no open ground in hand this is
- * simply what the run lays.
- *
- * Sampled at half a cell, which is the same step every other measure on this
- * raster uses.
- */
-function freshMetersOf(net: DripNetwork, input: DripInput): number {
-	const lines = networkPolylines(net);
-	const { origin, cellM, cols, rows } = input.grid;
-	const ground = input.openGround;
-	let fresh = 0;
-	for (const line of lines) {
-		for (let i = 1; i < line.length; i++) {
-			const a = line[i - 1];
-			const b = line[i];
-			const legM = Math.hypot(b[0] - a[0], b[1] - a[1]);
-			const steps = Math.max(1, Math.ceil(legM / (cellM / 2)));
-			for (let k = 0; k < steps; k++) {
-				if (!ground) {
-					fresh += legM / steps;
-					continue;
-				}
-				const t = (k + 0.5) / steps;
-				const c = Math.floor((a[0] + (b[0] - a[0]) * t - origin[0]) / cellM);
-				const r = Math.floor((a[1] + (b[1] - a[1]) * t - origin[1]) / cellM);
-				const inGrid = c >= 0 && c < cols && r >= 0 && r < rows;
-				if (!inGrid || ground[r * cols + c] !== OPEN_TRENCH) fresh += legM / steps;
-			}
-		}
-	}
-	return fresh;
-}
-
-/**
  * Could this run have had anything to do with a tree? Its own bounding box,
  * grown by the widest risk disk in the yard, against each trunk — cheap, and
  * conservative in the only direction that matters: it says yes wherever a
@@ -1355,8 +1319,6 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 
 	const gridRiskM = networkRiskM(grid, disks);
 	const openRiskM = open ? networkRiskM(open, disks) : 0;
-	const gridM = (grid.tautM ?? grid.tubingM) + riskExtraM(gridRiskM, riskFactor);
-	const openM = open ? (open.tautM ?? open.tubingM) + riskExtraM(openRiskM, riskFactor) : Infinity;
 	// The control the risk note is measured against: this same run laid by this
 	// same fan-out with the trees taken out of the price list. It is the grid
 	// route alone — the cheap half of the two below — because the question it
@@ -1372,12 +1334,26 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 		riskFactor > 1 && (nearAnyDisk(grid, disks) || (open !== null && nearAnyDisk(open, disks)))
 			? riskBlindRoute(input)
 			: null;
-	const gridFresh = freshMetersOf(grid, input) + riskExtraM(gridRiskM, riskFactor);
-	const openFresh = open
-		? freshMetersOf(open, input) + riskExtraM(openRiskM, riskFactor)
-		: Infinity;
-	const openWins =
-		openFresh < gridFresh - 1e-6 || (openFresh <= gridFresh + 1e-6 && openM < gridM - 1e-6);
+	// The duel used to be judged on FRESH trench meters alone — and since the
+	// grid router is the one that knows how to drop into a trench an earlier
+	// run opened, every station after the first rode the shared trenches and
+	// shipped as a grid comb, staircases and all. Fresh meters are real money,
+	// but so are the elbows, the kink pairs and the trench-pass setups a comb
+	// is made of — so the duel is now judged by the same pass-aware
+	// {@link installerScore} every other selector in this codebase chooses by,
+	// with the opened ground handed in (the sharing discount is IN the score)
+	// and the tree-risk surcharge on top of each side. A tie keeps the grid
+	// route, which is the standing answer.
+	const duelPrice = (net: DripNetwork, riskM: number): number =>
+		installerScore(
+			net,
+			input.parallelRunPenalty ?? PARALLEL_RUN_PENALTY,
+			input.openGround,
+			undefined,
+			undefined,
+			opts.yard
+		) + riskExtraM(riskM, riskFactor);
+	const openWins = open !== null && duelPrice(open, openRiskM) < duelPrice(grid, gridRiskM) - 1e-6;
 	const steinerNet = open && openWins ? open : grid;
 	const openLaidM = open ? (open.tautM ?? open.tubingM) : Infinity;
 	const gridLaidM = grid.tautM ?? grid.tubingM;
@@ -1450,7 +1426,14 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 		);
 	}
 
-	const { wfc, ratio, steinerScore, wfcScore, cheaper } = compareRouters(input, net);
+	// The sampler here is INFORMATION — the deterministic tree ships either way
+	// — and a supply run's notes may not depend on the plan seed (the plan-twice
+	// tests hold every byte of a supply network still across seeds). So the
+	// comparison always samples at seed 1, whatever the caller was planned with.
+	const { wfc, ratio, steinerScore, wfcScore, cheaper } = compareRouters(
+		{ ...input, seed: 1 },
+		net
+	);
 	net.notes.push(
 		wfc === null || ratio === null
 			? 'banded WFC found nothing to price this against, so there is no comparison ratio (information only)'

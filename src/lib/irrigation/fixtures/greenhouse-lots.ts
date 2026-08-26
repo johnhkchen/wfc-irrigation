@@ -18,7 +18,10 @@
  * - **Pocket D**, a 3 m² planter by the west path with a bib of its own: too
  *   small to open the ground for, so the arithmetic sends it to the kit too.
  * - **Pocket E**, 10 m² in the far south-east corner with a fig in it and no
- *   water within a hose of it: refused, out loud, with the distance named.
+ *   water within a hose of it — but inside the thirty meters a 13 mm line
+ *   carries: a permanent drip line pinned overland across the slab from B's
+ *   bib, on its own timer. (It was refused until the overland tier existed;
+ *   drip is not a trench's prisoner.)
  *
  * Every piece of ground that is not a pocket and not a unit is slab. That is
  * said by CONSTRUCTION here rather than drawn by hand: the concrete is the
@@ -69,7 +72,7 @@ const POCKET_C: Rect = { x: 24, y: 11, w: 3, h: 2 };
 /** The planter by the west path: three square meters and its own bib. */
 const POCKET_D: Rect = { x: 1.5, y: 3, w: 2, h: 1.5 };
 
-/** The far corner, with the fig in it and no water inside a hose of it. */
+/** The far corner: the fig, past any hose but inside an overland drip line. */
 const POCKET_E: Rect = { x: 29.5, y: 14.5, w: 2, h: 5 };
 
 /** Every pocket of dirt, and every pad standing on the old floor. */
@@ -152,7 +155,7 @@ const C_PLANTS: Plant[] = [
 	...row(POCKET_C, POCKET_C.y + 1.4, 'perennial')
 ];
 const D_PLANTS: Plant[] = row(POCKET_D, POCKET_D.y + 0.75, 'perennial');
-/** One fig, standing in the middle of the pocket nobody can water. */
+/** One fig, standing in the pocket only an overland line can water. */
 const E_PLANTS: Plant[] = [
 	{
 		at: [POCKET_E.x + POCKET_E.w / 2, POCKET_E.y + POCKET_E.h / 2],

@@ -45,6 +45,7 @@ import {
 } from './freespace';
 import type { FreeSpace } from './freespace';
 import { TWIST_COST } from './grain';
+import { PASS_BEARING_TOLERANCE_DEG, PASS_SETUP_COST } from './passes';
 import { nearestOnLines, networkPolylines, servingCell } from './taut';
 import { E, N, S, W } from './types';
 import type { DripCell, DripNetwork, DripRoute, GridSpec, Vec2, Yard } from './types';
@@ -887,18 +888,48 @@ export function refineOpenTree(fs: FreeSpace, tree: OpenTree): void {
 }
 
 /**
- * Let every three-way junction settle where its arms want it.
+ * What three runs meeting at `q` cost the installer, given the point on each
+ * leg's real path adjacent to `q`: the legs' meters, plus {@link TWIST_COST}
+ * on the bend the STRAIGHTEST continuation through `q` still has to make, plus
+ * one {@link PASS_SETUP_COST} when no continuation is straight enough to stay
+ * a single pull ({@link PASS_BEARING_TOLERANCE_DEG}, passes.ts).
+ *
+ * The pairing charged is the best one: whichever two arms read as the run
+ * carrying on, the third is the branch, and a branch is a fitting rather than
+ * a bend — nothing bends at a fitting (T-023-01). What the trunk turns through
+ * the fitting IS a bend, and where it turns past what a string line tolerates
+ * the trunk is two setups instead of one, which is the honeycomb's real bill.
+ */
+function junctionCost(q: Vec2, metersM: number, adj: readonly Vec2[]): number {
+	let through = 180;
+	for (let a = 0; a < adj.length; a++)
+		for (let b = a + 1; b < adj.length; b++)
+			through = Math.min(through, turnDeg(adj[a], q, adj[b]));
+	const setup = through > PASS_BEARING_TOLERANCE_DEG ? PASS_SETUP_COST : 0;
+	return metersM + TWIST_COST * through + setup;
+}
+
+/**
+ * Let every three-way junction settle where its arms want it — priced the way
+ * the person digging it would price it.
+ *
+ * Weiszfeld's Fermat point is still on the ballot: it is the statement about
+ * least meters, and where the arms are long enough it wins on the honest bill.
+ * But it is no longer the only candidate, because meters were never the whole
+ * bill: three legs meeting at 120 degrees is a junction where NO run carries
+ * straight on — every arm is its own setup, and the trunk bends through the
+ * fitting. So each junction also tries the three TEE points — the foot of each
+ * arm dropped onto the straight line between the other two, where the run
+ * carries dead straight through and the third arm tees off — and the winner is
+ * the candidate with the least meters + twist + setup ({@link junctionCost}).
+ * A field of such junctions was the honeycomb; priced whole, a trunk somebody
+ * can sight down a string line usually is the bargain, and where it is not
+ * (arms long enough that the Fermat saving out-buys a setup) the sweep still
+ * says so.
  *
  * A junction is moved only when all three legs can still be laid from the new
- * point and the three together are no longer than they were — so the pass can
- * open a comb out into sweeps and can never spend meters doing it.
- *
- * Judged on METERS and not on the grain-quoted cost the sweeps above use, on
- * purpose. Weiszfeld is solving for the Fermat point, which is a statement
- * about lengths; on open ground its three arms meet at 120 degrees and no
- * pair of them can be on-grain, so quoting the move with the grain on it would
- * refuse the relaxation and leave a squarer junction laying more pipe. Where
- * three runs meet, meters is the honest judge (T-019-01).
+ * point and the whole bill goes strictly down — a tie keeps what stands, so
+ * the settle is the same settle every time.
  */
 export function relaxJunctions(fs: FreeSpace, tree: OpenTree): void {
 	const kids = kidsOf(tree);
@@ -912,33 +943,75 @@ export function relaxJunctions(fs: FreeSpace, tree: OpenTree): void {
 			...(parent >= 0 ? [tree.nodes[parent].at] : []),
 			...arms.map((k) => tree.nodes[k].at)
 		];
-		const moved = relaxJunction(fs, armPoints, node.at);
-		if (dist(moved, node.at) < 1e-6) continue;
-		const legs: Array<{ node: number; path: Vec2[]; costM: number }> = [];
-		let ok = true;
-		let after = 0;
-		let before = 0;
+
+		// The standing bill: real paths, and the point each leg holds next to the
+		// junction — legs that bend round something turn where the ground says.
+		const standingAdj: Vec2[] = [];
+		let standingM = 0;
 		if (parent >= 0) {
-			before += polylineLength(node.path);
-			const run = freePath(fs, tree.nodes[parent].at, moved);
-			if (!run) ok = false;
-			else {
-				after += run.lengthM;
-				legs.push({ node: i, path: run.points, costM: run.costM });
-			}
+			standingM += polylineLength(node.path);
+			standingAdj.push(node.path.length >= 2 ? node.path[node.path.length - 2] : node.at);
 		}
 		for (const k of arms) {
-			before += polylineLength(tree.nodes[k].path);
-			const run = ok ? freePath(fs, moved, tree.nodes[k].at) : null;
-			if (!run) ok = false;
-			else {
+			const kid = tree.nodes[k];
+			standingM += polylineLength(kid.path);
+			standingAdj.push(kid.path.length >= 2 ? kid.path[1] : kid.at);
+		}
+		let bestCost = junctionCost(node.at, standingM, standingAdj);
+		let bestLegs: Array<{ node: number; path: Vec2[]; costM: number }> | null = null;
+		let bestAt: Vec2 | null = null;
+
+		// Candidates in a fixed order: the three tee points, then the Fermat point.
+		const candidates: Vec2[] = [];
+		for (let third = 0; third < armPoints.length; third++) {
+			const others = armPoints.filter((_, k) => k !== third);
+			const q = latticePoint(closestOnSegment(armPoints[third], others[0], others[1]));
+			if (armPoints.every((arm) => dist(q, arm) > 1e-6)) candidates.push(q);
+		}
+		candidates.push(latticePoint(relaxJunction(fs, armPoints, node.at)));
+
+		for (const moved of candidates) {
+			if (dist(moved, node.at) < 1e-6 || !freeAt(fs, moved)) continue;
+			// Straight lines floor the real legs, and the twist and setup are never
+			// negative — so a candidate whose bare star already costs the standing
+			// bill is not worth laying paths for.
+			let floorM = 0;
+			for (const arm of armPoints) floorM += dist(moved, arm);
+			if (floorM >= bestCost - 1e-9) continue;
+			const legs: Array<{ node: number; path: Vec2[]; costM: number }> = [];
+			const adj: Vec2[] = [];
+			let ok = true;
+			let after = 0;
+			if (parent >= 0) {
+				const run = freePath(fs, tree.nodes[parent].at, moved);
+				if (!run) ok = false;
+				else {
+					after += run.lengthM;
+					legs.push({ node: i, path: run.points, costM: run.costM });
+					adj.push(run.points.length >= 2 ? run.points[run.points.length - 2] : moved);
+				}
+			}
+			for (const k of arms) {
+				const run = ok ? freePath(fs, moved, tree.nodes[k].at) : null;
+				if (!run) {
+					ok = false;
+					break;
+				}
 				after += run.lengthM;
 				legs.push({ node: k, path: run.points, costM: run.costM });
+				adj.push(run.points.length >= 2 ? run.points[1] : tree.nodes[k].at);
+			}
+			if (!ok) continue;
+			const cost = junctionCost(moved, after, adj);
+			if (cost < bestCost - 1e-9) {
+				bestCost = cost;
+				bestLegs = legs;
+				bestAt = moved;
 			}
 		}
-		if (!ok || after > before + 1e-9) continue;
-		tree.nodes[i].at = moved;
-		for (const leg of legs) {
+		if (!bestLegs || !bestAt) continue;
+		tree.nodes[i].at = bestAt;
+		for (const leg of bestLegs) {
 			tree.nodes[leg.node].path = leg.path;
 			tree.nodes[leg.node].costM = leg.costM;
 		}
@@ -1105,8 +1178,17 @@ export interface OpenRouteOptions {
  * quantise a straight pull into a stair. The geometry is untouched: the two
  * paths are joined at the point they already share.
  *
+ * The same goes for a JUNCTION left holding one run either side — debris from
+ * a splice whose branch was later re-routed away. It is not a fitting anybody
+ * cuts, but left as a node it splits what ships as ONE cell-run into several
+ * planned legs, and `plannedRun` (taut.ts) then cannot match the run to any of
+ * them: the run falls back to its corridor, and the corridor invents stairs
+ * the planned line never had. Folded, the legs and the cell-runs say the same
+ * pipe again.
+ *
  * Leaves stay: a leg has to end somewhere, and the last head on a run is where
- * it ends.
+ * it ends. Terminals stay too — a head is a place the run answers for, folded
+ * or not.
  */
 function collapseRelaxedPassThrough(tree: OpenTree): void {
 	for (;;) {
@@ -1114,7 +1196,8 @@ function collapseRelaxedPassThrough(tree: OpenTree): void {
 		let fold = -1;
 		for (let i = 1; i < tree.nodes.length; i++) {
 			const node = tree.nodes[i];
-			if ((node.reachM ?? 0) <= 0 || node.parent < 0) continue;
+			const passThrough = (node.reachM ?? 0) > 0 || !node.terminal;
+			if (!passThrough || node.parent < 0) continue;
 			if (kids[i].length !== 1) continue;
 			fold = i;
 			break;
@@ -1224,6 +1307,10 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 
 	const fs = freeSpaceFor(opts.yard, {
 		cellM,
+		// A low-pressure run crosses hard standing on grade (keep-out.ts
+		// `isLayable`), and its free space has to read the ground the same way
+		// its mask does or the two would refuse each other's routes.
+		...(input.surfaceCross === true ? { surfaceCross: true } : {}),
 		// The grain multiplier rides on the input, so a control run and the
 		// shipped run cut two free spaces rather than sharing one (T-021-02).
 		...(input.grainWeight === undefined ? {} : { grainWeight: input.grainWeight }),

@@ -89,6 +89,24 @@ export function boughtHoseM(pathM: number, yard: Yard): number {
 }
 
 /**
+ * How far a drip supply line may run OVERLAND from a bib, meters: **30**.
+ *
+ * Drip is not a trench's prisoner: 13 mm poly lies on grade, crosses a slab
+ * pinned at the edges, and is how a real greenhouse conversion waters the far
+ * pocket. The ceiling is hydraulic, not legal — at a hose-end timer's regulated
+ * pressure and a kit's few liters a minute, thirty meters of 13 mm line loses
+ * only a few kPa (`frictionLossKPa`, hydraulic-audit.ts), which the regulator's
+ * own budget absorbs; much past it a fatter line or a real trench is the honest
+ * answer. It is a reach for a PERMANENT line, which is why it is allowed to be
+ * longer than the {@link HOSE_LENGTH_M} a person is willing to walk out and
+ * coil back twice a week.
+ */
+export const OVERLAND_DRIP_MAX_M = 30;
+
+/** What the parts list buys the overland supply line under. */
+export const OVERLAND_TUBE_ITEM = '13 mm poly supply line';
+
+/**
  * The yard as a person carrying a hose end sees it: buildings and walls, and
  * nothing else in the way.
  *
@@ -429,12 +447,19 @@ export function kitVsTrench(
 // The decision
 // ---------------------------------------------------------------------------
 
-/** Why an island is on the hose tier. */
+/** Why an island is on the hose (or overland-drip) tier. */
 export type HoseWhy =
 	/** No tap stands on it and no trench ever will — but a bib is within reach. */
 	| 'no-tap'
 	/** It has its own bib and is too small to be worth opening the ground for. */
-	| 'too-small';
+	| 'too-small'
+	/**
+	 * No tap, past hose reach — but inside {@link OVERLAND_DRIP_MAX_M} of a bib
+	 * by walkable ground, so a PERMANENT 13 mm line runs overland instead of a
+	 * hose: same battery timer on the bib, same kit staked into the patch, and
+	 * nothing to hook up because the line never comes back inside.
+	 */
+	| 'no-tap-overland';
 
 /** One island watered off a hose: where the hose runs, why, and what that costs. */
 export interface HoseRun extends HoseReach {
@@ -477,6 +502,11 @@ export function bibWord(yard: Yard, tap: Tap): string {
  * hose up is the one thing that is not automatic.
  */
 export function hoseStationLabel(yard: Yard, run: HoseRun): string {
+	// An overland line never comes back inside: the timer runs it like any other
+	// zone, so "manual hookup" would be telling a person to do a chore that
+	// does not exist.
+	if (run.why === 'no-tap-overland')
+		return `${bibWord(yard, run.bib)} — drip line over the slab, on its own timer`;
 	return `${bibWord(yard, run.bib)} — hose zone, manual hookup`;
 }
 
@@ -505,18 +535,29 @@ export function hoseRunFor(map: IslandMap, yard: Yard, island: Island): HoseRun 
 	const small = isSmallPatch(demand);
 	if (own && !small) return null;
 
-	const reach = reachIsland(map, yard, island);
+	// Past the hose there is still the overland drip line (T-025 follow-up):
+	// a tapless patch a hose cannot reach is asked again at
+	// {@link OVERLAND_DRIP_MAX_M}, because 13 mm poly pinned across the slab is
+	// a real installation, not a chore. An island with its own bib never needs
+	// it — its line does not have to cross anything.
+	let reach = reachIsland(map, yard, island);
+	let overland = false;
+	if (!reach && !own) {
+		reach = reachIsland(map, yard, island, OVERLAND_DRIP_MAX_M);
+		overland = reach !== null;
+	}
 	if (!reach) return null;
 
 	const sums = kitVsTrench(yard, reach.pathM, own ? own.at : null, reach.landing);
 	if (own && !sums.kitWins) return null;
 
-	const why: HoseWhy = own ? 'too-small' : 'no-tap';
+	const why: HoseWhy = own ? 'too-small' : overland ? 'no-tap-overland' : 'no-tap';
 	const run: HoseRun = {
 		...reach,
 		islandId: island.id,
 		why,
-		boughtHoseM: sums.boughtHoseM,
+		// A hose is bought as a coil; supply line is bought by the meter.
+		boughtHoseM: overland ? Math.ceil(reach.pathM) : sums.boughtHoseM,
 		demand,
 		sums,
 		note: ''
@@ -550,6 +591,15 @@ export function hoseNote(yard: Yard, run: HoseRun): string {
 		return (
 			`No pipe reaches this patch — the slab is in the way. But it is ${hose}, ` +
 			`so it is watered off the ${bib}: a battery timer on the bib and a drip kit staked into the patch.`
+		);
+	}
+	if (run.why === 'no-tap-overland') {
+		return (
+			`No trench reaches this patch — the slab is in the way — and at ${say(run.pathM)} m it is past ` +
+			`the ${say(hoseLengthM(yard))} m a garden hose gives. But drip line runs overland: ` +
+			`${say(run.boughtHoseM)} m of 13 mm poly on grade from the ${bib}, pinned at the slab edges, ` +
+			`a battery timer on the bib and the kit staked into the patch — inside the ` +
+			`${OVERLAND_DRIP_MAX_M} m a regulated drip line carries.`
 		);
 	}
 	const { sums, demand } = run;
@@ -705,13 +755,21 @@ export function hoseSchedule(zones: readonly Hydrozone[]): HoseSchedule[] {
  */
 export function hoseBom(run: HoseRun, kit: HoseKit): BomLine[] {
 	return [
-		{
-			category: 'device',
-			item: HOSE_ITEM,
-			spec: `${say(run.boughtHoseM)} m (${Math.round(run.boughtHoseM * 3.28084)} ft) coil, ¾″ GHT — the run measures ${say(run.pathM)} m overland`,
-			quantity: 1,
-			unit: 'each'
-		},
+		run.why === 'no-tap-overland'
+			? {
+					category: 'device' as const,
+					item: OVERLAND_TUBE_ITEM,
+					spec: `${say(run.boughtHoseM)} m on grade from the bib to the patch, pinned at the slab edges — not buried; the run measures ${say(run.pathM)} m overland`,
+					quantity: 1,
+					unit: 'each' as const
+				}
+			: {
+					category: 'device' as const,
+					item: HOSE_ITEM,
+					spec: `${say(run.boughtHoseM)} m (${Math.round(run.boughtHoseM * 3.28084)} ft) coil, ¾″ GHT — the run measures ${say(run.pathM)} m overland`,
+					quantity: 1,
+					unit: 'each' as const
+				},
 		{
 			category: 'device',
 			item: HOSE_END_TIMER_ITEM,

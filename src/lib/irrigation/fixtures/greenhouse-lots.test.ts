@@ -2,8 +2,8 @@
  * The greenhouse lots, walked the way a person would walk it: is the concrete
  * really concrete, are there really five pockets of dirt with no way between
  * them, and does each pocket get the answer it has earned — pipe on the two
- * big ones, a hose on the two small ones, and a plain refusal in the corner
- * nothing reaches.
+ * big ones, a hose on the two small ones, and a drip line pinned overland
+ * across the slab to the corner no hose reaches.
  *
  * This is the showcase for S-025, so the tests are written BY TIER: every
  * pocket is asked what service it got, and every shipped island is then asked
@@ -32,6 +32,8 @@ import {
 	HOSE_LENGTH_M,
 	HOSE_SMALL_AREA_M2,
 	HOSE_SMALL_LITERS_PER_WEEK,
+	OVERLAND_DRIP_MAX_M,
+	OVERLAND_TUBE_ITEM,
 	zonesByBib,
 	zonesByBibLine
 } from '../hose';
@@ -293,28 +295,34 @@ describe('pocket D — its own bib, and still not worth a trench', () => {
 	});
 });
 
-describe('pocket E — the corner nothing reaches', () => {
+describe('pocket E — past any hose, on a drip line across the slab', () => {
 	const system = systemFor('e-fig');
+	const hose = system.hose!;
 
-	it('is refused in plain words, naming the nearest water and the gap', () => {
-		expect(system.plan).toBeNull();
-		expect(system.tap).toBeNull();
-		expect(system.hose).toBeUndefined();
-		expect(system.notes).toHaveLength(1);
-		expect(system.notes[0]).toMatch(
-			/^No water on this patch — nearest bib is \d+(\.\d)? m away across the slab\.$/
-		);
-		// Farther off than a hose goes, which is exactly why it is refused.
-		const metres = Number(system.notes[0].match(/is (\d+(?:\.\d)?) m/)![1]);
-		expect(metres).toBeGreaterThan(HOSE_LENGTH_M);
+	it('gets the overland tier: too far for a hose, inside a 13 mm line', () => {
+		expect(hose).toBeDefined();
+		expect(hose.run.why).toBe('no-tap-overland');
+		expect(hose.run.bib).toEqual(GREENHOUSE_MARKS.taps.east);
+		expect(hose.run.pathM).toBeGreaterThan(HOSE_LENGTH_M);
+		expect(hose.run.pathM).toBeLessThanOrEqual(OVERLAND_DRIP_MAX_M);
+		expect(system.wired).toBe(false);
+		expect(system.notes[0]).toContain('drip line runs overland');
+		expect(system.notes[0]).toContain('pinned at the slab edges');
 	});
 
-	it('shows the fig unwatered rather than pretending', () => {
+	it('buys tube by the meter, not a hose, and runs on its own timer', () => {
+		expect(hose.bom.map((l) => l.item)).toEqual([
+			OVERLAND_TUBE_ITEM,
+			HOSE_END_TIMER_ITEM,
+			HOSE_KIT_ITEM
+		]);
+		expect(hose.label).toBe('east bib — drip line over the slab, on its own timer');
+	});
+
+	it('waters the fig rather than refusing it', () => {
 		const stats = plan.report.zones.find((z) => z.zoneId === 'z-fig')!;
-		expect(stats.litersPerWeek).toBe(0);
-		expect(stats.verdict).toBe('under');
-		expect(stats.notes.join(' ')).toContain('No water on this patch');
-		expect(plan.dripNets.some((n) => n.zoneId === 'z-fig')).toBe(false);
+		expect(stats.litersPerWeek).toBeGreaterThan(0);
+		expect(stats.plantWater!.watered).toBe(stats.plantWater!.total);
 	});
 });
 
@@ -325,9 +333,9 @@ describe('pocket E — the corner nothing reaches', () => {
 describe('every island that ships is whole on its own', () => {
 	const built = () => plan.systems!.filter((s) => s.plan !== null);
 
-	it('ships four systems and refuses the fifth', () => {
-		expect(built()).toHaveLength(4);
-		expect(plan.hoseZones).toHaveLength(2);
+	it('ships all five systems, three of them off the pipe network', () => {
+		expect(built()).toHaveLength(5);
+		expect(plan.hoseZones).toHaveLength(3);
 	});
 
 	it('re-validates each drip network from first principles', () => {
@@ -402,8 +410,9 @@ describe('the lot read as a whole', () => {
 		expect(groups.map((g) => g.label)).toEqual([
 			'west bib — hose zone',
 			'west tap — 2 zones',
-			'east bib — 1 zone, hose zone',
-			'no bib — 1 zone refused'
+			// The herbs' hose and the fig's overland line both hang off the east
+			// bib now — nothing on this lot is refused any more.
+			'east bib — 1 zone, 2 hose zones'
 		]);
 		expect(zonesByBibLine(plan)).toBe(groups.map((g) => g.label).join(' · '));
 		// Every zone on the plan is in exactly one group.
@@ -443,7 +452,9 @@ describe('the lot read as a whole', () => {
 			const mine = new Set(system.plan!.stations!.map((s) => s.id));
 			for (const id of report!.stationIds) expect(mine.has(id), `${islandId} ${id}`).toBe(true);
 		}
-		expect(lines.some((l) => l.includes('no pipe on it to break'))).toBe(true);
+		// Every pocket ships pipe now — the fig's included — so no island gets
+		// the "no pipe on it to break" line any more.
+		expect(lines.some((l) => l.includes('no pipe on it to break'))).toBe(false);
 	});
 
 	it('offers the lot in the showcase picker, by name', () => {

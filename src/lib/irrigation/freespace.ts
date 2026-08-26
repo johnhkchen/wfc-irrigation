@@ -56,10 +56,10 @@
  * Deterministic: no rng, no clock, fixed iteration counts, ties broken by
  * index. Pure and framework-free. Units follow types.ts — meters, y down.
  */
-import { dist, distToSegment, pointInRing } from './geometry';
+import { dist, distToRing, distToSegment, pointInRing } from './geometry';
 import { GRAIN_WEIGHT, grainLegCostM, legOffGrain, yardGrainField } from './grain';
 import type { GrainField } from './grain';
-import { isDiggable, plotIsKeepOut } from './keep-out';
+import { SURFACE_CROSS_REACH_M, isDiggable, plotIsKeepOut } from './keep-out';
 import { legRiskM, treeRiskDisks } from './risk';
 import type { RiskDisk } from './risk';
 import type { Ring, Vec2, Yard } from './types';
@@ -151,9 +151,15 @@ interface EdgeHash {
  * standalone keep-outs. Read in the same order `isDiggable` reads them, so the
  * two can never disagree about which ground is which.
  */
-export function keepOutRings(yard: Yard): Ring[] {
+export function keepOutRings(yard: Yard, surfaceCross = false): Ring[] {
 	const rings: Ring[] = [];
-	for (const plot of yard.plots) if (plotIsKeepOut(plot)) rings.push(plot.ring);
+	for (const plot of yard.plots) {
+		if (!plotIsKeepOut(plot)) continue;
+		// A surface-crossing run reads the ground the way `isLayable` does:
+		// unflagged paving is crossable on grade, everything else still stands.
+		if (surfaceCross && plot.kind === 'paving' && plot.keepOut !== true) continue;
+		rings.push(plot.ring);
+	}
 	for (const ring of yard.keepOuts ?? []) rings.push(ring);
 	return rings;
 }
@@ -265,6 +271,13 @@ export interface FreeSpace {
 	stepOf: Int32Array;
 	adj: Sightline[][];
 	obstacles: Obstacle[];
+	/**
+	 * Unflagged paving rings this space lets a SURFACE line cross — dropped
+	 * from `obstacles`, kept here so {@link freeAt} can still refuse the deep
+	 * interior of a broad slab (keep-out.ts `SURFACE_CROSS_REACH_M`). Empty on
+	 * every trench-only space.
+	 */
+	crossable: Obstacle[];
 	hash: EdgeHash;
 	/** Answers already worked out, so a tree built by trial does not pay twice. */
 	memo: Map<string, FreePath | null>;
@@ -313,6 +326,14 @@ export interface FreeSpaceOptions {
 	 * this is set to.
 	 */
 	riskFactor?: number;
+	/**
+	 * True for a LOW-PRESSURE run whose line may cross hard standing ON GRADE
+	 * (`DripInput.surfaceCross`, keep-out.ts `isLayable`): unflagged `paving`
+	 * plots stop being obstacles, because drip tube crosses a walk pinned at
+	 * the edges and nothing has to be dug for it. Structures, flagged plots and
+	 * standalone keep-outs still stand. Default false — the trench-only world.
+	 */
+	surfaceCross?: boolean;
 }
 
 /**
@@ -330,6 +351,13 @@ export function freeAt(fs: FreeSpace, p: Vec2): boolean {
 	for (const o of fs.obstacles)
 		if (p[0] >= o.min[0] && p[0] <= o.max[0] && p[1] >= o.min[1] && p[1] <= o.max[1])
 			if (pointInRing(p, o.ring)) return false;
+	// A crossing space still refuses the DEEP interior of a slab it may cross:
+	// a surface line reaches SURFACE_CROSS_REACH_M in from the edge and no
+	// further, which is what keeps a walk crossable and a driveway not
+	// (keep-out.ts `isLayable` — the validator's half of this same rule).
+	for (const o of fs.crossable)
+		if (p[0] >= o.min[0] && p[0] <= o.max[0] && p[1] >= o.min[1] && p[1] <= o.max[1])
+			if (pointInRing(p, o.ring) && distToRing(p, o.ring) > SURFACE_CROSS_REACH_M) return false;
 	return true;
 }
 
@@ -440,7 +468,17 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 	const clearanceM = opts.clearanceM ?? TRENCH_CLEARANCE_M;
 	const grainWeight = opts.grainWeight ?? GRAIN_WEIGHT;
 	const riskFactor = opts.riskFactor ?? 1;
-	const obstacles: Obstacle[] = keepOutRings(yard).map((ring) => ({ ring, ...bboxOf(ring) }));
+	const surfaceCross = opts.surfaceCross === true;
+	const obstacles: Obstacle[] = keepOutRings(yard, surfaceCross).map((ring) => ({
+		ring,
+		...bboxOf(ring)
+	}));
+	// The rings the crossing dropped, kept for the depth cap in freeAt.
+	const crossable: Obstacle[] = surfaceCross
+		? yard.plots
+				.filter((plot) => plotIsKeepOut(plot) && plot.kind === 'paving' && plot.keepOut !== true)
+				.map((plot) => ({ ring: plot.ring, ...bboxOf(plot.ring) }))
+		: [];
 	const hash = buildEdgeHash(obstacles, Math.max(0.5, clearanceM * 4));
 	const fs: FreeSpace = {
 		yard,
@@ -457,6 +495,7 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 		stepOf: new Int32Array(0),
 		adj: [],
 		obstacles,
+		crossable,
 		hash,
 		memo: new Map(),
 		sight: new Map()
@@ -595,7 +634,7 @@ export function freeSpaceFor(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 		byKey = new Map();
 		CACHE.set(yard, byKey);
 	}
-	const key = `${opts.cellM}|${opts.clearanceM ?? TRENCH_CLEARANCE_M}|${opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR}|${opts.grainWeight ?? GRAIN_WEIGHT}|${opts.riskFactor ?? 1}`;
+	const key = `${opts.cellM}|${opts.clearanceM ?? TRENCH_CLEARANCE_M}|${opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR}|${opts.grainWeight ?? GRAIN_WEIGHT}|${opts.riskFactor ?? 1}|${opts.surfaceCross === true ? 'x' : 't'}`;
 	const found = byKey.get(key);
 	if (found) return found;
 	const fs = buildFreeSpace(yard, opts);

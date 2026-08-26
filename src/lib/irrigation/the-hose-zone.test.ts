@@ -39,6 +39,8 @@ import {
 	HOSE_LENGTH_M,
 	HOSE_SMALL_AREA_M2,
 	HOSE_SMALL_LITERS_PER_WEEK,
+	OVERLAND_DRIP_MAX_M,
+	OVERLAND_TUBE_ITEM,
 	boughtHoseM,
 	bibWord,
 	hoseKitFor,
@@ -65,7 +67,7 @@ import {
 	hosePath,
 	pipeWidthM
 } from './linework';
-import type { Hydrozone, Tap, Yard } from './types';
+import type { Hydrozone, Plot, Tap, Yard } from './types';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { madronaYard, madronaZones } from './fixtures/madrona-yard';
 import { crescentYard, crescentZones } from './fixtures/crescent-yard';
@@ -287,11 +289,61 @@ describe('an island with no tap, inside hose reach', () => {
 });
 
 // ---------------------------------------------------------------------------
-// A patch past reach
+// A patch past hose reach — the overland drip line
 // ---------------------------------------------------------------------------
 
 describe('an island past hose reach', () => {
 	const yard = hoseYard([FAR_TAP]);
+	const zones = hoseZones();
+	const plan = buildPlan(yard, zones, { seed: 3 });
+
+	it('gets a permanent drip line overland instead of a refusal', () => {
+		// Too far for the hose on the hook, but drip is not a trench's prisoner:
+		// 13 mm poly pinned across the slab reaches it inside OVERLAND_DRIP_MAX_M.
+		const east = plan.systems!.find((s) => s.hose !== undefined)!;
+		expect(east).toBeDefined();
+		const run = east.hose!.run;
+		expect(run.why).toBe('no-tap-overland');
+		expect(run.pathM).toBeGreaterThan(hoseLengthM(yard));
+		expect(run.pathM).toBeLessThanOrEqual(OVERLAND_DRIP_MAX_M);
+		expect(east.notes[0]).toContain('drip line runs overland');
+		expect(east.hose!.bom.map((l) => l.item)).toEqual([
+			OVERLAND_TUBE_ITEM,
+			HOSE_END_TIMER_ITEM,
+			HOSE_KIT_ITEM
+		]);
+		expect(east.hose!.label).toContain('drip line over the slab');
+	});
+
+	it('waters the bed off the line', () => {
+		const east = plan.report.zones.find((z) => z.zoneId === 'z-east')!;
+		expect(east.litersPerWeek).toBeGreaterThan(0);
+		expect(plan.hoseZones).toHaveLength(1);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// A patch nothing reaches at all
+// ---------------------------------------------------------------------------
+
+/**
+ * The east bed walled in on every side: a courtyard with no gate. The walls
+ * are a full meter thick and land square on the trench raster's cell centers,
+ * so both the diggable mask and the walkable space read them as solid.
+ */
+function walledYard(): Yard {
+	const base = hoseYard([FAR_TAP]);
+	const walls: Plot[] = [
+		{ id: 'wall-n', name: 'North wall', kind: 'structure', ring: rectRing(11.75, 2, 7.5, 1) },
+		{ id: 'wall-s', name: 'South wall', kind: 'structure', ring: rectRing(11.75, 9, 7.5, 1) },
+		{ id: 'wall-w', name: 'West wall', kind: 'structure', ring: rectRing(11.75, 2, 1, 8) },
+		{ id: 'wall-e', name: 'East wall', kind: 'structure', ring: rectRing(18.25, 2, 1, 8) }
+	];
+	return { ...base, plots: [...base.plots, ...walls] };
+}
+
+describe('an island no hose and no line can reach', () => {
+	const yard = walledYard();
 	const zones = hoseZones();
 	const plan = buildPlan(yard, zones, { seed: 3 });
 

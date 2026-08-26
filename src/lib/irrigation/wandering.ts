@@ -48,6 +48,7 @@ import type { NetworkFlows } from './feed-point';
 import { freeAt, freeCost, freeLength, freePath, freeSightline, freeSpaceFor } from './freespace';
 import type { FreeSpace } from './freespace';
 import { dist, polylineLength } from './geometry';
+import { TWIST_COST } from './grain';
 import { traceLegWidening } from './open-tree';
 import { tautNote } from './taut';
 import { isPlantMode, plantsOf } from './plants';
@@ -274,8 +275,19 @@ export function inputBehind(
  * changes nothing, capped at {@link TWO_OPT_MAX_PASSES}. Every improvement is
  * taken in index order and only when it is strictly better by more than float
  * slack, so one matrix has exactly one tour.
+ *
+ * `points` — the portal and the plants, same indexing as the matrix — turns
+ * the objective into the INSTALLER's: meters plus {@link TWIST_COST} for every
+ * degree the coil turns at a stop. Two staggered rows are the reason it
+ * exists: visiting them alternately (a zigzag of near-right angles at every
+ * plant) can tie or barely beat the serpentine on meters, and a tie on meters
+ * is no tie at all to the person pinning the line — the serpentine is one
+ * straight pull per row. Priced with the turns in it, serpentine wins because
+ * it is genuinely cheaper to lay, which is the T-021-02 rule: turning is a
+ * real installer cost, bearing is not. Without `points` the objective is plain
+ * meters, exactly as it always was.
  */
-export function wanderingTour(costs: readonly Float64Array[]): number[] {
+export function wanderingTour(costs: readonly Float64Array[], points?: readonly Vec2[]): number[] {
 	const n = costs.length - 1;
 	if (n <= 0) return [];
 	const at = (a: number, b: number): number => costs[a][b];
@@ -304,21 +316,54 @@ export function wanderingTour(costs: readonly Float64Array[]): number[] {
 
 	// -- 2-opt. The line is OPEN: it starts at the portal and stops at the last
 	//    plant, so reversing a tail is a real move and there is no closing leg
-	//    to pay for.
+	//    to pay for. With `points` in hand the accept test is the whole tour's
+	//    installer cost — meters plus the turn charge — because a reversal
+	//    changes the turns at its two splice points, and an edge-only delta
+	//    cannot see them.
 	const node = (i: number): number => (i < 0 ? 0 : tour[i] + 1);
+	const turnCost = (): number => {
+		if (!points) return 0;
+		let degrees = 0;
+		for (let i = 0; i < n - 1; i++) {
+			const a = points[node(i - 1)];
+			const b = points[node(i)];
+			const c = points[node(i + 1)];
+			const ux = b[0] - a[0];
+			const uy = b[1] - a[1];
+			const vx = c[0] - b[0];
+			const vy = c[1] - b[1];
+			const lu = Math.hypot(ux, uy);
+			const lv = Math.hypot(vx, vy);
+			if (lu < EPS_M || lv < EPS_M) continue;
+			const cos = Math.min(1, Math.max(-1, (ux * vx + uy * vy) / (lu * lv)));
+			degrees += (Math.acos(cos) * 180) / Math.PI;
+		}
+		return TWIST_COST * degrees;
+	};
+	const tourCost = (): number => {
+		let m = 0;
+		for (let i = 0; i < n; i++) m += at(node(i - 1), node(i));
+		return m + turnCost();
+	};
+	const reverse = (i: number, j: number): void => {
+		for (let a = i, b = j; a < b; a++, b--) {
+			const t = tour[a];
+			tour[a] = tour[b];
+			tour[b] = t;
+		}
+	};
+	let standing = tourCost();
 	for (let pass = 0; pass < TWO_OPT_MAX_PASSES; pass++) {
 		let improved = false;
 		for (let i = 0; i < n - 1; i++) {
 			for (let j = i + 1; j < n; j++) {
-				const before = at(node(i - 1), node(i)) + (j + 1 < n ? at(node(j), node(j + 1)) : 0);
-				const after = at(node(i - 1), node(j)) + (j + 1 < n ? at(node(i), node(j + 1)) : 0);
-				if (after < before - EPS_M) {
-					for (let a = i, b = j; a < b; a++, b--) {
-						const t = tour[a];
-						tour[a] = tour[b];
-						tour[b] = t;
-					}
+				reverse(i, j);
+				const trial = tourCost();
+				if (trial < standing - EPS_M) {
+					standing = trial;
 					improved = true;
+				} else {
+					reverse(i, j);
 				}
 			}
 		}
@@ -567,6 +612,7 @@ export function routeWanderingLine(input: WanderingInput): DripNetwork | null {
 
 	const fs = freeSpaceFor(yard, {
 		cellM,
+		...(input.surfaceCross === true ? { surfaceCross: true } : {}),
 		...(input.grainWeight === undefined ? {} : { grainWeight: input.grainWeight })
 	});
 	const sourceAt = centerOf(grid, input.source.col, input.source.row);
@@ -627,7 +673,13 @@ export function routeWanderingLine(input: WanderingInput): DripNetwork | null {
 		}
 	}
 
-	const tour = wanderingTour(costs);
+	// The anchors ride along so the tour pays for its turns: two staggered rows
+	// come out serpentine — one straight pull per row — instead of the zigzag
+	// that ties them on meters and loses on the pinning.
+	const tour = wanderingTour(
+		costs,
+		Array.from({ length: n + 1 }, (_, i) => pointOf(i))
+	);
 	if (tour.length !== n) return null;
 
 	// legM[i] is the walk INTO tour[i]: from the portal for the first, from the

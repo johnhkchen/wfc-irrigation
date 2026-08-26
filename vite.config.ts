@@ -46,6 +46,14 @@ export default defineConfig({
 				extends: './vite.config.ts',
 				test: {
 					name: 'client',
+					// Headless Chromium is expensive: one browser per worker, each
+					// laying whole sample yards. Left to the default (a worker per
+					// core) the two browser projects between them can take the whole
+					// machine while the server suite is still running. Two apiece is
+					// enough to keep them from being the long pole and leaves the
+					// solvers somewhere to run.
+					maxWorkers: 2,
+					minWorkers: 1,
 					// Every `new Planner()` in a test lays a whole sample yard, and since
 					// T-018-01 it lays it in stages across many turns of the event loop.
 					// A file full of planners is a file full of solves sharing one
@@ -91,6 +99,9 @@ export default defineConfig({
 				],
 				test: {
 					name: 'storybook',
+					// Same cap as the client project, for the same reason.
+					maxWorkers: 2,
+					minWorkers: 1,
 					browser: {
 						enabled: true,
 						headless: true,

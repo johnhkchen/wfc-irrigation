@@ -70,7 +70,7 @@ export {
 	splitPasses
 } from './passes';
 export type { Pass } from './passes';
-import { diggableMask, isDiggable } from './keep-out';
+import { isLayable, layableMask } from './keep-out';
 import { elevationAt } from './terrain';
 import { nearestOnLines, networkPolylines, servingCell, tautNote, withTautMeters } from './taut';
 import { classifyTautCorners } from './bends';
@@ -84,6 +84,15 @@ export interface DripInput {
 	zoneId: string;
 	grid: GridSpec; // over the whole yard
 	passable: Uint8Array; // row-major r*cols+c; 1 = tubing may occupy
+	/**
+	 * True on a LOW-PRESSURE network whose line may cross hard standing ON
+	 * GRADE — drip tube over a walk, pinned at the edges, because nothing has
+	 * to be dug for it. The passability mask is then `layableMask` rather than
+	 * `diggableMask` (keep-out.ts), and `validateNetwork` re-asks `isLayable`
+	 * with the same answer in hand. Absent or false, everything is exactly the
+	 * trench-only world it always was: pressurized runs never set this.
+	 */
+	surfaceCross?: boolean;
 	source: { col: number; row: number };
 	/**
 	 * Cells that MUST be pipe, flagged emitter. `lph` overrides `emitterLph`
@@ -1149,10 +1158,13 @@ export function buildDripInput(
 	const grid: GridSpec = { origin: [0, 0], cellM, cols, rows };
 	const center = (c: number, r: number): Vec2 => [(c + 0.5) * cellM, (r + 0.5) * cellM];
 
-	// What may be dug is not this module's call: keep-out.ts owns it, so the
-	// house, the paving, a flagged plot and a standalone keep-out all land here
-	// as one mask.
-	const passable = diggableMask(grid, yard);
+	// What may be laid is not this module's call: keep-out.ts owns it. A drip
+	// zone's network is LOW-PRESSURE end to end, and low-pressure line crosses
+	// hard standing on grade — so the mask here is `layableMask`, which differs
+	// from the trench mask on exactly one kind of ground (unflagged paving),
+	// and the input says so (`surfaceCross`) so the validator re-asks the same
+	// oracle. The house, a flagged plot and a standalone keep-out still refuse.
+	const passable = layableMask(grid, yard);
 	const grain = yardGrainField(yard);
 
 	// Every required cell, with what it will discharge. A bed — raised or at
@@ -1179,12 +1191,17 @@ export function buildDripInput(
 		}
 	}
 
+	// The source is where the control-zone kit stands, and a kit is staked and
+	// serviced in DIRT — the line may cross hard standing on grade, the kit
+	// does not live on it. So the source is chosen on the trench mask even
+	// though the run's own mask is the layable one.
 	let srcI = -1,
 		srcD = Infinity;
 	for (let r = 0; r < rows; r++)
 		for (let c = 0; c < cols; c++) {
 			const i = r * cols + c;
 			if (!passable[i]) continue;
+			if (!isLayable(center(c, r), yard, false)) continue;
 			const d = dist(center(c, r), yard.poc);
 			if (d < srcD) {
 				srcD = d;
@@ -1201,6 +1218,7 @@ export function buildDripInput(
 		zoneId: zone.id,
 		grid,
 		passable,
+		surfaceCross: true,
 		source,
 		emitters,
 		maxBands: Math.floor(MAX_RUN_M / cellM),
@@ -1902,8 +1920,12 @@ export function validateNetwork(net: DripNetwork, input: DripInput, yard?: Yard)
 		}
 		byIdx.set(i, cell);
 		if (!input.passable[i]) v.push(`${label} sits on an impassable cell`);
-		else if (yard && !isDiggable(cellCenter(cell.col, cell.row), yard))
-			v.push(`${label} sits on ground that may not be dug`);
+		else if (yard && !isLayable(cellCenter(cell.col, cell.row), yard, input.surfaceCross === true))
+			v.push(
+				input.surfaceCross === true
+					? `${label} sits on ground no line may cross`
+					: `${label} sits on ground that may not be dug`
+			);
 		if (!Number.isInteger(cell.connections) || cell.connections < 1 || cell.connections > 15)
 			v.push(`${label} has invalid connections mask ${cell.connections}`);
 		if (!Number.isInteger(cell.band) || cell.band < 0 || cell.band > input.maxBands)
