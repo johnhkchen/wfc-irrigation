@@ -445,6 +445,16 @@ export const TRIDENT_CONFIRMED = 2;
 export const TRIDENT_ATTEMPTS = 4;
 
 /**
+ * How many rows of the lattice are offered as the spine per bearing: **3**.
+ *
+ * Taken busiest first, because a spine laid down the row the most heads stand
+ * on is the one that feeds the most of them for no pipe at all. Past the third
+ * the rows are thin, the shapes they make are all much of a muchness, and every
+ * one of them is a screen nobody reads.
+ */
+export const TRIDENT_ROWS = 3;
+
+/**
  * What one shape would cost the installer, read off the CONTINUOUS shape before
  * a cell of it is traced — the screen.
  *
@@ -484,6 +494,49 @@ function screenCostM(limbs: readonly Station[][]): number {
 	// it joins.
 	for (let i = 1; i < limbs.length; i++) cost += PASS_SETUP_COST + TEE_COST;
 	return cost;
+}
+
+/**
+ * Does this shape come within reach of everything it has to water?
+ *
+ * Asked of the CONTINUOUS shape, before a cell of it is traced, because a
+ * shape that leaves a head stranded is not a cheap shape — it is not a shape at
+ * all, and rasterizing it to find that out is the one expensive way to learn
+ * it. A branch stopped short at something nobody may dig through is exactly how
+ * this happens: the cut is legal, the shape screens cheap, and the heads on the
+ * far side of the obstruction have no pipe.
+ *
+ * A head with swing pipe has to be within its own reach; one pinned to its cell
+ * has to be on the line, to within half a cell, which is what "the traced chain
+ * runs through its cell" comes to.
+ */
+function reachesEveryone(
+	limbs: readonly Station[][],
+	terminals: readonly Terminal[],
+	cellM: number
+): boolean {
+	const legs: Array<[Vec2, Vec2]> = [];
+	for (const stations of limbs) {
+		for (let i = 1; i < stations.length; i++) legs.push([stations[i - 1].at, stations[i].at]);
+		for (const station of stations)
+			for (const branch of station.branches) {
+				let at = station.at;
+				for (const step of branch.path) {
+					legs.push([at, step]);
+					at = step;
+				}
+			}
+	}
+	// The legs joining one limb to the next are not modelled here: a shape whose
+	// only pipe near a head is the leg between two spines is a shape this screen
+	// declines, and the next one down the order gets its turn.
+	for (const t of terminals) {
+		const reach = Math.max(t.reachM, cellM / 2);
+		let best = Infinity;
+		for (const [a, b] of legs) best = Math.min(best, distToSegment(t.at, a, b));
+		if (best > reach + EPS_M) return false;
+	}
+	return true;
 }
 
 /** What one shape lays in continuous space, in plain meters. */
@@ -633,11 +686,12 @@ function tridentTree(
 				const anchors = placed.length === 0 ? [0] : placed.map((pi) => rootOf.get(pi)!);
 				for (const from of anchors) {
 					// With a borrowed approach in hand the first station is chosen by
-					// what the approach actually costs to reach it — the walk out
-					// plus whatever still has to be cut from its end — rather than by
-					// how the crow flies from the valve. Otherwise the spine is rooted
-					// at a station the approach lands nowhere near, and the jog
-					// between the two is a dogleg in the middle of the cut.
+					// how near that run already comes to it, not by how the crow
+					// flies from the valve — otherwise the spine is rooted at a
+					// station the approach lands nowhere near, and the jog between
+					// the two is a dogleg in the middle of the cut. It is the
+					// walk-and-pull the approach makes of it, so the spine is rooted
+					// where that run really arrives.
 					const line = placed.length === 0 && approach ? approach(stations[si].at) : null;
 					const m = line
 						? polylineLength(line) + dist(line[line.length - 1], stations[si].at)
@@ -942,6 +996,17 @@ export function routeTrident(input: DripInput, opts: TridentOptions = {}): DripN
 		gate: opts.gate ?? input.portals ?? null
 	};
 	const pinned = feedPoint(input, openOpts.gate);
+	// The borrowed approach, remembered per station it is asked about: every
+	// candidate shape asks for the same handful of them, and walking the run
+	// back and pulling it taut is the dearest thing in this router.
+	const walked = new Map<string, Vec2[] | null>();
+	const approachAt = opts.approach
+		? (to: Vec2): Vec2[] | null => {
+				const key = `${to[0]},${to[1]}`;
+				if (!walked.has(key)) walked.set(key, approachFrom(opts.approach!, to, yard));
+				return walked.get(key)!;
+			}
+		: null;
 	const price = (net: DripNetwork): number =>
 		installerScore(
 			net,
@@ -976,6 +1041,13 @@ export function routeTrident(input: DripInput, opts: TridentOptions = {}): DripN
 			const swung = members.filter((i) => terminals[i].reachM > 0);
 			return { u: meanAt(us, swung.length > 0 ? swung : members), members };
 		});
+		// A trident is a LATTICE shape, and this bearing has to see one. Where
+		// every terminal stands in a column of its own — four tree wells at the
+		// corners of a yard, a handful of plants scattered down a border — there
+		// is no row of anything to run a spine along and no interval for the
+		// branches to take. Screening those shapes anyway would cost a solve per
+		// zone for an answer that is always "the Steiner tree ships".
+		if (columns.length * 2 > terminals.length) continue;
 		// Where the spine may run. Through the pinned feed point FIRST wherever
 		// T-016-02 has chosen one: that is the cell the supply is brought onto
 		// this ground at, and a spine through it is a spine fed from the middle.
@@ -984,10 +1056,17 @@ export function routeTrident(input: DripInput, opts: TridentOptions = {}): DripN
 		// land a spine between two rows of heads, and buying that with real
 		// meters would be exactly what the minimally-spanning rule forbids. The
 		// bill decides, as it does everywhere else here.
-		const rows = latticeLines(vs, BRANCH_COLUMN_TOLERANCE_M).map((members) => {
-			const swung = members.filter((i) => terminals[i].reachM > 0);
-			return meanAt(vs, swung.length > 0 ? swung : members);
-		});
+		const rows = latticeLines(vs, BRANCH_COLUMN_TOLERANCE_M)
+			// The busiest rows first, and no more of them than
+			// {@link TRIDENT_ROWS}: a spine down a row two heads stand on is a
+			// spine feeding two heads for nothing, and a row with one head on it
+			// is a row the branches were going to reach anyway.
+			.sort((a, b) => b.length - a.length || vs[a[0]] - vs[b[0]])
+			.slice(0, TRIDENT_ROWS)
+			.map((members) => {
+				const swung = members.filter((i) => terminals[i].reachM > 0);
+				return meanAt(vs, swung.length > 0 ? swung : members);
+			});
 		for (const v of pinned !== null ? [acrossOf(f, pinned), ...rows] : rows) {
 			const limbs: Station[][] = [];
 			let refused = false;
@@ -999,8 +1078,9 @@ export function routeTrident(input: DripInput, opts: TridentOptions = {}): DripN
 				}
 				limbs.push(stations);
 			}
-			if (!refused && limbs.length > 0)
-				candidates.push({ bearingDeg, limbs, estM: screenCostM(limbs) });
+			if (refused || limbs.length === 0) continue;
+			if (!reachesEveryone(limbs, terminals, cellM)) continue;
+			candidates.push({ bearingDeg, limbs, estM: screenCostM(limbs) });
 		}
 	}
 	// Cheapest shape first, ties in the order they were generated — which puts
@@ -1017,12 +1097,7 @@ export function routeTrident(input: DripInput, opts: TridentOptions = {}): DripN
 		if (laidCount >= TRIDENT_CONFIRMED || tried >= TRIDENT_ATTEMPTS) break;
 		tried++;
 		const { bearingDeg, limbs } = candidates[i];
-		const tree = tridentTree(
-			fs,
-			sourceAnchor,
-			limbs,
-			opts.approach ? (to) => approachFrom(opts.approach!, to, yard) : null
-		);
+		const tree = tridentTree(fs, sourceAnchor, limbs, approachAt);
 		if (!tree) continue;
 		const branches = limbs.reduce(
 			(sum, stations) => sum + stations.reduce((n, st) => n + st.branches.length, 0),

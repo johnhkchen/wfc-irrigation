@@ -342,26 +342,37 @@ describe('wired into the plan', () => {
 		// note quotes out loud. Madrona and crescent print no such note, which
 		// is why they do not move.
 		//
+		// Repointed on T-024-02, and all four moved. `installerScore` could see
+		// the setups from T-024-01, and this ticket generates the shape those
+		// setups are cheap in: every trenched lateral and drip spine is now laid
+		// twice, once as the free-space Steiner tree and once as a TRIDENT — one
+		// spine down the grain of the ground with straight branches square off it
+		// (trident.ts) — and the cheaper install ships. On the sample yard two of
+		// the front lawn's three valves change shape; on Madrona and crescent the
+		// shapes mostly hold and what moves is the `best of two shapes:` line
+		// every lateral now carries, plus the trench ledger under whatever did
+		// move.
+		//
 		// They are still a byte-for-byte pin. A change that moves one of these
 		// without meaning to has moved a plan, and that is what this says.
 		{
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: '795bc8de32d5376c19622a81d773b1d5'
+			plan: '54a23aad0894f0bb15bcc6d74399c600'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: '74072a401ffaadf11fcac7a3c72dbe0a' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'ed9f5a922e095b88003dc6952776f98d' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
 			zones: madronaZones,
-			plan: 'd9ee5119265db5f3aebda4504040b801'
+			plan: 'a77edd0449926f90f1e404e46b82980e'
 		},
 		{
 			name: 'crescent',
 			yard: crescentYard(),
 			zones: crescentZones(),
-			plan: '42eb1c87bdfa729b9f0394045be007df'
+			plan: '0fb5ad030f19bbb44ea9f8d76c533c6f'
 		}
 	];
 

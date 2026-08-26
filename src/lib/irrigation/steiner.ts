@@ -55,7 +55,7 @@
 import { frictionLossKPa } from './hydraulic-audit';
 import type { PortalGate } from './portals';
 import { crossesOnce, gateAllows, withoutGate } from './portals';
-import { networkPolylines, withTautMeters } from './taut';
+import { networkPolylines, selfParallelStretches, withTautMeters } from './taut';
 import { networkRiskM, riskExtraM, riskNote, withoutRisk, worstRiskDisk } from './risk';
 import type { RiskDisk } from './risk';
 import { routeOpen } from './open-tree';
@@ -1536,14 +1536,24 @@ function bestOfShapes(
 		};
 	}
 	const tridentScore = price(trident);
+	// A shape that runs beside itself is a shape nobody digs, however it prices.
+	// `PARALLEL_RUN_PENALTY` charges by the PAIR OF CELLS and a constructed
+	// layout can lay a long branch a cell off the spine for a handful of them —
+	// so the stretch itself is the check, and the standing run is the bar: the
+	// trident may not double back on itself any further than the tree it is
+	// trying to beat already does.
+	const worstM = (net: DripNetwork): number => selfParallelStretches(net, { yard })[0]?.meters ?? 0;
+	const doublesBack = worstM(trident) > Math.max(worstM(steinerNet), 1e-9) + 1e-9;
 	const tied =
 		Math.abs(tridentScore - steinerScore) <=
 		SHAPE_TIE_BAND * Math.min(tridentScore, steinerScore) + 1e-9;
 	const steinerCov = teeSpacingCov(steinerNet, yard);
 	const tridentCov = teeSpacingCov(trident, yard);
-	const tridentWins = tied
-		? tridentCov !== null && (steinerCov === null || tridentCov < steinerCov - 1e-9)
-		: tridentScore < steinerScore - 1e-9;
+	const tridentWins =
+		!doublesBack &&
+		(tied
+			? tridentCov !== null && (steinerCov === null || tridentCov < steinerCov - 1e-9)
+			: tridentScore < steinerScore - 1e-9);
 	const winner = tridentWins ? trident : steinerNet;
 	const said =
 		`best of two shapes, priced the way they get installed with every trench setup on the ` +
@@ -1554,15 +1564,19 @@ function bestOfShapes(
 		cov === null ? 'too few tees to compare' : cov.toFixed(3);
 	const notes = [
 		said,
-		tied
-			? `within ${(SHAPE_TIE_BAND * 100).toFixed(0)}% of equal cost, so the T-021-02 ruling ` +
-				`settles it as a tie-break and nothing more — the evener tee spacing ships: ` +
-				`Steiner ${covSaid(steinerCov)} against trident ${covSaid(tridentCov)}`
-			: `not a tie — ${(SHAPE_TIE_BAND * 100).toFixed(0)}% apart is ` +
-				`${(SHAPE_TIE_BAND * Math.min(tridentScore, steinerScore)).toFixed(2)} here and these ` +
-				`two are ${Math.abs(tridentScore - steinerScore).toFixed(2)} apart, so the bill ` +
-				`decides and the tee spacing is information only (Steiner ${covSaid(steinerCov)}, ` +
-				`trident ${covSaid(tridentCov)})`
+		doublesBack
+			? `the trident runs beside itself for ${worstM(trident).toFixed(2)} m against this run's ` +
+				`${worstM(steinerNet).toFixed(2)} m, and two trenches a cell apart is one trench ` +
+				`nobody wanted — so it does not ship whatever it prices`
+			: tied
+				? `within ${(SHAPE_TIE_BAND * 100).toFixed(0)}% of equal cost, so the T-021-02 ruling ` +
+					`settles it as a tie-break and nothing more — the evener tee spacing ships: ` +
+					`Steiner ${covSaid(steinerCov)} against trident ${covSaid(tridentCov)}`
+				: `not a tie — ${(SHAPE_TIE_BAND * 100).toFixed(0)}% apart is ` +
+					`${(SHAPE_TIE_BAND * Math.min(tridentScore, steinerScore)).toFixed(2)} here and these ` +
+					`two are ${Math.abs(tridentScore - steinerScore).toFixed(2)} apart, so the bill ` +
+					`decides and the tee spacing is information only (Steiner ${covSaid(steinerCov)}, ` +
+					`trident ${covSaid(tridentCov)})`
 	];
 	return { net: winner, notes };
 }

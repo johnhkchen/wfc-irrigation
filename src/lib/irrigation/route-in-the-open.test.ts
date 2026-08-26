@@ -343,6 +343,14 @@ describe('the yards still plan', () => {
 		expect(bed.notes.find((n) => n.startsWith('router: '))).toContain('header-and-strips');
 		const control = buildPlan(sampleYard, [...sampleZones], { seed: SEED, openRoute: false });
 		const was = control.dripNets.find((n) => n.zoneId === 'z-bed')!;
-		expect(JSON.stringify(bed.cells)).toBe(JSON.stringify(was.cells));
+		// The FIELD, and not the tail that feeds it. Turning the open plan off
+		// turns the trident off with it (T-024-02, steiner.ts) — both are planned
+		// in the same continuous space — so the yard's laterals move in the
+		// control, the trench ledger under the bed moves with them, and the two
+		// or three cells of inlet that drop into it move too. The strips
+		// themselves are the solver's own answer and are untouched by any of it.
+		const field = (net: typeof bed): string =>
+			JSON.stringify(net.cells.filter((cell) => cell.emitter));
+		expect(field(bed)).toBe(field(was));
 	});
 });

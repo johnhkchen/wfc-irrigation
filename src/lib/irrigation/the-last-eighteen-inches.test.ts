@@ -139,7 +139,12 @@ describe('a row of heads that will not sit still', () => {
 	});
 
 	it('and the same row, plumbed to each head in turn, zigzags', () => {
-		const control = laid({ swing: false });
+		// The control is the run as it was laid before T-023-01, and nothing
+		// else: the trident (T-024-02) is off in it, because a spine with
+		// straight branches lays this row flat whether or not its heads have
+		// swing pipe — leaving it on would have this measure the second change
+		// rather than the one it is about.
+		const control = laid({ swing: false, trident: false });
 		expect(control.net).not.toBeNull();
 		const lines = networkPolylines(control.net!, yard);
 		expect(turns(lines), 'corners in the control run').toBeGreaterThanOrEqual(4);
