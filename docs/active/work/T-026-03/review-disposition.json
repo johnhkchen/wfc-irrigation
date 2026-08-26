@@ -1,0 +1,7 @@
+{
+  "disposition": "note",
+  "reason": null,
+  "criterion_quote": "every lateral carries `routes` (planned in the open or constructed — the corridor-taut fallback ships nowhere on these yards)",
+  "evidence_citation": "src/lib/irrigation/one-trench-many-pipes.test.ts",
+  "summary": "Two of the eight laterals on these yards carry routes; for the other six there is no shape-carrying candidate at all, because routeOpen comes back null and both constructed shapes decline that ground for reasons that have nothing to do with trench sharing."
+}
