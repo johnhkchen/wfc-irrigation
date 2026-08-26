@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { GridSpec, Vec2 } from './types';
 import { withoutGate } from './portals';
 import { withoutRisk } from './risk';
-import { dist, pointInRing, rectRing, ringCentroid } from './geometry';
+import { dist, distToRing, pointInRing, rectRing, ringCentroid } from './geometry';
+import { SURFACE_CROSS_REACH_M, isLayable } from './keep-out';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { hillyYard, hillyZones } from './fixtures/hilly-yard';
 import { elevationAt, makeTerrain } from './terrain';
@@ -477,7 +478,11 @@ describe('validateNetwork against the ground itself', () => {
 		]);
 		const complaints = validateNetwork(net!, input, closedYard);
 		expect(complaints.length).toBeGreaterThan(0);
-		expect(complaints.every((c) => c.includes('may not be dug'))).toBe(true);
+		// The wording moved with the mask this session: a drip input carries
+		// `surfaceCross`, so the oracle is `isLayable` and the complaint is about
+		// ground no LINE may cross rather than ground no trench may open. A
+		// standalone keep-out ring refuses both (keep-out.ts).
+		expect(complaints.every((c) => c.includes('no line may cross'))).toBe(true);
 	});
 
 	it('rejects a cell tampered onto ground the mask already forbade', () => {
@@ -514,40 +519,78 @@ describe('validateNetwork against the ground itself', () => {
 	});
 });
 
-describe('the sample yard is untouched by the keep-out model', () => {
-	it('masks exactly what the old kind-only rule masked', () => {
-		const zone = sampleZones.find((z) => z.id === 'z-trees')!;
-		const input = buildDripInput(zone, sampleYard, { seed: 1 });
+describe('the sample yard’s drip mask, now a line may cross the paving', () => {
+	/** The mask as it was before this session: hard standing by kind, full stop. */
+	function oldKindOnlyMask(input: DripInput): Uint8Array {
 		const { cols, rows, cellM } = input.grid;
 		const solid = sampleYard.plots.filter((p) => p.kind === 'structure' || p.kind === 'paving');
-		expect(sampleYard.plots.some((p) => p.keepOut)).toBe(false);
-		expect(sampleYard.keepOuts).toBeUndefined();
+		const mask = new Uint8Array(cols * rows);
 		for (let r = 0; r < rows; r++)
 			for (let c = 0; c < cols; c++) {
 				const p: Vec2 = [(c + 0.5) * cellM, (r + 0.5) * cellM];
-				const old = solid.some((s) => pointInRing(p, s.ring)) ? 0 : 1;
-				expect(input.passable[r * cols + c], `cell (${c},${r})`).toBe(old);
+				mask[r * cols + c] = solid.some((s) => pointInRing(p, s.ring)) ? 0 : 1;
 			}
+		return mask;
+	}
+
+	it('masks the old kind-only rule, less the paving a line may cross', () => {
+		const zone = sampleZones.find((z) => z.id === 'z-trees')!;
+		const input = buildDripInput(zone, sampleYard, { seed: 1 });
+		const { cols, rows, cellM } = input.grid;
+		expect(sampleYard.plots.some((p) => p.keepOut)).toBe(false);
+		expect(sampleYard.keepOuts).toBeUndefined();
+		// Moved this session: a drip zone's mask is `layableMask`, not
+		// `diggableMask`. It is the same mask everywhere except inside unflagged
+		// paving, where a low-pressure line lies ON GRADE out to
+		// SURFACE_CROSS_REACH_M from the slab's own edge (keep-out.ts).
+		expect(input.surfaceCross).toBe(true);
+		const old = oldKindOnlyMask(input);
+		let opened = 0;
+		for (let r = 0; r < rows; r++)
+			for (let c = 0; c < cols; c++) {
+				const i = r * cols + c;
+				const p: Vec2 = [(c + 0.5) * cellM, (r + 0.5) * cellM];
+				expect(input.passable[i], `cell (${c},${r})`).toBe(isLayable(p, sampleYard, true) ? 1 : 0);
+				if (input.passable[i] === old[i]) continue;
+				opened++;
+				// Every cell the two disagree about is paving, and near its edge.
+				const slab = sampleYard.plots.find(
+					(plot) => plot.kind === 'paving' && pointInRing(p, plot.ring)
+				);
+				expect(slab, `cell (${c},${r})`).toBeDefined();
+				expect(distToRing(p, slab!.ring), `cell (${c},${r})`).toBeLessThanOrEqual(
+					SURFACE_CROSS_REACH_M
+				);
+				expect(input.passable[i], `cell (${c},${r})`).toBe(1);
+			}
+		expect(opened).toBeGreaterThan(0);
+		// And the house is still the house: nothing lies through a wall.
+		for (const wall of sampleYard.plots.filter((plot) => plot.kind === 'structure'))
+			for (let r = 0; r < rows; r++)
+				for (let c = 0; c < cols; c++) {
+					const p: Vec2 = [(c + 0.5) * cellM, (r + 0.5) * cellM];
+					if (pointInRing(p, wall.ring)) expect(input.passable[r * cols + c]).toBe(0);
+				}
 	});
 
-	it('solves seed 1 to the same network as the old mask did', { timeout: 30_000 }, () => {
+	it('solves seed 1 to a shorter network than the old mask could', { timeout: 30_000 }, () => {
 		const zone = sampleZones.find((z) => z.id === 'z-trees')!;
 		const input = buildDripInput(zone, sampleYard, { seed: 1 });
 
 		// The control: the identical input with its mask rebuilt the old way.
-		const control: DripInput = { ...input, passable: new Uint8Array(input.passable) };
-		const { cols, rows, cellM } = control.grid;
-		const solid = sampleYard.plots.filter((p) => p.kind === 'structure' || p.kind === 'paving');
-		for (let r = 0; r < rows; r++)
-			for (let c = 0; c < cols; c++) {
-				const p: Vec2 = [(c + 0.5) * cellM, (r + 0.5) * cellM];
-				control.passable[r * cols + c] = solid.some((s) => pointInRing(p, s.ring)) ? 0 : 1;
-			}
+		const control: DripInput = { ...input, passable: oldKindOnlyMask(input) };
 
 		const net = solveDrip(input);
+		const oldWay = solveDrip(control);
 		expect(net).not.toBeNull();
-		expect(net).toEqual(solveDrip(control));
+		expect(oldWay).not.toBeNull();
+		// Moved this session: with the paving crossable the solver has ground the
+		// old mask refused it, so the two no longer agree — and the extra ground
+		// is only ever ground, so the new answer can never be the dearer one.
+		expect(net).not.toEqual(oldWay);
+		expect(net!.tubingM).toBeLessThanOrEqual(oldWay!.tubingM);
 		expect(validateNetwork(net!, input, sampleYard)).toEqual([]);
+		expect(validateNetwork(oldWay!, control, sampleYard)).toEqual([]);
 	});
 });
 
@@ -797,9 +840,16 @@ describe('adaptive sampling against the Steiner bound', () => {
 	it('spends more than the sample floor when the first samples run fat', () => {
 		// The fence bed cannot reach the bound, so the loop runs the budget out
 		// rather than stopping at the six-sample floor.
-		const input = fenceBedInput(7, { maxAttempts: 24 });
+		//
+		// The budget moved from 24 to 48 this session: the drip mask is
+		// `layableMask` now, the bed's working region grew by the paving a line
+		// may cross, and a wider region is a harder collapse — the sampler needs
+		// more than thirty attempts to land even its first sample here, and with
+		// no sample at all `solveDrip` has nothing to ship and answers null.
+		const input = fenceBedInput(7, { maxAttempts: 48 });
 		const net = solveDrip(input)!;
-		expect(net.attempts).toBe(24);
+		expect(net).not.toBeNull();
+		expect(net.attempts).toBe(48);
 		expect(net.notes.some((n) => n.includes('budget spent above the bound'))).toBe(true);
 	});
 
