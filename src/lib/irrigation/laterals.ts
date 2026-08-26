@@ -46,9 +46,11 @@ import type {
 	Hydrozone,
 	SprinklerHead,
 	SprinklerLayout,
+	Vec2,
 	Yard
 } from './types';
-import type { DripSystem, PipeClass } from './components';
+import type { DripSystem, PipeClass, SwingConnection } from './components';
+import { SWING_PIPE_MAX_M } from './components';
 import type { DripInput } from './wfc';
 import type { Station } from './stations';
 import type { Manifold } from './manifold';
@@ -63,6 +65,7 @@ import { tapPressureKPa } from './supply';
 import { materialize } from './materialize';
 import type { Profiler } from './profile';
 import { dist } from './geometry';
+import { nearestOnLines, networkPolylines, servingCell } from './taut';
 import { TRENCH_CELL_M, cellCenter, nearestDiggableCell, trenchGrid, valveBoxOf } from './manifold';
 
 /** Liters/hour in one liter/minute — heads are labeled Lpm, the solver reads Lph. */
@@ -107,9 +110,11 @@ export interface LateralHead {
 	col: number;
 	row: number;
 	/**
-	 * How far that cell's center is from the head itself, meters — the riser's
-	 * reach. Ordinarily under a cell; larger only where the head stands on
-	 * ground that may not be dug and the pipe had to stop short.
+	 * How far the pipe really passes from the head, meters — the length of
+	 * swing pipe between the two ({@link SWING_PIPE_MAX_M}). Measured on the
+	 * run as it is LAID once there is one, and off the feeding cell's center
+	 * before that. Larger than the swing's own ceiling only where the head
+	 * stands on ground that may not be dug and the pipe had to stop short.
 	 */
 	offsetM: number;
 	/** True when the head's own cell was un-diggable and the feed moved. */
@@ -130,6 +135,13 @@ export interface LateralNetwork {
 	heads: LateralHead[];
 	/** The solved run, or null when no route reaches every head. */
 	net: DripNetwork | null;
+	/**
+	 * The last eighteen inches, one per head (T-023-01): where the lateral
+	 * passes, where the head stands, and the flexible swing pipe between them.
+	 * Empty where the run would not solve. Never pipe to buy by the meter and
+	 * never ground to open — see components.ts `SWING_ASSEMBLY`.
+	 */
+	swings: SwingConnection[];
 	/** What a person should know about this run, in plain words. */
 	notes: string[];
 }
@@ -184,6 +196,18 @@ export interface LateralOptions {
 	 * covers its whole zone.
 	 */
 	zones?: readonly Hydrozone[];
+	/**
+	 * Whether a head is reached through its SWING PIPE (T-023-01, default true
+	 * — the shipping behavior): the run satisfies a head by passing within
+	 * {@link SWING_PIPE_MAX_M} of it rather than by bending to touch it, so a
+	 * trunk holds its line past a row of slightly offset heads.
+	 *
+	 * Only a test standing up the pre-T-023-01 control, where every head bent
+	 * the trunk to itself, has any business turning this off. Routing only: no
+	 * hard rule and no validator reads it, and the swing assemblies are counted
+	 * either way — they are how a head is plumbed, not how it is routed to.
+	 */
+	swing?: boolean;
 	/**
 	 * Whether a run is held to ONE way into each piece of the ground it waters
 	 * (portals.ts, default true — the shipping behavior).
@@ -301,20 +325,35 @@ export function buildLateralInput(
 	const passable = diggableMask(grid, yard);
 
 	// feedCells keeps the station's own head order, so the two lists zip.
-	const lphAt = new Map<number, number>();
+	const atCell = new Map<number, { lph: number; heads: SprinklerHead[] }>();
 	feedCells(station, grid, passable).forEach((feed, k) => {
 		const i = feed.row * grid.cols + feed.col;
-		lphAt.set(i, (lphAt.get(i) ?? 0) + station.heads[k].flowLpm * LPH_PER_LPM);
+		const seen = atCell.get(i) ?? { lph: 0, heads: [] };
+		seen.lph += station.heads[k].flowLpm * LPH_PER_LPM;
+		seen.heads.push(station.heads[k]);
+		atCell.set(i, seen);
 	});
 
+	// The last eighteen inches (T-023-01): a head is REACHED, not plumbed to.
+	// The terminal it stands for is a disk of swing pipe around where it really
+	// stands, so a trunk can hold its line past a row of heads a hand's width
+	// either side of it instead of bending to touch each one. A cell holding two
+	// heads is left as a plain cell — that is one tee with two risers, and there
+	// is no single point to aim a disk at.
+	const relax = opts.swing !== false;
 	const input: DripInput = {
 		zoneId: station.id,
 		grid,
 		passable,
 		source: valveCell(grid, passable, yard, station.id, opts.manifold),
-		emitters: [...lphAt.keys()]
+		emitters: [...atCell.keys()]
 			.sort((a, b) => a - b)
-			.map((i) => ({ col: i % grid.cols, row: (i / grid.cols) | 0, lph: lphAt.get(i)! })),
+			.map((i) => {
+				const seen = atCell.get(i)!;
+				const cell = { col: i % grid.cols, row: (i / grid.cols) | 0, lph: seen.lph };
+				if (!relax || seen.heads.length !== 1) return cell;
+				return { ...cell, at: seen.heads[0].at, reachM: SWING_PIPE_MAX_M };
+			}),
 		maxBands: Math.floor((opts.maxRunM ?? LATERAL_MAX_RUN_M) / cellM),
 		emitterLph: 0
 	};
@@ -433,7 +472,7 @@ function routeOne(
 
 	if (station.heads.length === 0) {
 		notes.push(`Valve ${station.id} has no heads on it, so there is nothing to run pipe to.`);
-		return { stationId: station.id, zoneId: station.zoneId, heads, net: null, notes };
+		return { stationId: station.id, zoneId: station.zoneId, heads, net: null, swings: [], notes };
 	}
 
 	// The input carries the one way in this station's ground is crossed at
@@ -468,7 +507,70 @@ function routeOne(
 		net = choice.net;
 		notes.push(...choice.notes);
 	}
-	return { stationId: station.id, zoneId: station.zoneId, heads, net, notes };
+
+	// The run is laid, so now the last eighteen inches can be measured on the
+	// pipe as it really lies rather than on the cell the router stepped through.
+	const closed = net ? closeTheGap(station, heads, net, yard) : { heads, swings: [] };
+	return {
+		stationId: station.id,
+		zoneId: station.zoneId,
+		heads: closed.heads,
+		net,
+		swings: closed.swings,
+		notes
+	};
+}
+
+/**
+ * Close the gap between the laid run and every head on it: the swing assembly.
+ *
+ * The take-off is the point of the run's own polyline that passes closest to
+ * the head — which is where a person cutting a tee into 19 mm poly would
+ * actually cut one — and the cell that point falls in is the cell that feeds
+ * the head, which is what the remediation ladder and the pressure walk read.
+ * Where the run somehow never gets a cell of its own near the head, the feed
+ * cell the router was handed stands, and the swing is measured to it; that
+ * length is what {@link SWING_PIPE_MAX_M} is checked against.
+ */
+function closeTheGap(
+	station: LateralStation,
+	pre: readonly LateralHead[],
+	net: DripNetwork,
+	yard: Yard
+): { heads: LateralHead[]; swings: SwingConnection[] } {
+	const lines = networkPolylines(net, yard);
+	const { cols } = net.grid;
+	const flagged = new Set(net.cells.filter((c) => c.emitter).map((c) => c.row * cols + c.col));
+	const heads: LateralHead[] = [];
+	const swings: SwingConnection[] = [];
+	pre.forEach((feed, k) => {
+		const head = station.heads[k];
+		const near = nearestOnLines(lines, head.at);
+		let { col, row } = feed;
+		let from = cellCenter(net.grid, col, row);
+		let lengthM = feed.offsetM;
+		if (near) {
+			// The take-off is where the pipe really passes closest, whether the
+			// run was relaxed or plumbed straight to the cell — that is where a
+			// person cuts the tee, and it is the length they cut the swing pipe to.
+			from = near.at;
+			lengthM = near.distM;
+		}
+		// The CELL, though, is the one the network says serves this head, and a
+		// run that came all the way to the head's own cell has already answered
+		// that. Only a run that stopped short is asked where it passes closest —
+		// the same reading of the reach `validateNetwork` makes.
+		if (!flagged.has(row * cols + col) && near) {
+			const cell = servingCell(net, near.at);
+			if (cell) {
+				col = cell.col;
+				row = cell.row;
+			}
+		}
+		heads.push({ ...feed, col, row, offsetM: lengthM });
+		swings.push({ headId: head.id, from, to: head.at, lengthM });
+	});
+	return { heads, swings };
 }
 
 /**
@@ -487,10 +589,22 @@ export function materializeLaterals(
 	const { net } = lateral;
 	if (!net) throw new Error(`station ${lateral.stationId} has no routed lateral to materialize`);
 
+	// Where each head really stands, by the cell that feeds it — so the head
+	// glyph is drawn on the head rather than in the middle of the cell its
+	// swing pipe reaches across. A cell feeding two heads has no single place
+	// to stand, so it keeps the cell center, which is where its tee goes.
+	const { cols } = net.grid;
+	const standing = new Map<number, Vec2 | null>();
+	for (const feed of lateral.heads) {
+		const i = feed.row * cols + feed.col;
+		const head = headAt(lateral, feed.headId);
+		standing.set(i, standing.has(i) ? null : (head ?? null));
+	}
+
 	// The station is not a hydrozone and has no plots of its own; materialize()
 	// only reads `zone` to decide device kinds, and `deviceAt` has already
 	// decided them, so an empty plot list is the honest thing to hand it.
-	return materialize(
+	const system = materialize(
 		net,
 		{
 			id: lateral.stationId,
@@ -503,11 +617,27 @@ export function materializeLaterals(
 		undefined,
 		{
 			runClass: LATERAL_PIPE_CLASS,
-			deviceAt: (cell: DripCell) => ({
-				kind: 'sprinkler-head',
-				flowLph: cell.emitterLph ?? net.emitterLph
-			}),
+			deviceAt: (cell: DripCell) => {
+				const stands = standing.get(cell.row * cols + cell.col) ?? null;
+				return {
+					kind: 'sprinkler-head' as const,
+					flowLph: cell.emitterLph ?? net.emitterLph,
+					...(stands ? { at: stands } : {})
+				};
+			},
 			...(profiler ? { profiler } : {})
 		}
 	);
+
+	// The last eighteen inches ride along on the system, because that is where
+	// the parts list and the drawing read them. They are NOT segments: a swing
+	// is a kit somebody buys and bends by hand, never meters off the roll and
+	// never a meter of trench.
+	return { ...system, swings: lateral.swings.map((swing) => ({ ...swing })) };
+}
+
+/** Where one head of a routed station stands, or null when the layout lost it. */
+function headAt(lateral: LateralNetwork, headId: string): Vec2 | null {
+	const swing = lateral.swings.find((s) => s.headId === headId);
+	return swing ? swing.to : null;
 }

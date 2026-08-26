@@ -100,7 +100,10 @@ export interface MaterializeOptions {
 	 * a sprinkler head gets on the end of a lateral without materialization
 	 * having to know what a head is.
 	 */
-	deviceAt?: (cell: DripCell, at: Vec2) => { kind: DeviceKind; flowLph: number } | 'none' | null;
+	deviceAt?: (
+		cell: DripCell,
+		at: Vec2
+	) => { kind: DeviceKind; flowLph: number; at?: Vec2 } | 'none' | null;
 	/**
 	 * Where the time goes (profile.ts). Materializing is where the taut pass
 	 * runs, and the taut pass is the expensive half — so a caller that is
@@ -382,7 +385,12 @@ export function materialize(
 		// already stops at the plant, which is the whole reason that layout buys
 		// no fittings.
 		let parent = host;
-		let pos = at;
+		// Where the device really stands. Ordinarily the middle of its cell,
+		// which is as much as the grid knows; a caller holding the real position
+		// — a sprinkler head, standing wherever heads.ts put it and reached
+		// across its swing pipe (T-023-01) — says so, and the plan draws the head
+		// where it is rather than where the raster rounded it to.
+		let pos = override?.at ?? at;
 		if (kind === 'emitter-pc' && !wandering) {
 			const stubDir = stubDirection(cell, parentDirOf(cell));
 			pos = [at[0] + DC[stubDir] * FEEDER_STUB_M, at[1] + DR[stubDir] * FEEDER_STUB_M];
