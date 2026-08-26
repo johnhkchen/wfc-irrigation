@@ -259,6 +259,62 @@ export function networkPolylines(net: DripNetwork, yard?: Yard): Vec2[][] {
 }
 
 /**
+ * Which cell of a network serves a point standing off its pipe — the cell a
+ * relaxed terminal is tapped in (T-023-01).
+ *
+ * The polyline a run really lays is continuous; the chain of cells carrying it
+ * is not. A leg run diagonally passes through corners the 4-connected chain
+ * steps around, so the cell a take-off point falls in is not always a cell of
+ * the run. The cell that IS is the nearest one the network has, and it is never
+ * more than a cell away.
+ *
+ * One rule, in one place, because three readers need the same answer: the
+ * router deciding which cell to flag, the validator checking it did, and the
+ * parts list measuring the swing pipe from it. Ties go to the earlier cell, so
+ * the answer is the same answer twice.
+ */
+export function servingCell(net: DripNetwork, at: Vec2): DripCell | null {
+	const { cellM, origin } = net.grid;
+	const reach = 1.5 * cellM;
+	let best: DripCell | null = null;
+	let bestD = Infinity;
+	for (const cell of net.cells) {
+		const cx = origin[0] + (cell.col + 0.5) * cellM;
+		const cy = origin[1] + (cell.row + 0.5) * cellM;
+		if (Math.abs(cx - at[0]) > reach || Math.abs(cy - at[1]) > reach) continue;
+		const d = Math.hypot(cx - at[0], cy - at[1]);
+		if (d < bestD - 1e-12) {
+			bestD = d;
+			best = cell;
+		}
+	}
+	return best;
+}
+
+/** The point of a laid run nearest `p`, and how far off it is — the swing pipe. */
+export function nearestOnLines(
+	lines: readonly Vec2[][],
+	p: Vec2
+): { at: Vec2; distM: number } | null {
+	let best: { at: Vec2; distM: number } | null = null;
+	for (const line of lines) {
+		for (let i = 1; i < line.length; i++) {
+			const a = line[i - 1];
+			const b = line[i];
+			const abx = b[0] - a[0];
+			const aby = b[1] - a[1];
+			const l2 = abx * abx + aby * aby;
+			const t =
+				l2 < 1e-18 ? 0 : Math.min(1, Math.max(0, ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / l2));
+			const at: Vec2 = [a[0] + abx * t, a[1] + aby * t];
+			const distM = dist(at, p);
+			if (!best || distM < best.distM - 1e-12) best = { at, distM };
+		}
+	}
+	return best;
+}
+
+/**
  * What a whole network really lays, in taut Euclidean meters.
  *
  * This is the number the bill of materials and {@link installerScore} price —

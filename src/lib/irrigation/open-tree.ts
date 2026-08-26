@@ -44,6 +44,8 @@ import {
 	relaxJunction
 } from './freespace';
 import type { FreeSpace } from './freespace';
+import { TWIST_COST } from './grain';
+import { nearestOnLines, networkPolylines, servingCell } from './taut';
 import { E, N, S, W } from './types';
 import type { DripCell, DripNetwork, DripRoute, GridSpec, Vec2, Yard } from './types';
 import type { PortalGate } from './portals';
@@ -93,6 +95,15 @@ export interface OpenNode {
 	costM: number;
 	/** True where this point is something the run must reach, not a junction. */
 	terminal: boolean;
+	/**
+	 * The point this node exists to reach, where the pipe is allowed to stop
+	 * SHORT of it — a sprinkler head, with `reachM` of flexible swing pipe
+	 * between the two (components.ts `SWING_PIPE_MAX_M`, T-023-01). Absent
+	 * everywhere else, and then `at` IS what the run had to reach.
+	 */
+	aim?: Vec2;
+	/** How far short of {@link aim} the pipe may stop, meters. */
+	reachM?: number;
 }
 
 /** A supply tree as it was planned: points, runs between them, nothing rasterized. */
@@ -165,13 +176,33 @@ function attachPoints(tree: OpenTree, target: Vec2): Attach[] {
 	return out;
 }
 
-/** The cheapest way to hang `target` off the tree, or null when nothing reaches it. */
+/**
+ * The cheapest way to hang `target` off the tree, or null when nothing reaches
+ * it.
+ *
+ * `twistM` is what a degree of BEND at the attachment costs, in meters
+ * ({@link TWIST_COST}). Carrying an existing run on round a corner is a bend
+ * somebody makes; teeing into the middle of one is a fitting somebody cuts, and
+ * a fitting is not a bend — so only the first is charged. At zero this is the
+ * plain meters-only pick that shipped before T-023-01, which is what every run
+ * without a flexible tail still gets.
+ *
+ * It matters because the relaxation makes chaining look cheap: with a head
+ * reachable from anywhere within a swing's length, extending the last leaf to
+ * the next head is nearly always a meter or two under teeing off the trunk —
+ * and a yard of that is a snake that wanders out and back rather than a comb.
+ * Priced with the bend in it, the comb wins again, which is the answer an
+ * installer would give.
+ */
 function bestAttach(
 	fs: FreeSpace,
 	tree: OpenTree,
-	target: Vec2
+	target: Vec2,
+	twistM = 0,
+	reachM = 0
 ): { attach: Attach; costM: number } | null {
 	const candidates = attachPoints(tree, target);
+	const kids = twistM > 0 ? kidsOf(tree) : null;
 	// Straight-line distance is a floor on what a free-space run can cost (the
 	// edge-following discount is the most any meter can be marked down by), so
 	// candidates are tried nearest-first and the search stops once even a
@@ -182,15 +213,102 @@ function bestAttach(
 	let best: { attach: Attach; costM: number } | null = null;
 	for (const { attach, straightM } of order) {
 		if (best && straightM * EDGE_FOLLOW_FACTOR >= best.costM - EPS_M) break;
-		const costM = freeCost(fs, attach.at, target);
-		if (!Number.isFinite(costM)) continue;
+		const legM = freeCost(fs, attach.at, target);
+		if (!Number.isFinite(legM)) continue;
+		const costM = legM + (kids ? twistM * bendAt(tree, kids, attach, target, reachM) : 0);
 		if (!best || costM < best.costM - EPS_M) best = { attach, costM };
 	}
 	return best;
 }
 
+/**
+ * The point `reachM` meters back along `points` from its far end, and the
+ * polyline trimmed to it. Null where the whole path is already inside the
+ * reach — the run never has to be laid at all.
+ *
+ * This is what a relaxed terminal actually costs: the pipe stops here and the
+ * flexible tail covers the rest, so trimming the tail off the planned run is
+ * literally the arithmetic.
+ */
+function trimTail(points: readonly Vec2[], reachM: number): Vec2[] | null {
+	let left = reachM;
+	for (let i = points.length - 1; i > 0; i--) {
+		const legM = dist(points[i - 1], points[i]);
+		if (legM < left - EPS_M) {
+			left -= legM;
+			continue;
+		}
+		// The stopping point falls on this leg (or exactly on its far vertex).
+		const t = legM > EPS_M ? left / legM : 0;
+		const at: Vec2 = latticePoint([
+			points[i][0] + (points[i - 1][0] - points[i][0]) * t,
+			points[i][1] + (points[i - 1][1] - points[i][1]) * t
+		]);
+		const kept = points.slice(0, i).map((q) => [q[0], q[1]] as Vec2);
+		if (kept.length === 0 || dist(kept[kept.length - 1], at) > EPS_M) kept.push(at);
+		return kept.length >= 2 ? kept : null;
+	}
+	return null; // the whole run is inside the reach: nothing to lay
+}
+
+/** How close the tree's laid pipe comes to `p`, meters. */
+function treeDistanceTo(tree: OpenTree, p: Vec2): number {
+	let best = Infinity;
+	for (const node of tree.nodes) {
+		if (node.parent < 0) {
+			best = Math.min(best, dist(node.at, p));
+			continue;
+		}
+		for (let i = 1; i < node.path.length; i++)
+			best = Math.min(best, distToSegment(p, node.path[i - 1], node.path[i]));
+	}
+	return best;
+}
+
+/**
+ * How far the pipe would BEND at an attachment that the flexible tail cannot
+ * take out again, degrees.
+ *
+ * Only where the new run carries an existing one on: a leaf whose run simply
+ * continues. Anywhere else the join is a tee or a cross, which is a fitting
+ * rather than a bend, and nothing bends at a fitting.
+ *
+ * And only the part of the bend that will still be there when the settling is
+ * done. A head does not fix a point — it fixes a disk of radius `reachM` — so
+ * a run out to one can be swung `asin(reachM / legM)` either way at no cost
+ * and no change of pipe. That is what lets a row of heads a hand's width off a
+ * line come out as one straight pull: the zigzag the greedy build would see
+ * between them is entirely inside what the swing pipe absorbs, so charging for
+ * it would price a corner nobody ends up making. What is left over is a real
+ * corner, and it is charged.
+ */
+function bendAt(
+	tree: OpenTree,
+	kids: readonly number[][],
+	attach: Attach,
+	target: Vec2,
+	reachM: number
+): number {
+	if (attach.node < 0) return 0; // a tee into the middle of a run
+	const node = tree.nodes[attach.node];
+	if (node.parent < 0 || kids[attach.node].length > 0) return 0;
+	const path = node.path;
+	if (path.length < 2) return 0;
+	const raw = turnDeg(path[path.length - 2], node.at, target);
+	const legM = dist(node.at, target);
+	if (legM < EPS_M) return 0;
+	const slackDeg = (2 * Math.asin(Math.min(1, reachM / legM)) * 180) / Math.PI;
+	return Math.max(0, raw - slackDeg);
+}
+
 /** Splice `target` into the tree at `attach`, splitting a leg where it has to. */
-function spliceIn(fs: FreeSpace, tree: OpenTree, target: Vec2, attach: Attach): boolean {
+function spliceIn(
+	fs: FreeSpace,
+	tree: OpenTree,
+	target: Vec2,
+	attach: Attach,
+	reachM = 0
+): boolean {
 	let parent = attach.node;
 	if (parent < 0) {
 		// A tee into the middle of a run: cut the run at that point, and the two
@@ -213,7 +331,30 @@ function spliceIn(fs: FreeSpace, tree: OpenTree, target: Vec2, attach: Attach): 
 	}
 	const run = freePath(fs, tree.nodes[parent].at, target);
 	if (!run) return false;
-	tree.nodes.push({ at: target, parent, path: run.points, costM: run.costM, terminal: true });
+	if (reachM <= 0) {
+		tree.nodes.push({ at: target, parent, path: run.points, costM: run.costM, terminal: true });
+		return true;
+	}
+	// Relaxed: stop `reachM` short and let the swing pipe cover the rest. The
+	// node still knows what it was aiming at, because every pass after this one
+	// is allowed to slide it anywhere inside that disk.
+	const kept = trimTail(run.points, reachM);
+	if (!kept) return false; // already within reach; the caller checks that first
+	const stop = kept[kept.length - 1];
+	const leg = freePath(fs, tree.nodes[parent].at, stop) ?? {
+		points: kept,
+		lengthM: polylineLength(kept),
+		costM: run.costM
+	};
+	tree.nodes.push({
+		at: leg.points[leg.points.length - 1],
+		parent,
+		path: leg.points,
+		costM: leg.costM,
+		terminal: true,
+		aim: target,
+		reachM
+	});
 	return true;
 }
 
@@ -225,7 +366,9 @@ function copyTree(tree: OpenTree): OpenTree {
 			parent: n.parent,
 			path: n.path.map((p) => [p[0], p[1]] as Vec2),
 			costM: n.costM,
-			terminal: n.terminal
+			terminal: n.terminal,
+			...(n.aim ? { aim: [n.aim[0], n.aim[1]] as Vec2 } : {}),
+			...(n.reachM === undefined ? {} : { reachM: n.reachM })
 		}))
 	};
 }
@@ -277,28 +420,52 @@ function dropLeaf(fs: FreeSpace, tree: OpenTree, leaf: number): boolean {
 export function buildOpenTree(
 	fs: FreeSpace,
 	source: Vec2,
-	terminals: readonly Vec2[]
+	terminals: readonly Vec2[],
+	reachM?: readonly number[]
 ): OpenTree | null {
 	const tree: OpenTree = {
 		nodes: [{ at: source, parent: -1, path: [], costM: 0, terminal: true }]
 	};
-	const pending = terminals.map((p, i) => ({ p, i })).filter(({ p }) => dist(p, source) > EPS_M);
+	const reachOf = (i: number): number => Math.max(0, reachM?.[i] ?? 0);
+	// A run with a flexible tail is priced with its bends in it; every other run
+	// is laid on plain meters, exactly as it was. See {@link bestAttach}.
+	const twistM = reachM?.some((r) => r > 0) ? TWIST_COST : 0;
+	const pending = terminals
+		.map((p, i) => ({ p, i, reach: reachOf(i) }))
+		.filter(({ p, reach }) => dist(p, source) > Math.max(EPS_M, reach));
 
 	while (pending.length > 0) {
+		// A relaxed terminal the standing tree ALREADY passes within reach of is
+		// finished: the swing pipe covers the gap, and splicing a leg out to it
+		// would be buying pipe to reach somewhere the pipe already is.
+		for (let k = pending.length - 1; k >= 0; k--)
+			if (pending[k].reach > 0 && treeDistanceTo(tree, pending[k].p) <= pending[k].reach + EPS_M)
+				pending.splice(k, 1);
+		if (pending.length === 0) break;
+
 		let pick = -1;
 		let pickAttach: Attach | null = null;
 		let pickCost = Infinity;
 		for (let k = 0; k < pending.length; k++) {
-			const found = bestAttach(fs, tree, pending[k].p);
+			const found = bestAttach(fs, tree, pending[k].p, twistM, pending[k].reach);
 			if (!found) continue;
-			if (found.costM < pickCost - EPS_M) {
+			// Priced at the WHOLE run out to the head, tail and all — the reach is
+			// what the pipe may stop short by, not a discount on which head is
+			// nearest. Discounting it here reads every head as half a meter closer
+			// than it is, and the greedy build answers by chaining head to head
+			// into a snake: a little less pipe, a great deal more bending. The
+			// order the terminals go in is therefore exactly the order they went
+			// in before the relaxation existed; what the relaxation changes is
+			// where each run STOPS.
+			const costM = found.costM;
+			if (costM < pickCost - EPS_M) {
 				pick = k;
 				pickAttach = found.attach;
-				pickCost = found.costM;
+				pickCost = costM;
 			}
 		}
 		if (pick < 0 || !pickAttach) return null; // a terminal open ground never reaches
-		if (!spliceIn(fs, tree, pending[pick].p, pickAttach)) return null;
+		if (!spliceIn(fs, tree, pending[pick].p, pickAttach, pending[pick].reach)) return null;
 		pending.splice(pick, 1);
 	}
 
@@ -311,6 +478,355 @@ export function buildOpenTree(
 		relaxJunctions(fs, tree);
 	}
 	return tree;
+}
+
+/** How many times a settled tree is checked for heads it left behind. */
+export const OPEN_SWING_REPAIRS = 3;
+
+/**
+ * Give a leg back to any relaxed terminal the tree no longer passes close
+ * enough to.
+ *
+ * The greedy build skips a head the standing tree already reaches, which is
+ * right at the time and can stop being right afterwards: the sweeps re-route
+ * runs, the junctions settle, and the pipe that used to pass a hand's width
+ * from that head can end up a meter from it. So the tree is asked again once
+ * it has stopped moving, and a head left behind is spliced in like any other
+ * terminal. Returns true when something was spliced, so the caller can settle
+ * the tree again around it.
+ */
+function reachEveryone(
+	fs: FreeSpace,
+	tree: OpenTree,
+	terminals: readonly Vec2[],
+	reachM: readonly number[]
+): boolean {
+	let changed = false;
+	for (let k = 0; k < terminals.length; k++) {
+		const reach = reachM[k];
+		if (!(reach > 0)) continue;
+		if (tree.nodes.some((n) => n.aim && dist(n.aim, terminals[k]) < EPS_M)) continue;
+		if (treeDistanceTo(tree, terminals[k]) <= reach + EPS_M) continue;
+		const found = bestAttach(fs, tree, terminals[k]);
+		if (found && spliceIn(fs, tree, terminals[k], found.attach, reach)) changed = true;
+	}
+	return changed;
+}
+
+/**
+ * Put every junction on the center of its own cell, before the relaxation
+ * settles around them.
+ *
+ * A junction is a tee somebody glues, and the rasterizer puts both runs meeting
+ * there on the center of the cell the fitting sits in, so that they meet at one
+ * point rather than at two points a few centimeters apart. That move happens
+ * either way; doing it here means the swing pipe is measured against the run as
+ * it will really lie. A junction whose cell center is not diggable, or whose
+ * legs cannot be re-laid from it, is left exactly where the planner put it.
+ */
+function snapJunctionsToCells(fs: FreeSpace, tree: OpenTree, grid: GridSpec): void {
+	const kids = kidsOf(tree);
+	for (let i = 1; i < tree.nodes.length; i++) {
+		const node = tree.nodes[i];
+		if (node.terminal || node.parent < 0) continue;
+		const c = Math.floor((node.at[0] - grid.origin[0]) / grid.cellM);
+		const r = Math.floor((node.at[1] - grid.origin[1]) / grid.cellM);
+		const to = centerOf(grid, c, r);
+		if (dist(to, node.at) < 1e-9 || !freeAt(fs, to)) continue;
+		const legs: Array<{ node: number; path: Vec2[]; costM: number }> = [];
+		const up = freePath(fs, tree.nodes[node.parent].at, to);
+		if (!up) continue;
+		legs.push({ node: i, path: up.points, costM: up.costM });
+		let ok = true;
+		for (const k of kids[i]) {
+			const run = freePath(fs, to, tree.nodes[k].at);
+			if (!run) {
+				ok = false;
+				break;
+			}
+			legs.push({ node: k, path: run.points, costM: run.costM });
+		}
+		if (!ok) continue;
+		node.at = to;
+		for (const leg of legs) {
+			tree.nodes[leg.node].path = leg.path;
+			tree.nodes[leg.node].costM = leg.costM;
+		}
+	}
+}
+
+/** How many settling sweeps every relaxed terminal gets. Fixed, so it repeats. */
+export const OPEN_SWING_SWEEPS = 12;
+
+/** How many directions round a disk a relaxed point is tried in. */
+const SWING_DIRECTIONS = 16;
+
+/** Which fractions of the current search step a relaxed point is tried at. */
+const SWING_RADII = [0, 0.5, 1] as const;
+
+/** How many times the search ring is halved around its own best. */
+const SWING_ZOOMS = 8;
+
+/**
+ * Pull the tree taut THROUGH the disks its relaxed terminals stand in.
+ *
+ * A head does not fix a point on the lateral; it fixes a disk of radius
+ * `SWING_PIPE_MAX_M` the lateral has to pass through, and the flexible tail
+ * covers whatever is left. So a row of heads alternating a hand's width either
+ * side of a line is a row of disks with one straight line running through all
+ * of them — and the run an installer would pull is that line, not the zigzag
+ * that touches each head in turn.
+ *
+ * Each relaxed point is moved, in turn and in a fixed order, to the place in
+ * its own disk that costs the INSTALLER least: the meters of the legs meeting
+ * there plus {@link TWIST_COST} for every degree they turn through. Meters
+ * alone is the wrong judge and says so out loud — the shortest string through
+ * a row of disks nicks the near edge of each one and arrives with a few
+ * degrees of wander in it, which is a fitting to cut or a coil to fight
+ * straight for a saving of a few centimeters of pipe. `installerScore` has
+ * priced that trade since T-021-02 and this pass is quoted the same way, so
+ * the run comes out straight because straight is genuinely cheaper, not
+ * because straight looks tidy.
+ *
+ * A move is taken only when every leg off the point can still be laid over
+ * diggable ground AND lays straight — where the ground makes a leg bend, the
+ * planned route already knows why, and this pass has no business overruling
+ * it. Deterministic: fixed sweeps, fixed candidate ring, fixed order, no rng.
+ */
+export function pullThroughDisks(fs: FreeSpace, tree: OpenTree): void {
+	const relaxed: number[] = [];
+	for (let i = 0; i < tree.nodes.length; i++) {
+		const node = tree.nodes[i];
+		if (node.aim && (node.reachM ?? 0) > 0 && node.parent >= 0) relaxed.push(i);
+	}
+	if (relaxed.length === 0) return;
+
+	for (let sweep = 0; sweep < OPEN_SWING_SWEEPS; sweep++) {
+		const kids = kidsOf(tree);
+		let moved = false;
+		for (const i of relaxed) {
+			const node = tree.nodes[i];
+			const arms = armsAround(tree, i, kids);
+			const was = starCost(node.at, arms);
+			const { at: best, costM: bestCost } = bestInDisk(node.at, node.aim!, node.reachM!, arms);
+			if (bestCost >= was - 1e-9 || !freeAt(fs, best)) continue;
+			if (relocate(fs, tree, i, kids[i], best, was - bestCost)) moved = true;
+		}
+		if (!moved) return;
+	}
+}
+
+/** The legs meeting at a relaxed point, and what lies one step beyond each. */
+interface Arms {
+	/** The far end of each leg meeting here: the parent first, then the children. */
+	ends: Vec2[];
+	/** What lies one step past each end, where that end is a plain bend. */
+	beyond: Array<Vec2 | null>;
+}
+
+/** Read the neighbourhood a relaxed point is balancing inside. */
+function armsAround(tree: OpenTree, i: number, kids: readonly number[][]): Arms {
+	const node = tree.nodes[i];
+	const ends: Vec2[] = [];
+	const beyond: Array<Vec2 | null> = [];
+	const parent = tree.nodes[node.parent];
+	ends.push(parent.at);
+	// A turn is only a turn where the pipe bends THROUGH a point. Where the
+	// neighbour is a junction the pipe is cut there anyway, so nothing bends.
+	const parentKids = kids[node.parent];
+	beyond.push(parent.parent >= 0 && parentKids.length === 1 ? tree.nodes[parent.parent].at : null);
+	for (const k of kids[i]) {
+		ends.push(tree.nodes[k].at);
+		const onward = kids[k];
+		beyond.push(onward.length === 1 ? tree.nodes[onward[0]].at : null);
+	}
+	return { ends, beyond };
+}
+
+/**
+ * What the legs meeting at `q` cost the installer: their meters, plus
+ * {@link TWIST_COST} for every degree of turn at `q` and at each neighbour the
+ * pipe simply bends through.
+ */
+function starCost(q: Vec2, arms: Arms): number {
+	let cost = 0;
+	for (const end of arms.ends) cost += dist(q, end);
+	// The turn at `q` itself: parent-in, each child out.
+	for (let k = 1; k < arms.ends.length; k++)
+		cost += TWIST_COST * turnDeg(arms.ends[0], q, arms.ends[k]);
+	// And the turn each neighbour is left holding.
+	for (let k = 0; k < arms.ends.length; k++) {
+		const on = arms.beyond[k];
+		if (on) cost += TWIST_COST * turnDeg(q, arms.ends[k], on);
+	}
+	return cost;
+}
+
+/** How far a run turns going a → b → c, degrees in [0, 180]. */
+function turnDeg(a: Vec2, b: Vec2, c: Vec2): number {
+	const ax = b[0] - a[0];
+	const ay = b[1] - a[1];
+	const bx = c[0] - b[0];
+	const by = c[1] - b[1];
+	const la = Math.hypot(ax, ay);
+	const lb = Math.hypot(bx, by);
+	if (la < EPS_M || lb < EPS_M) return 0;
+	const cos = Math.min(1, Math.max(-1, (ax * bx + ay * by) / (la * lb)));
+	return (Math.acos(cos) * 180) / Math.PI;
+}
+
+/**
+ * The cheapest place inside one disk, found the same way twice.
+ *
+ * The cost is not convex — the turn terms see to that — so the search is a
+ * coarse ring narrowed round its own best, {@link SWING_ZOOMS} times, started
+ * from the handful of places the answer analytically wants to be: the point
+ * that takes the bend out of this node, and the points that take it out of
+ * each neighbour. Every candidate is clamped back into the disk, so nothing
+ * ever leaves the reach of the swing pipe.
+ */
+function bestInDisk(
+	from: Vec2,
+	aim: Vec2,
+	radiusM: number,
+	arms: Arms
+): { at: Vec2; costM: number } {
+	let at: Vec2 = [from[0], from[1]];
+	let costM = starCost(at, arms);
+	const consider = (q: Vec2): void => {
+		const p = clampToDisk(q, aim, radiusM);
+		const c = starCost(p, arms);
+		if (c < costM - 1e-12) {
+			at = p;
+			costM = c;
+		}
+	};
+
+	consider(aim);
+	// Straight through this node: the point of the line between two arms.
+	if (arms.ends.length === 2) consider(closestOnSegment(aim, arms.ends[0], arms.ends[1]));
+	// Straight through a neighbour: carry its own heading on through it.
+	for (let k = 0; k < arms.ends.length; k++) {
+		const on = arms.beyond[k];
+		if (on) consider(onLineThrough(on, arms.ends[k], aim));
+	}
+
+	let center: Vec2 = [at[0], at[1]];
+	let step = radiusM;
+	for (let zoom = 0; zoom < SWING_ZOOMS; zoom++) {
+		for (const f of SWING_RADII) {
+			if (f === 0) continue;
+			for (let k = 0; k < SWING_DIRECTIONS; k++) {
+				const a = (k * 2 * Math.PI) / SWING_DIRECTIONS;
+				consider([center[0] + Math.cos(a) * step * f, center[1] + Math.sin(a) * step * f]);
+			}
+		}
+		center = [at[0], at[1]];
+		step /= 2;
+	}
+	return { at, costM };
+}
+
+/** The point of the infinite line through `a` and `b` nearest `p`. */
+function onLineThrough(a: Vec2, b: Vec2, p: Vec2): Vec2 {
+	const abx = b[0] - a[0];
+	const aby = b[1] - a[1];
+	const l2 = abx * abx + aby * aby;
+	if (l2 < EPS_M) return [b[0], b[1]];
+	const t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / l2;
+	return [a[0] + abx * t, a[1] + aby * t];
+}
+
+/**
+ * The lattice every point this pass invents is snapped to, meters: **a tenth of
+ * a millimeter**, which is the resolution free-space paths are remembered at
+ * (freespace.ts `memoKey`, four decimals).
+ *
+ * Not cosmetic. That memo is keyed on the rounded coordinates, so two points a
+ * hair apart share one entry — and a search that scatters candidates over a
+ * disk makes such pairs by the thousand. One of them then gets the other's
+ * route, and which one depends on the order the two were first asked for: a
+ * second plan of the same yard in the same process reads answers the first one
+ * left behind and lays different pipe. Snapping to the memo's own lattice makes
+ * "the same key" mean "the same point" again, which is what keeps one input
+ * one network. The move is under a tenth of a millimeter; the determinism is
+ * the whole plan.
+ */
+const POINT_LATTICE_M = 1e-4;
+
+/** A coordinate on the lattice {@link POINT_LATTICE_M} names. */
+const onLattice = (v: number): number => Math.round(v / POINT_LATTICE_M) * POINT_LATTICE_M;
+
+/** A point on that lattice. */
+const latticePoint = (p: Vec2): Vec2 => [onLattice(p[0]), onLattice(p[1])];
+
+/** The point of the disk `(center, radiusM)` nearest `p` — the reach, enforced. */
+function clampToDisk(p: Vec2, center: Vec2, radiusM: number): Vec2 {
+	const dx = p[0] - center[0];
+	const dy = p[1] - center[1];
+	const len = Math.hypot(dx, dy);
+	const at: Vec2 =
+		len <= radiusM || len < EPS_M
+			? [p[0], p[1]]
+			: [center[0] + (dx / len) * radiusM, center[1] + (dy / len) * radiusM];
+	const snapped = latticePoint(at);
+	// The snap must never push a point back out of the reach it was clamped into.
+	return dist(snapped, center) <= radiusM ? snapped : at;
+}
+
+/** The point of segment `a`–`b` nearest `p`. */
+function closestOnSegment(p: Vec2, a: Vec2, b: Vec2): Vec2 {
+	const abx = b[0] - a[0];
+	const aby = b[1] - a[1];
+	const l2 = abx * abx + aby * aby;
+	if (l2 < EPS_M) return [a[0], a[1]];
+	const t = Math.min(1, Math.max(0, ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / l2));
+	return [a[0] + abx * t, a[1] + aby * t];
+}
+
+/**
+ * Move node `i` to `to`, re-laying the leg into it and the legs out of it.
+ * Kept only when every one of them can still be laid and the meters do not go
+ * up — the same bargain `relaxJunctions` strikes.
+ */
+function relocate(
+	fs: FreeSpace,
+	tree: OpenTree,
+	i: number,
+	kids: readonly number[],
+	to: Vec2,
+	gainM: number
+): boolean {
+	const node = tree.nodes[i];
+	const legs: Array<{ node: number; path: Vec2[]; costM: number }> = [];
+	let before = polylineLength(node.path);
+	let after = 0;
+	const up = freePath(fs, tree.nodes[node.parent].at, to);
+	if (!up) return false;
+	after += up.lengthM;
+	legs.push({ node: i, path: up.points, costM: up.costM });
+	for (const k of kids) {
+		before += polylineLength(tree.nodes[k].path);
+		const run = freePath(fs, to, tree.nodes[k].at);
+		if (!run) return false;
+		after += run.lengthM;
+		legs.push({ node: k, path: run.points, costM: run.costM });
+	}
+	// What the move may spend is what taking the bend out is worth and not a
+	// centimeter more: `gainM` is the saving the star cost found, in meters,
+	// with {@link TWIST_COST} already turning its degrees into meters. So a
+	// straightening that costs less pipe than the corner it removes goes
+	// through, and one that costs more does not — alignment never buys meters
+	// it has not earned. It is also what keeps the price honest where the
+	// ground makes a leg bend: the star cost priced that leg as a straight line,
+	// and this is where the real one is weighed.
+	if (after - before > gainM + 1e-9) return false;
+	node.at = to;
+	for (const leg of legs) {
+		tree.nodes[leg.node].path = leg.path;
+		tree.nodes[leg.node].costM = leg.costM;
+	}
+	return true;
 }
 
 /**
@@ -330,8 +846,12 @@ export function refineOpenTree(fs: FreeSpace, tree: OpenTree): void {
 			.map((node, i) => ({ node, i }))
 			.filter(({ node }) => node.terminal && node.parent >= 0)
 			.sort((a, b) => a.node.at[0] - b.node.at[0] || a.node.at[1] - b.node.at[1])
-			.map(({ node }) => node.at);
-		for (const at of order) {
+			.map(({ node }) => ({
+				at: node.at,
+				aim: node.aim,
+				reachM: node.reachM
+			}));
+		for (const { at, aim, reachM } of order) {
 			const leaf = tree.nodes.findIndex(
 				(n) => n.terminal && n.parent >= 0 && dist(n.at, at) < EPS_M
 			);
@@ -346,6 +866,15 @@ export function refineOpenTree(fs: FreeSpace, tree: OpenTree): void {
 			}
 			const found = bestAttach(fs, tree, at);
 			if (found && spliceIn(fs, tree, at, found.attach)) {
+				// The re-laid leg still serves what the old one served: a relaxed
+				// terminal re-attached at the same point is the same terminal, and
+				// it has to keep saying what it is aiming at or the settling pass
+				// below will not know there is a head there at all.
+				const back = tree.nodes[tree.nodes.length - 1];
+				if (aim) {
+					back.aim = aim;
+					back.reachM = reachM;
+				}
 				if (openTreeCostM(tree) < was - 1e-6) {
 					changed = true;
 					continue;
@@ -565,6 +1094,96 @@ export interface OpenRouteOptions {
 }
 
 /**
+ * Fold every relaxed terminal that the run simply passes THROUGH back into the
+ * run, so a trunk serving a row of heads is one leg rather than one leg per
+ * head.
+ *
+ * A relaxed terminal with exactly one child is not a place the pipe stops: the
+ * lateral carries straight on and the head is reached sideways by its swing
+ * pipe. Keeping it as a node would cut the run into legs there — and every leg
+ * end is put back on a cell center when the run is rasterized, which would
+ * quantise a straight pull into a stair. The geometry is untouched: the two
+ * paths are joined at the point they already share.
+ *
+ * Leaves stay: a leg has to end somewhere, and the last head on a run is where
+ * it ends.
+ */
+function collapseRelaxedPassThrough(tree: OpenTree): void {
+	for (;;) {
+		const kids = kidsOf(tree);
+		let fold = -1;
+		for (let i = 1; i < tree.nodes.length; i++) {
+			const node = tree.nodes[i];
+			if ((node.reachM ?? 0) <= 0 || node.parent < 0) continue;
+			if (kids[i].length !== 1) continue;
+			fold = i;
+			break;
+		}
+		if (fold < 0) return;
+		const only = kids[fold][0];
+		const node = tree.nodes[fold];
+		const child = tree.nodes[only];
+		child.parent = node.parent;
+		child.path = joinPaths(node.path, child.path);
+		child.costM = node.costM + child.costM;
+		tree.nodes.splice(fold, 1);
+		const shift = (i: number): number => (i > fold ? i - 1 : i);
+		for (const n of tree.nodes) if (n.parent >= 0) n.parent = shift(n.parent);
+	}
+}
+
+/** Two runs meeting end to end, as one polyline with the shared point once. */
+function joinPaths(head: readonly Vec2[], tail: readonly Vec2[]): Vec2[] {
+	const out = head.map((p) => [p[0], p[1]] as Vec2);
+	for (let i = 0; i < tail.length; i++) {
+		const p = tail[i];
+		if (out.length > 0 && dist(out[out.length - 1], p) < EPS_M) continue;
+		out.push([p[0], p[1]]);
+	}
+	return dropCollinear(out);
+}
+
+/**
+ * How far a vertex may sit off the line through its neighbours and still be
+ * the same pull, meters: **one centimeter**.
+ *
+ * Not a rounding fudge — a statement about pipe. Nineteen-millimeter poly comes
+ * off a coil and is pulled straight by hand down a trench; a centimeter of sag
+ * over meters of run is inside what the pipe does on its own, and calling it a
+ * corner would have the parts list counting bends nobody makes and the drawing
+ * putting a kink where the eye sees a straight line.
+ */
+export const STRAIGHT_ENOUGH_M = 0.01;
+
+/**
+ * The same polyline with the vertices that turn through nothing taken out — a
+ * straight pull said once rather than as the several legs it was planned in.
+ */
+function dropCollinear(points: readonly Vec2[]): Vec2[] {
+	if (points.length < 3) return points.map((p) => [p[0], p[1]] as Vec2);
+	const out: Vec2[] = [[points[0][0], points[0][1]]];
+	let a = 0;
+	while (a < points.length - 1) {
+		// The farthest vertex this one can be joined straight to without any
+		// vertex between them leaving {@link STRAIGHT_ENOUGH_M} of the line. The
+		// bound is against the line that SHIPS, not against a neighbour, so the
+		// simplified run is never further than that from the planned one however
+		// many vertices come out.
+		let far = a + 1;
+		for (let j = a + 2; j < points.length; j++) {
+			let worst = 0;
+			for (let k = a + 1; k < j; k++)
+				worst = Math.max(worst, distToSegment(points[k], points[a], points[j]));
+			if (worst > STRAIGHT_ENOUGH_M) break;
+			far = j;
+		}
+		out.push([points[far][0], points[far][1]]);
+		a = far;
+	}
+	return out;
+}
+
+/**
  * A point a run may actually start or finish at: the terminal itself where a
  * trench fits there, else the nearest clear ground within a cell of it.
  *
@@ -619,23 +1238,67 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 		(a, b) => a.row * cols + a.col - (b.row * cols + b.col)
 	);
 	const anchors: Vec2[] = [];
+	const reaches: number[] = [];
 	const trueAt = new Map<string, Vec2>();
 	for (const e of emitters) {
 		if (!inGrid(e.col, e.row)) return null;
 		if (!passable[e.row * cols + e.col]) return null;
 		const at = centerOf(grid, e.col, e.row);
+		// A RELAXED terminal (T-023-01) is aimed at where the device really
+		// stands, not at the middle of the cell it happens to fall in, and the
+		// run may stop `reachM` short of it. A head standing on ground nobody
+		// may dig has no free point to aim at, so it falls back to its cell and
+		// is plumbed to exactly as it was before — the honest answer, and the
+		// one the notes in laterals.ts already explain.
+		const relaxed = (e.reachM ?? 0) > 0 && e.at !== undefined && freeAt(fs, e.at);
+		if (relaxed) {
+			anchors.push([e.at![0], e.at![1]]);
+			// A centimeter is kept in hand, because a centimeter is exactly what
+			// the run allows itself to be straightened by ({@link
+			// STRAIGHT_ENOUGH_M}). Planning right up to the ceiling and then
+			// tidying the line would put a head a hair out of reach and throw the
+			// whole open plan away for it.
+			reaches.push(Math.max(0, e.reachM! - STRAIGHT_ENOUGH_M));
+			continue;
+		}
 		const anchor = anchorFor(fs, at, cellM);
 		if (!anchor) return null;
 		anchors.push(anchor);
+		reaches.push(0);
 		trueAt.set(`${anchor[0]},${anchor[1]}`, at);
 	}
 	trueAt.set(`${sourceAnchor[0]},${sourceAnchor[1]}`, sourceAt);
 
-	const tree = buildOpenTree(fs, sourceAnchor, anchors);
+	const tree = buildOpenTree(fs, sourceAnchor, anchors, reaches);
 	if (!tree) return null;
+	if (reaches.some((r) => r > 0)) {
+		// The junctions first, because a junction is where two runs are joined
+		// and a joint has to land on ONE point — the center of the cell its
+		// fitting sits in, which is what the rasterizer below would move it to
+		// anyway. Doing it now rather than afterwards is the whole difference
+		// between a relaxation that settles against the geometry that ships and
+		// one that settles against a plan and then has it moved underneath it.
+		snapJunctionsToCells(fs, tree, grid);
+		// And then the last eighteen inches: every relaxed terminal slides inside
+		// its own disk until the run through them is pulled taut — and any head
+		// the settling left out of reach gets its own leg back, because a head
+		// the greedy build never had to run pipe to is a head the pipe used to
+		// pass close to and might not any more.
+		for (let round = 0; round < OPEN_SWING_REPAIRS; round++) {
+			pullThroughDisks(fs, tree);
+			if (!reachEveryone(fs, tree, anchors, reaches)) break;
+		}
+	}
+	// A head part-way along a run is not a place the pipe stops — the trunk
+	// carries straight past it and the swing pipe reaches out. So the node is
+	// folded back into the run it sits on, which is what lets one straight leg
+	// serve a whole row of them instead of one short leg per head.
+	collapseRelaxedPassThrough(tree);
 
 	// -- Every leg, parent end first, with each end put back on its cell center.
 	const legs: Vec2[][] = [];
+	/** True where the leg ENDS at a relaxed terminal — a head reached by swing pipe. */
+	const relaxedEnd: boolean[] = [];
 	const order: number[] = [];
 	const kids = kidsOf(tree);
 	const walk = [0];
@@ -655,6 +1318,7 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 		if (head) points[0] = head;
 		if (tail) points[points.length - 1] = tail;
 		legs.push(points);
+		relaxedEnd.push((node.reachM ?? 0) > 0 && kids[i].length === 0);
 	}
 
 	// -- Trace each leg back onto the raster and hang the cells off the tree.
@@ -664,7 +1328,8 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 	inTree[srcI] = 1;
 	band[srcI] = 0;
 	const routes: DripRoute[] = [];
-	for (const leg of legs) {
+	for (let legIndex = 0; legIndex < legs.length; legIndex++) {
+		const leg = legs[legIndex];
 		const chain = traceLegWidening(leg, grid, passable, opts.gate ?? null);
 		if (!chain || !inTree[chain[0]]) return null;
 		let prev = chain[0];
@@ -689,22 +1354,18 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 		// joined END TO END — a run starts where the last one stopped — so both
 		// ends are put on the cell center the fitting will actually sit in, and
 		// two runs meeting at one tee meet at one point.
+		//
+		// A leg that ENDS at a relaxed terminal is the exception: nothing joins
+		// it there — the pipe simply stops and the swing pipe carries on — so
+		// snapping that end to a cell center would move the take-off up to half
+		// a cell for no fitting's sake, and spend the swing's own budget doing it.
 		const points = [...leg];
 		points[0] = centerOf(grid, fromCell.col, fromCell.row);
-		points[points.length - 1] = centerOf(grid, toCell.col, toCell.row);
+		if (!relaxedEnd[legIndex]) points[points.length - 1] = centerOf(grid, toCell.col, toCell.row);
 		routes.push({ from: fromCell, to: toCell, points });
 	}
 
 	// -- The network the validator reads.
-	const emitterFlag = new Uint8Array(cols * rows);
-	const emitterLph = new Float64Array(cols * rows);
-	for (const e of input.emitters) {
-		const i = e.row * cols + e.col;
-		if (!inTree[i]) return null; // a terminal the trace never reached
-		emitterFlag[i] = 1;
-		if (e.lph !== undefined && e.lph !== input.emitterLph) emitterLph[i] = e.lph;
-	}
-
 	const conn = new Uint8Array(cols * rows);
 	for (let i = 0; i < conn.length; i++) {
 		if (!inTree[i]) continue;
@@ -744,8 +1405,7 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 			row: (i / cols) | 0,
 			connections: mask,
 			band: band[i],
-			emitter: emitterFlag[i] === 1,
-			...(emitterLph[i] > 0 ? { emitterLph: emitterLph[i] } : {})
+			emitter: false
 		});
 	}
 	if (cells.length < 2) return null;
@@ -753,6 +1413,50 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 	const tautM = routes.reduce((sum, route) => sum + polylineLength(route.points), 0);
 
 	const tubingM = (bits / 2) * cellM;
+
+	// -- Which cell serves which terminal, measured on the polylines the REST OF
+	//    THE PLAN reads (taut.ts `networkPolylines`) rather than on the route
+	//    legs as this function happens to hold them. They are the same lines
+	//    wherever a leg matches a run, and where they are not, this is the one
+	//    that ships — so the cell the validator checks, the swing somebody cuts
+	//    and the pipe on the drawing can never be three different answers.
+	//
+	//    A relaxed terminal is served by whichever cell of that pipe passes
+	//    closest to the device. Out of reach means the plan cannot honour the
+	//    relaxation here, and the grid router — which plumbs to every cell —
+	//    lays this run instead.
+	const probe: DripNetwork = {
+		zoneId: input.zoneId,
+		grid,
+		source: { col: input.source.col, row: input.source.row },
+		cells,
+		emitterLph: input.emitterLph,
+		tubingM,
+		tautM,
+		routes,
+		fittings: { elbows, tees, crosses },
+		attempts: 1,
+		notes: []
+	};
+	const laid = networkPolylines(probe, opts.yard);
+	const byIdx = new Map<number, DripCell>();
+	for (const cell of cells) byIdx.set(cell.row * cols + cell.col, cell);
+	for (const e of input.emitters) {
+		const relaxM = e.reachM ?? 0;
+		let served = byIdx.get(e.row * cols + e.col) ?? null;
+		if (relaxM > 0 && e.at) {
+			const near = nearestOnLines(laid, e.at);
+			if (!near || near.distM > relaxM + 1e-6) return null;
+			served = servingCell(probe, near.at);
+		}
+		if (!served) return null; // a terminal the trace never reached
+		served.emitter = true;
+		// Two heads served off one cell is one tee with two risers, so the cell
+		// carries what both of them draw.
+		if (e.lph !== undefined && e.lph !== input.emitterLph)
+			served.emitterLph = (served.emitterLph ?? 0) + e.lph;
+	}
+
 	return {
 		zoneId: input.zoneId,
 		grid,
