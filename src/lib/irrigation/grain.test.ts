@@ -384,26 +384,46 @@ describe('wired into the plan', () => {
 		// the headworks won the arithmetic — which takes a spur, a remote box and
 		// its wire off the sample plan entirely.
 		//
+		// Re-measured again this session (T-026-02), and all four moved. Three
+		// things did it, in order of how much:
+		// - **The rows are the pipe.** A sprinkler lateral is now offered as ROW
+		//   LINES as well — one straight pull down each row of heads the layout
+		//   laid, with a header joining their ends (row-lines.ts) — and on the
+		//   long thin lawns of Madrona it wins by a wide margin.
+		// - **A tree is a guard, not a surcharge, in the shape duel.** A
+		//   constructed shape may not buy more ground under a tree than the run
+		//   it is trying to beat (steiner.ts `bestOfShapes`), because a straight
+		//   cut cannot sweep round a trunk.
+		// - **A cell of raster doubling is forgiven.** The doubles-back guard's
+		//   bar is the standing run's own doubling or one cell, whichever is the
+		//   more forgiving; under a cell it is the raster talking, not a second
+		//   trench.
+		//
+		// Downstream of those: the laterals open different ground, so the drip
+		// zones that share it route differently, and `spaceJunctions` (repair.ts)
+		// learned to split a nudge between two crowded fittings where neither can
+		// take the whole of it.
+		//
 		// They are still a byte-for-byte pin. A change that moves one of these
 		// without meaning to has moved a plan, and that is what this says.
 		{
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: '54547119264dfad0acf87305e57f6063'
+			plan: '58b3e7270a7fc01ad2a809d4e195e4d2'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'a473fc81135d846fed80dc1cb36a9db0' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: '89c3fdfa5433aa85d0ee6a5c9840cf8e' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
 			zones: madronaZones,
-			plan: '130ccf6686b0ef9345736a29b183d2e8'
+			plan: '2ee84a7b00ad940ebc17ca9201d8ae33'
 		},
 		{
 			name: 'crescent',
 			yard: crescentYard(),
 			zones: crescentZones(),
-			plan: 'cbc8f8db122034feb46b71e5c67cbadc'
+			plan: '0946312b747b5a4c8c24cc3e34b8b2c3'
 		}
 	];
 

@@ -37,7 +37,12 @@ import {
 } from './trident';
 import { SHAPE_TIE_BAND, routeSupply } from './steiner';
 import { SWING_PIPE_MAX_M } from './components';
-import { LATERAL_PIPE_CLASS, materializeLaterals, routeLaterals } from './laterals';
+import {
+	LATERAL_PIPE_CLASS,
+	lateralStations,
+	materializeLaterals,
+	routeLaterals
+} from './laterals';
 import type { LateralStation } from './laterals';
 import { crescentYard, crescentZones } from './fixtures/crescent-yard';
 import { hillyYard, hillyZones } from './fixtures/hilly-yard';
@@ -57,7 +62,7 @@ import { diggableMask } from './keep-out';
 import { angleOfDeg, dist, rectRing, sub } from './geometry';
 import { installerScore, laidM, validateNetwork } from './wfc';
 import type { DripInput } from './wfc';
-import type { DripNetwork, Hydrozone, SprinklerHead, Vec2, Yard } from './types';
+import type { DripNetwork, Hydrozone, Vec2, Yard } from './types';
 
 const SEED = 1;
 
@@ -310,7 +315,7 @@ describe('what the trident refuses, and what it is measured in', () => {
 // The selection: two shapes, one bill
 // ---------------------------------------------------------------------------
 
-describe('best of two shapes', () => {
+describe('best of three shapes', () => {
 	const yard = lawnYard(26, 12);
 	const { input } = latticeInput(yard, [3, 7, 11, 15, 19, 23], [3, 6, 9]);
 	const shipped = routeSupply(input, { yard, tubing: LATERAL_PIPE_CLASS, trident: true })!;
@@ -320,15 +325,16 @@ describe('best of two shapes', () => {
 		installerScore(net, undefined, undefined, undefined, undefined, yard);
 
 	it('leaves the run exactly as it was when nothing asks for the trident', () => {
-		expect(control.notes.some((n) => n.startsWith('best of two shapes'))).toBe(false);
+		expect(control.notes.some((n) => n.startsWith('best of three shapes'))).toBe(false);
 		expect(control.notes.find((n) => n.startsWith('router: '))).toContain('Steiner');
 	});
 
 	it('puts both scores in the notes, and names the winner', () => {
-		const duel = shipped.notes.find((n) => n.startsWith('best of two shapes'))!;
+		const duel = shipped.notes.find((n) => n.startsWith('best of three shapes'))!;
 		expect(duel).toBeDefined();
 		expect(duel).toMatch(/free-space Steiner [0-9.]+ against trident [0-9.]+/);
-		expect(duel).toMatch(/the (trident|Steiner tree) ships by [0-9.]+/);
+		expect(duel).toMatch(/against (row lines [0-9.]+|no row lines)/);
+		expect(duel).toMatch(/the (trident|row lines|free-space Steiner) ships by [0-9.]+/);
 	});
 
 	it('never ships the dearer of the two', () => {
@@ -337,10 +343,8 @@ describe('best of two shapes', () => {
 
 	it('quotes the T-021-02 band as a tie-break and nothing more', () => {
 		expect(SHAPE_TIE_BAND).toBe(0.01);
-		const line = shipped.notes.find((n) => n.startsWith('within 1%') || n.startsWith('not a tie'))!;
+		const line = shipped.notes.find((n) => /tie-break and nothing more|the bill decides/.test(n))!;
 		expect(line).toBeDefined();
-		// Either way the note says which of the two questions was being asked.
-		expect(line).toMatch(/tie-break and nothing more|the bill decides/);
 	});
 });
 
@@ -351,13 +355,10 @@ describe('best of two shapes', () => {
 /** One zone's lateral stations, resolved to the heads on them. */
 function stationsOf(zones: readonly Hydrozone[], yard: Yard): LateralStation[] {
 	const layouts = zones.map((z) => layoutSprinklerZone(z, yard));
-	const byId = new Map<string, SprinklerHead>();
-	for (const layout of layouts) for (const head of layout.heads) byId.set(head.id, head);
-	return buildStations(layouts, [], yard.supplyLpm).map((station) => ({
-		id: station.id,
-		zoneId: station.zoneId,
-		heads: (station.headIds ?? []).map((id) => byId.get(id)!).filter(Boolean)
-	}));
+	// Through `lateralStations`, which is the shipping path: it resolves the
+	// head ids AND carries the layout's own rows onto the station (T-026-02),
+	// so this describe sees the same three-way duel a real plan sees.
+	return lateralStations(buildStations(layouts, [], yard.supplyLpm), layouts);
 }
 
 describe('the sample yard’s front lawns', () => {
@@ -384,7 +385,7 @@ describe('the sample yard’s front lawns', () => {
 			const was = control[i].net!;
 			// Re-pinned this session, from "never dearer" to "never dearer than
 			// the tie band". The duel itself still never ships the dearer of its
-			// two shapes — that claim is held whole in 'best of two shapes' above.
+			// two shapes — that claim is held whole in 'best of three shapes' above.
 			// What moved is downstream: `routeLaterals` runs the feed-point pass
 			// AFTER the duel and re-routes through the same `route` options, so
 			// the arm with the trident switched on can settle on a different feed
@@ -408,10 +409,10 @@ describe('the sample yard’s front lawns', () => {
 			}
 			// Steiner won this one: the notes have to say what it beat, and by
 			// how much, or the choice is not a choice anybody can read.
-			const duel = lateral.net!.notes.find((n) => n.startsWith('best of two shapes'))!;
+			const duel = lateral.net!.notes.find((n) => n.startsWith('best of three shapes'))!;
 			expect(duel, lateral.stationId).toBeDefined();
 			expect(duel, lateral.stationId).toMatch(
-				/the Steiner tree ships by [0-9.]+|no spine down this ground reaches everything it waters/
+				/the (free-space Steiner|row lines) ships by [0-9.]+|no trident \(this ground does not take one\)/
 			);
 		}
 		// Re-pinned this session. The front lawn's first valve used to be the one
@@ -467,13 +468,17 @@ describe('the sample yard’s front lawns', () => {
 		expect(teeSpacingCov(was, sampleYard)).toBeNull();
 		// And the duel says exactly that: the bill decided, and the spacing was
 		// information only. It is a tie-break, and only ever a tie-break.
-		const line = s1.notes.find((n) => n.startsWith('within 1%') || n.startsWith('not a tie'))!;
+		const line = s1.notes.find((n) => n.includes('the bill decides'))!;
 		expect(line).toBeDefined();
 		expect(line).toContain('the bill decides');
 		expect(line).toContain('tee spacing is information only');
-		// The trident it beat DID have the evener spacing, and lost anyway —
-		// which is the whole content of "a tie-break and nothing more".
-		expect(line).toMatch(/trident 0\.\d+/);
+		// Re-pinned again this session (T-026-02). The valve's shipped run is the
+		// row lines now, and neither it nor the tree it beat has two gaps on one
+		// cut to compare — so both coefficients read "too few tees to compare"
+		// and the line says so in as many words. What the assertion is really
+		// for is unchanged: the spacing is quoted, and it is quoted as
+		// information beside a bill that had already decided.
+		expect(line).toMatch(/(too few tees to compare|0\.\d+)\)$/);
 	});
 
 	it('still swings every head in from the pipe it is really laid as', () => {
@@ -506,6 +511,18 @@ describe('the hilly yard’s upper lawn', () => {
 		seed: SEED,
 		trident: false
 	});
+	// The pre-T-026-02 arm: the trident against the Steiner tree and nothing
+	// else. Since T-026-02 the row lines take this valve outright — they are
+	// built from the head rows the layout already knows rather than from a
+	// lattice re-derived out of the head positions, and on a short lattice off
+	// one bearing that is the same shape with fewer setups. So the claim this
+	// describe was written for — the trident ships where a spine is the cheaper
+	// install — is held here on the two shapes it was a claim about.
+	const twoShapes = routeLaterals(stations, hillyYard, {
+		zones: sprayZones,
+		seed: SEED,
+		rowLines: false
+	});
 	const priced = (net: DripNetwork): number =>
 		installerScore(net, undefined, undefined, undefined, undefined, hillyYard);
 
@@ -515,25 +532,26 @@ describe('the hilly yard’s upper lawn', () => {
 	});
 
 	it('ships a trident on the valve where one is cheaper', () => {
-		const laidAsTrident = shipped
+		const laidAsTrident = twoShapes
 			.filter((l) => l.net!.notes.some((n) => n.startsWith('router: trident')))
 			.map((l) => l.stationId);
 		expect(laidAsTrident).toContain('z-upper-lawn-s2');
-		const net = shipped.find((l) => l.stationId === 'z-upper-lawn-s2')!.net!;
+		const net = twoShapes.find((l) => l.stationId === 'z-upper-lawn-s2')!.net!;
 		const was = control.find((l) => l.stationId === 'z-upper-lawn-s2')!.net!;
 		// Cheaper to install than the Steiner-only control, and the note says the
 		// margin it won by rather than leaving a reader to take it on trust.
 		expect(priced(net)).toBeLessThan(priced(was));
-		const duel = net.notes.find((n) => n.startsWith('best of two shapes'))!;
-		expect(duel).toMatch(/against trident [0-9.]+ — the trident ships by [0-9.]+/);
+		const duel = net.notes.find((n) => n.startsWith('best of three shapes'))!;
+		expect(duel).toMatch(/against trident [0-9.]+/);
+		expect(duel).toMatch(/the trident ships by [0-9.]+/);
 		// And it is a real run: every head on the valve gets its swing off it.
-		const lateral = shipped.find((l) => l.stationId === 'z-upper-lawn-s2')!;
+		const lateral = twoShapes.find((l) => l.stationId === 'z-upper-lawn-s2')!;
 		expect(lateral.swings.length).toBe(lateral.heads.length);
 		expect(materializeLaterals(lateral, hillyYard).segments.length).toBeGreaterThan(0);
 	});
 
 	it('lays it as one spine with straight branches square off it', () => {
-		const net = shipped.find((l) => l.stationId === 'z-upper-lawn-s2')!.net!;
+		const net = twoShapes.find((l) => l.stationId === 'z-upper-lawn-s2')!.net!;
 		const said = net.notes.find((n) => n.startsWith('trident:'))!;
 		expect(said).toBeDefined();
 		expect(said).toMatch(/one spine on bearing [0-9.]+° across ([0-9]+) limb/);
@@ -572,13 +590,13 @@ describe('the crescent yard’s kidney lawn', () => {
 			const net = lateral.net!;
 			const router = net.notes.find((n) => n.startsWith('router: '))!;
 			expect(router, lateral.stationId).not.toContain('trident');
-			const duel = net.notes.find((n) => n.startsWith('best of two shapes'))!;
+			const duel = net.notes.find((n) => n.startsWith('best of three shapes'))!;
 			expect(duel, lateral.stationId).toBeDefined();
 			// Either the candidate was laid and priced and lost by a stated
 			// margin, or no spine reaches this ground at all — and the note says
 			// which. A curve is not a thing you cut in straight lines.
 			expect(duel, lateral.stationId).toMatch(
-				/against trident [0-9.]+ — the Steiner tree ships by [0-9.]+|no spine down this ground reaches everything it waters/
+				/against trident [0-9.]+ — the free-space Steiner ships by [0-9.]+|no trident \(this ground does not take one\)/
 			);
 		}
 	});
@@ -655,7 +673,7 @@ describe.each([
 		let asked = 0;
 		for (const lateral of plan.laterals) {
 			if (!lateral.net) continue;
-			if (lateral.net.notes.some((n) => n.startsWith('best of two shapes'))) asked++;
+			if (lateral.net.notes.some((n) => n.startsWith('best of three shapes'))) asked++;
 			if (!lateral.net.notes.some((n) => n.startsWith('router: trident'))) continue;
 			expect(laidM(lateral.net), lateral.stationId).toBeGreaterThan(0);
 		}

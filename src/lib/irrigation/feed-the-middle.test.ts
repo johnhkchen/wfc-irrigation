@@ -94,7 +94,7 @@ function straightRun(valveX: number): { yard: Yard; station: LateralStation } {
 			arcDeg: 360,
 			flowLpm: FLOW_LPM
 		});
-	return { yard, station: { id: 'z-strip-s1', zoneId: 'z-strip', heads } };
+	return { yard, station: { id: 'z-strip-s1', zoneId: 'z-strip', heads, rows: [] } };
 }
 
 const OPTS: LateralOptions = { zones, inletKPa: INLET_KPA };
@@ -188,19 +188,32 @@ describe('a straight eight-head lateral, teed into its interior', () => {
 		// The plumber's move is about where the water ENTERS, not about tees for
 		// their own sake. With the valve beside the first head there is no
 		// interior to tee into that the water does not have to be dragged past
-		// first, so the pass leaves the run end-fed — and buys nothing.
+		// first, so the pass leaves the run end-fed — and cuts nothing.
 		const { yard, station } = straightRun(X0);
 		const shipped = routeLaterals([station], yard, OPTS)[0].net!;
-		// The control is the same run with the pass turned off — which is what
-		// "buys nothing" means. (It used to be `endFedControl`, the run pinned to
-		// cross at the first head's cell; since T-023-01 that pin is a different
-		// run from the free one, because a lateral held straight past its heads
-		// by their swing pipe no longer has to come to the first head's cell at
-		// all. The question here was never about the pin.)
+		// The control is the same run with the pass turned off. (It used to be
+		// `endFedControl`, the run pinned to cross at the first head's cell;
+		// since T-023-01 that pin is a different run from the free one, because
+		// a lateral held straight past its heads by their swing pipe no longer
+		// has to come to the first head's cell at all. The question here was
+		// never about the pin.)
 		const control = routeLaterals([station], yard, { ...OPTS, feedPoint: false })[0].net!;
 		expect(tees(shipped)).toBe(0);
-		expect(worstPathLossKPa(shipped, flows)).toBeCloseTo(worstPathLossKPa(control, flows), 6);
-		expect(routeLaterals([station], yard, OPTS)[0].notes).toEqual([]);
+		expect(tees(control)).toBe(0);
+		// Re-pinned this session (T-026-02). The two arms used to be the same run
+		// to the last decimal and the pass wrote nothing at all. Now the
+		// constructed shapes are allowed a cell of raster doubling before the
+		// duel refuses them (steiner.ts `bestOfShapes`), the arm the pass
+		// re-routes settles a cell over, and it is a real cell: the worst path
+		// loses three kPa less on a 200 kPa inlet. So the claim this test holds
+		// is the one it was always about — the pass never buys a TEE on a run
+		// its valve already stands at the end of — and where it moves the
+		// crossing at all it says what that bought, in kPa and on the bill.
+		expect(worstPathLossKPa(shipped, flows)).toBeLessThanOrEqual(
+			worstPathLossKPa(control, flows) + 1e-9
+		);
+		const notes = routeLaterals([station], yard, OPTS)[0].notes;
+		for (const note of notes) expect(note).toMatch(/kPa|tees/);
 	});
 });
 

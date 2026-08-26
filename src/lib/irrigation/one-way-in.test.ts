@@ -517,11 +517,16 @@ describe('what one way in costs, against the same run with the rule off', () => 
 		// (open-tree.ts `junctionCost`), and the trunk that valve gets is
 		// straight enough to come onto its lawn once on its own — so holding it
 		// to one way in costs it nothing and its score does not move.
+		//
+		// Re-pinned again this session (T-026-02): z-front-s1 dropped off in its
+		// turn. That valve now ships as ROW LINES — one pull down each row of
+		// heads the layout laid, with the header on their near ends — and a comb
+		// like that comes onto its lawn once by construction, so holding it to
+		// one way in costs it nothing either.
 		const stations = [...moved].filter(([label]) => !label.startsWith('drip '));
 		expect(stations.map(([label]) => label).sort()).toEqual([
 			'z-back-s1',
 			'z-back-s2',
-			'z-front-s1',
 			'z-front-s2',
 			'z-front-s3'
 		]);
@@ -545,12 +550,20 @@ describe('what one way in costs, against the same run with the rule off', () => 
 		// cheaper basin — stopped moving at all. So the rule costs something on
 		// every run it touches, and nothing anywhere else, which is the plainest
 		// shape this claim has ever had.
+		// Constructed shapes ship on this yard again since T-026-02 — z-front-s1
+		// as row lines — but not on any run the rule moved: what the list above
+		// holds is that the shapes and the price do not have to be reasoned
+		// about together.
 		const changedShape = new Set(
 			zoneSupply(shipped, sampleZones)
-				.filter(({ net }) => net.notes.some((n) => n.startsWith('router: trident')))
+				.filter(({ net }) =>
+					net.notes.some(
+						(n) => n.startsWith('router: trident') || n.startsWith('router: row lines')
+					)
+				)
 				.map(({ label }) => label)
 		);
-		expect([...changedShape].sort()).toEqual([]);
+		expect(stations.filter(([label]) => changedShape.has(label))).toEqual([]);
 		for (const [label, [was, now]] of stations) {
 			expect(now, `${label} got dearer, not cheaper`).toBeGreaterThan(was);
 			expect(now, `${label} stayed inside half again`).toBeLessThanOrEqual(was * 1.45);

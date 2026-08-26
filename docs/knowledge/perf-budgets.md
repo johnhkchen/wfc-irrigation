@@ -34,6 +34,24 @@ paths measured (kept as a list, not a table — the parser reads tables):
 - **madrona** 1808.8 ms — lay the laterals
 - **crescent** 2310.8 ms — route, first look: wall trees → walk the ladder → …
 
+Re-measured 2026-08-26 on T-026-02, which adds a third router (row-lines.ts —
+one straight pull down each row of heads, with a header joining their ends) and
+so is exactly the kind of change this note asks to be re-measured for. Same
+laptop, same command, same seed. Every yard came in FASTER than the numbers
+above were set from, because a comb is cheap to build and the shape it ships
+gives the passes downstream less to chew on:
+
+- **sample** 809.7 ms — lay the laterals
+- **hilly** 314.5 ms — route: lower bed and shrubs → walk the ladder → …
+- **madrona** 1598.5 ms — lay the laterals
+- **crescent** 1426.4 ms — lay the laterals
+
+The budgets are LEFT WHERE THEY ARE rather than halved to match. They are meant
+to catch a stage getting several times dearer, and the server suite runs the
+sample yard's check alongside seventy-odd other files on the same cores — a
+budget cut to twice a quiet-laptop reading would fail on contention and teach
+people to ignore it.
+
 Re-measure and re-record when the solver's shape changes on purpose — a new
 router, a wider search — rather than raising a number to make a red run go
 green.

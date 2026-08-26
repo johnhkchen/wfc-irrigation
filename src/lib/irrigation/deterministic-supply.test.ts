@@ -89,11 +89,15 @@ describe('every supply network says who laid it', () => {
 		for (const { label, net } of nets) {
 			const router = net.notes.find((n) => n.startsWith('router: '));
 			expect(router, `${label}: names its router`).toBeDefined();
-			// Two shapes can ship now (T-024-02): the free-space Steiner tree, and
-			// the constructed trident where a spine and straight branches cost the
-			// installer less. Either way the line names the router and says it is
-			// deterministic, which is what this pins.
-			expect(router, label).toMatch(/(Steiner|trident), (constructed and )?deterministic/);
+			// Three shapes can ship now (T-024-02, widened by T-026-02): the
+			// free-space Steiner tree, the constructed trident where a spine and
+			// straight branches cost the installer less, and the row lines where a
+			// pull down each row of heads costs less still. Whichever it is, the
+			// line names the router and says it is deterministic, which is what
+			// this pins.
+			expect(router, label).toMatch(
+				/(Steiner|trident|row lines), (constructed and )?deterministic/
+			);
 			expect(router, `${label}: names its tubing`).toContain(`${net.tubingM.toFixed(2)} m`);
 		}
 	});
