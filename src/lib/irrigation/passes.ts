@@ -40,6 +40,15 @@
  * {@link MIN_MACHINE_PASS_M}, because a cut that short is somebody on their
  * knees with a spade rather than a machine at all.
  *
+ * - **A bearing is a re-sight.** Passes are free of each other but DIRECTIONS
+ *   are not: {@link bearingFamilies} folds every cut's chord mod 180 and
+ *   clusters them within the same {@link PASS_BEARING_TOLERANCE_DEG} a pass is
+ *   allowed to wander, so "one bearing family" and "one pass" agree about
+ *   angles. Only the cuts a machine makes are counted — nobody strings a line
+ *   for a stub they dig by hand. Every family past the first two costs
+ *   {@link BEARING_FAMILY_COST} — the first two being the orthogonal pair
+ *   every yard lays pipe in for nothing (T-026-04).
+ *
  * Deterministic: same plan, same passes, same order, every time. Pure and
  * framework-free — no DOM, no `Math.random`. Units follow types.ts: meters,
  * plan-local, y DOWN, bearings in degrees clockwise on screen.
@@ -106,6 +115,47 @@ export const MIN_MACHINE_PASS_M = 2;
  * prefers too.
  */
 export const SHORT_PASS_FACTOR = 2;
+
+/**
+ * What one more BEARING FAMILY costs, in meters-equivalent of plain
+ * tubing-laying: **3**.
+ *
+ * A pass is a setup; a bearing is a re-sight. Every family of parallel cuts on
+ * a job is one more direction somebody has to establish and hold in their
+ * head on dig day: a peg at each end, a string pulled and squinted down, the
+ * spoil side agreed, and every later cut on that family checked against it. Six
+ * passes on two bearings is one string line moved five times; six passes on six
+ * bearings is six lines, six sightings, and six chances to put a trench in
+ * eight degrees off.
+ *
+ * Three meters is deliberately less than a pass setup ({@link
+ * PASS_SETUP_COST} = 4) and a long way under a tee (`TEE_COST` = 8): a new
+ * bearing is cheaper than a new setup because the setup happens anyway, and no
+ * number of bearings should ever buy a fitting. It is a real installer cost, so
+ * it may buy meters the way a setup does — but it is priced to NUDGE. Two
+ * layouts a meter apart (3 m-equivalent of trench) are exactly where it
+ * speaks, and a layout that saves a tee's worth of hardware wins on either
+ * price.
+ *
+ * It is charged per family and never per meter. A length multiplier on
+ * alignment is the failure mode `GRAIN_WEIGHT` (grain.ts) is a monument to:
+ * the plan is minimally spanning, and alignment must never buy meters by the
+ * meter. Counting families is counting events an installer really pays for,
+ * which is the same thing {@link PASS_SETUP_COST} counts.
+ */
+export const BEARING_FAMILY_COST = 3;
+
+/**
+ * How many bearing families a yard gets for nothing: **2**.
+ *
+ * Every yard has an orthogonal pair — along the fence and across it — and no
+ * plan that lays pipe in a rectangle can do without both. Charging for them
+ * would charge every layout the same amount for being a layout, which moves no
+ * comparison and only makes the numbers larger. So the first two are free and
+ * the third one is the first thing anybody pays for, which is also the first
+ * one an installer notices.
+ */
+export const FREE_BEARING_FAMILIES = 2;
 
 /** The contexts that go in a trench at all — the ones a pass is made of. */
 const TRENCHED: ReadonlySet<LayingContext> = new Set<LayingContext>(['dig', 'sleeve']);
@@ -501,17 +551,173 @@ export function passCostM(
 export const passMetersM = (passes: readonly Pass[]): number =>
 	passes.reduce((sum, pass) => sum + pass.lengthM, 0);
 
+// ---------------------------------------------------------------------------
+// Bearing families: how many directions the day is sighted in
+// ---------------------------------------------------------------------------
+
+/** One direction the day's cuts are sighted in, and how many of them ride it. */
+export interface BearingFamily {
+	/**
+	 * The family's own bearing, degrees in **[0, 180)** — the lowest-bearing
+	 * member of it, which is the first cut the sweep met.
+	 */
+	bearingDeg: number;
+	/** How many passes are cut on it. */
+	passes: number;
+}
+
+/** `deg` folded into [0, 180): a pull and its reverse are ONE family. */
+const fold180 = (deg: number): number => {
+	const d = ((deg % 180) + 180) % 180;
+	return d === 180 ? 0 : d;
+};
+
+/**
+ * The BEARING FAMILIES a set of passes is cut on — the directions somebody has
+ * to sight, string and hold in their head on dig day.
+ *
+ * Each pass is read by its CHORD, source end to far end, which is the line the
+ * operator strings before dropping the boom; a pass wanders off it by at most
+ * {@link PASS_BEARING_TOLERANCE_DEG} by construction, so the chord is the whole
+ * of what the cut is aimed at. The chord is folded mod 180 — a pull north and
+ * the same pull south are one string line, exactly as `principalBearingDeg`
+ * (grain.ts) folds a grain axis — and a pass whose ends coincide has no bearing
+ * to read and is left out.
+ *
+ * **Only a MACHINABLE pass is aimed at anything.** A cut under
+ * {@link MIN_MACHINE_PASS_M} is somebody kneeling with a spade (it is priced as
+ * that, at {@link SHORT_PASS_FACTOR}), and nobody drives two pegs and pulls a
+ * string for twenty centimeters of trench — they eyeball it and dig. Counting
+ * those would be worse than pedantic: a run traced onto a raster ends in little
+ * jogs of a fifth of a meter apiece, each on a bearing of its own, and a score
+ * that charged a re-sight for every one of them would read a clean spine with
+ * five square branches as thirteen directions and refuse to lay it. So the
+ * short cuts are dropped here, and the day's bearings are the bearings a
+ * machine is actually aimed along.
+ *
+ * Then: sort, then sweep. The folded bearings are sorted ascending and walked
+ * once; a bearing joins the family in hand while it stays within
+ * `toleranceDeg` of that family's FIRST member, and starts a new family
+ * otherwise. Measuring against the first member rather than the last is the
+ * same guard {@link splitPieces} puts on a pass — it stops a fan of cuts
+ * creeping through ninety degrees ten at a time and calling itself one string
+ * line — and it makes every family span no more than the tolerance, so any two
+ * cuts in one family really are within it of each other.
+ *
+ * The wrap at 0/180 is closed at the end: 179° and 1° are two degrees apart on
+ * the ground, so the last family and the first are merged where their union
+ * still spans no more than the tolerance. Both halves keep their meaning
+ * because the tolerance is far under 90 — no third family can reach round.
+ *
+ * Deterministic: the same passes give the same families in the same order,
+ * every time.
+ */
+export function bearingFamilies(
+	passes: readonly Pass[],
+	toleranceDeg: number = PASS_BEARING_TOLERANCE_DEG
+): BearingFamily[] {
+	const bearings: number[] = [];
+	for (const pass of passes) {
+		if (!pass.machinable) continue;
+		const from = pass.points[0];
+		const to = pass.points[pass.points.length - 1];
+		if (!from || !to || dist(from, to) <= EPS_M) continue;
+		bearings.push(fold180(angleOfDeg(sub(to, from))));
+	}
+	if (bearings.length === 0) return [];
+	bearings.sort((a, b) => a - b);
+
+	const families: { first: number; last: number; passes: number }[] = [];
+	for (const deg of bearings) {
+		const open = families[families.length - 1];
+		if (open && deg - open.first <= toleranceDeg + EPS_DEG) {
+			open.last = deg;
+			open.passes++;
+		} else families.push({ first: deg, last: deg, passes: 1 });
+	}
+
+	// 179 and 1 are one string line. The two ends of the sorted sweep are the
+	// only pair that can be, and they join only if the whole of what they would
+	// become still fits inside the tolerance.
+	const first = families[0];
+	const last = families[families.length - 1];
+	if (families.length > 1 && first.last + 180 - last.first <= toleranceDeg + EPS_DEG) {
+		families.pop();
+		first.first = last.first;
+		first.passes += last.passes;
+	}
+	return families.map((family) => ({ bearingDeg: family.first, passes: family.passes }));
+}
+
+/**
+ * What the DIRECTIONS a set of passes is cut in cost, in meters-equivalent of
+ * plain tubing-laying: {@link BEARING_FAMILY_COST} for every family past the
+ * first {@link FREE_BEARING_FAMILIES}.
+ *
+ * The free pair is the orthogonal one every yard gets for laying pipe in a
+ * rectangle at all; what is charged is the third string line and the fourth,
+ * which are the ones an installer counts on the way to the truck.
+ */
+export function bearingFamilyCostM(
+	passes: readonly Pass[],
+	familyCost: number = BEARING_FAMILY_COST,
+	free: number = FREE_BEARING_FAMILIES,
+	toleranceDeg: number = PASS_BEARING_TOLERANCE_DEG
+): number {
+	if (familyCost <= 0) return 0;
+	return familyCost * Math.max(0, bearingFamilies(passes, toleranceDeg).length - free);
+}
+
 /** How many meters is `n` said out loud. */
 const say = (m: number): string => `${m.toFixed(1)} m`;
 
+/** Small counts said the way somebody would say them out loud. */
+const COUNT_WORDS = [
+	'no',
+	'one',
+	'two',
+	'three',
+	'four',
+	'five',
+	'six',
+	'seven',
+	'eight',
+	'nine',
+	'ten'
+];
+
+/** How many is `n`, in words up to ten and in digits past it. */
+const count = (n: number): string => COUNT_WORDS[n] ?? String(n);
+
+/**
+ * How many directions the day is sighted in, in plain words: `every cut on two
+ * bearings`.
+ *
+ * "Bearings", not families — a family is what {@link bearingFamilies} calls
+ * them and not what anybody says in a yard. It is the line a person reads to
+ * know how many string lines they will pull before they are done.
+ */
+const bearingNote = (passes: readonly Pass[]): string => {
+	const families = bearingFamilies(passes).length;
+	if (families === 0) return '';
+	return families === 1
+		? ', every cut on one bearing'
+		: `, every cut on ${count(families)} bearings`;
+};
+
 /**
  * The work session in the words a person with a trencher would use: `dig day:
- * 46.0 m in 5 trench runs, longest 18.0 m`.
+ * 46.0 m in 5 trench runs, longest 18.0 m, every cut on two bearings`.
  *
  * "Trench runs", never "passes" — a pass is what this module calls them and
  * not what anybody says in a yard. When one of them is too short to machine
  * the line says so, because that is the part of the day somebody spends on
  * their knees.
+ *
+ * The bearings are the last thing said and they are said every time (T-026-04):
+ * how many string lines the day needs is what somebody carries onto the ground
+ * with them, and a plan cut on two of them is a different day from the same
+ * meters cut on six.
  */
 export function digDayNote(passes: readonly Pass[]): string {
 	if (passes.length === 0) return 'dig day: no ground to open';
@@ -526,7 +732,7 @@ export function digDayNote(passes: readonly Pass[]): string {
 		byHand === 0
 			? ''
 			: `, ${byHand === 1 ? '1 of them' : `${byHand} of them`} too short to machine — dig ${byHand === 1 ? 'it' : 'them'} by hand`;
-	return `dig day: ${say(passMetersM(passes))} in ${runs}, longest ${say(longest)}${hand}`;
+	return `dig day: ${say(passMetersM(passes))} in ${runs}, longest ${say(longest)}${bearingNote(passes)}${hand}`;
 }
 
 /** How many passes each network is dug in, in the order {@link digPasses} lists them. */

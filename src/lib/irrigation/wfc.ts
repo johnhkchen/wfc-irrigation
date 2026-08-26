@@ -52,25 +52,32 @@ export {
 	layingContext
 } from './laying';
 import {
+	BEARING_FAMILY_COST,
+	FREE_BEARING_FAMILIES,
 	PASS_BEARING_TOLERANCE_DEG,
 	PASS_SETUP_COST,
 	SHORT_PASS_FACTOR,
+	bearingFamilyCostM,
 	networkPasses,
 	passCostM
 } from './passes';
 
 export {
+	BEARING_FAMILY_COST,
+	FREE_BEARING_FAMILIES,
 	MIN_MACHINE_PASS_M,
 	PASS_BEARING_TOLERANCE_DEG,
 	PASS_SETUP_COST,
 	SHORT_PASS_FACTOR,
+	bearingFamilies,
+	bearingFamilyCostM,
 	digPasses,
 	digDayNote,
 	networkPasses,
 	passCostM,
 	splitPasses
 } from './passes';
-export type { Pass } from './passes';
+export type { BearingFamily, Pass } from './passes';
 import { isLayable, layableMask } from './keep-out';
 import { elevationAt } from './terrain';
 import { nearestOnLines, networkPolylines, servingCell, tautNote, withTautMeters } from './taut';
@@ -723,15 +730,21 @@ function pricedScore(
 		prices.depth * t.deepest +
 		parallelPenalty * parallelRunPairs(net) +
 		pressurePenalty(net, pressure) +
-		passPrice(net, prices, yard, openGround) +
+		machinePrice(net, prices, yard, openGround) +
 		closureCost(net, prices, openGround, yard)
 	);
 }
 
 /**
- * What the SETUPS this network's trench needs cost, in meters of tubing —
+ * What the MACHINE this network's trench needs costs, in meters of tubing —
  * {@link PASS_SETUP_COST} a pass plus the hand-dig premium on the ones too
- * short to machine (passes.ts).
+ * short to machine, and {@link BEARING_FAMILY_COST} for every direction past
+ * the first {@link FREE_BEARING_FAMILIES} the day has to be sighted in
+ * (passes.ts).
+ *
+ * Both terms are read off ONE list of passes, cut once: a bearing family is a
+ * property of the cuts, not a second measurement of the layout, and counting
+ * them twice would be both slower and a chance for the two answers to drift.
  *
  * Zero without a yard, and for the same reason {@link tubingCostM} charges
  * plain meters without one: until the ground is known there is no telling a
@@ -749,13 +762,13 @@ function pricedScore(
  * shared corridor: it would drop in, be billed for the privilege, and lose to
  * the comb (T-026-03).
  */
-function passPrice(
+function machinePrice(
 	net: DripNetwork,
 	prices: PriceList,
 	yard?: Yard,
 	openGround?: Uint8Array
 ): number {
-	if (!yard || prices.passSetup <= 0) return 0;
+	if (!yard || (prices.passSetup <= 0 && prices.bearingFamily <= 0)) return 0;
 	const { origin, cellM, cols, rows } = net.grid;
 	const alreadyDug = openGround
 		? (at: Vec2): boolean => {
@@ -765,13 +778,18 @@ function passPrice(
 				return openGround[r * cols + c] === OPEN_TRENCH;
 			}
 		: undefined;
-	return passCostM(
-		networkPasses(net.zoneId, net, SCORED_RUN_CLASS, yard, {
-			toleranceDeg: PASS_BEARING_TOLERANCE_DEG,
-			...(alreadyDug ? { alreadyDug } : {})
-		}),
-		prices.passSetup,
-		prices.shortPass
+	const passes = networkPasses(net.zoneId, net, SCORED_RUN_CLASS, yard, {
+		toleranceDeg: PASS_BEARING_TOLERANCE_DEG,
+		...(alreadyDug ? { alreadyDug } : {})
+	});
+	return (
+		passCostM(passes, prices.passSetup, prices.shortPass) +
+		bearingFamilyCostM(
+			passes,
+			prices.bearingFamily,
+			FREE_BEARING_FAMILIES,
+			PASS_BEARING_TOLERANCE_DEG
+		)
 	);
 }
 
@@ -1038,6 +1056,16 @@ export const DEPTH_WEIGHT = 0.05;
  * late-branching layout looking free: a spine runs through a tee and keeps
  * cutting, while every extra bend is another setup nobody paid for before.
  *
+ * Since T-026-04 that machine term has a second half, and it is about AIM
+ * rather than setups: {@link BEARING_FAMILY_COST} for every bearing family the
+ * layout's cuts fall into past the first {@link FREE_BEARING_FAMILIES}
+ * (passes.ts). Six passes on six bearings used to cost exactly what six on two
+ * cost, and a hand plan says they do not — every new family is a string line
+ * to pull, a sighting to take, and one more thing to hold in your head on dig
+ * day. Gated on the yard like the setups, and priced to nudge: three meters is
+ * under a setup and a long way under a tee, so it can break a near-tie toward
+ * fewer directions and can never overrule real hardware.
+ *
  * The one term that does not survive: `scoreNetwork`'s 0.3 per non-emitting
  * pipe cell. It is a second, quieter charge for laying pipe on top of
  * `tubingM`, and with fittings priced honestly it only muddies what a meter
@@ -1109,6 +1137,15 @@ export interface PriceList {
 	passSetup: number;
 	/** What the trenched meters of a pass too short to machine cost, as a multiple. */
 	shortPass: number;
+	/**
+	 * Per BEARING FAMILY past the first {@link FREE_BEARING_FAMILIES} — one more
+	 * direction the day has to be sighted and strung in (passes.ts). Zero on a
+	 * price list that does not count re-sights, and zero on every network priced
+	 * without a yard, for the same reason {@link PriceList.passSetup} is: nothing
+	 * without a yard can say which meters are trenched, and only a trenched
+	 * meter is aimed at anything.
+	 */
+	bearingFamily: number;
 }
 
 /** The prices {@link installerScore} charges — what every selector reads. */
@@ -1120,7 +1157,8 @@ export const INSTALLER_PRICES: PriceList = {
 	nonEmitter: 0,
 	depth: DEPTH_WEIGHT,
 	passSetup: PASS_SETUP_COST,
-	shortPass: SHORT_PASS_FACTOR
+	shortPass: SHORT_PASS_FACTOR,
+	bearingFamily: BEARING_FAMILY_COST
 };
 
 /** The prices {@link scoreNetwork} charges — the control, and nothing else. */
@@ -1132,7 +1170,8 @@ export const SURVEYOR_PRICES: PriceList = {
 	nonEmitter: 0.3,
 	depth: 0,
 	passSetup: 0,
-	shortPass: 1
+	shortPass: 1,
+	bearingFamily: 0
 };
 
 /** The price list a given input's routers select by — see `DripInput.selectBy`. */
@@ -1162,11 +1201,20 @@ export function scoreTerms(prices: PriceList): string {
 	];
 	if (prices.nonEmitter > 0) parts.push(`${prices.nonEmitter}*non-emitter pipe cells`);
 	if (prices.depth > 0) parts.push(`${prices.depth}*deepest band`);
+	// The bearing families (T-026-04) ARE named, and the ticket asks for it in
+	// so many words: how many directions a day is sighted in is the one thing
+	// in this list a person can check by standing on the ground and looking,
+	// so a note that prices it says so even where its own number is zero.
+	if (prices.bearingFamily > 0)
+		parts.push(
+			`${prices.bearingFamily}*bearing families past the first ` +
+				`${FREE_BEARING_FAMILIES} (where a yard says which meters are trenched)`
+		);
 	// The trench-run setups (T-024-01) are deliberately NOT named here. Every
 	// caller that writes this line into a plan note is a router selecting
 	// without a yard, and a score with no yard behind it charges no setups at
 	// all — naming a term the note's own number does not contain would be a
-	// worse lie than leaving it out. `passPrice` says why the yard is the gate.
+	// worse lie than leaving it out. `machinePrice` says why the yard is the gate.
 	return parts.join(' + ');
 }
 
