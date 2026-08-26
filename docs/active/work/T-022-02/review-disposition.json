@@ -1,0 +1,7 @@
+{
+  "disposition": "note",
+  "reason": null,
+  "criterion_quote": "no zone supply segment runs parallel to the mainline within 1 m for more than 3 m (taut-geometry test on every fixture; trench-sharing wire is exempt)",
+  "evidence_citation": "src/lib/irrigation/tap-in.test.ts",
+  "summary": "Every drip zone on every fixture passes this except madrona's tree zone, which shares the box-to-box trench for 8 m — it already did so at 7 m before this ticket, and the tee that would end it costs 49.7 meter-equivalents against 29.1 for staying at the headworks."
+}
