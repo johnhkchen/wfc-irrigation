@@ -51,7 +51,7 @@ export {
 } from './laying';
 import { diggableMask, isDiggable } from './keep-out';
 import { elevationAt } from './terrain';
-import { networkPolylines, tautNote, withTautMeters } from './taut';
+import { nearestOnLines, networkPolylines, servingCell, tautNote, withTautMeters } from './taut';
 import { classifyTautCorners } from './bends';
 import { improveSteiner, routeSteiner } from './steiner';
 import type { PortalGate } from './portals';
@@ -69,7 +69,31 @@ export interface DripInput {
 	 * for that one cell — an in-bed cell is a dripline outlet, a tree well a
 	 * point emitter — and rides through to `DripCell.emitterLph`.
 	 */
-	emitters: Array<{ col: number; row: number; lph?: number }>;
+	emitters: Array<{
+		col: number;
+		row: number;
+		lph?: number;
+		/**
+		 * Where the DEVICE really stands, in plan meters — not the cell center.
+		 * Read only alongside `reachM`; absent, the cell is the whole answer, as
+		 * it always was.
+		 */
+		at?: Vec2;
+		/**
+		 * How far the pipe may stop SHORT of `at` and still have reached it,
+		 * meters — the flexible tail between the run and the device covers the
+		 * rest (components.ts `SWING_PIPE_MAX_M`, T-023-01). Absent or 0 pins
+		 * the terminal to its own cell, which is what every drip emitter wants:
+		 * a dripper sits on the line.
+		 *
+		 * A relaxed terminal is a DISK, not a point. The open planner
+		 * (open-tree.ts) is the router that reads it — it chooses topology in
+		 * continuous space, so a disk is a thing it can hold a straight run
+		 * through. The grid router pins every terminal to its cell whatever this
+		 * says, which is the conservative answer and the fallback.
+		 */
+		reachM?: number;
+	}>;
 	maxBands: number;
 	emitterLph: number;
 	/**
@@ -1857,19 +1881,71 @@ export function validateNetwork(net: DripNetwork, input: DripInput, yard?: Yard)
 	}
 
 	// Emitters: all present, pipe, flagged — and no phantom flags.
+	//
+	// A RELAXED terminal (T-023-01) is reached rather than plumbed to: the run
+	// satisfies it by passing within `reachM` of where the device really stands,
+	// and the flexible tail covers what is left. So the rule for one of those is
+	// measured on the polyline the network really lays, and the cell that
+	// closest point falls in is the cell that has to carry the flag. The
+	// guarantee is not weaker, it is the same guarantee said in meters: a
+	// terminal is served by pipe, and the pipe is close enough to reach it.
 	const emitterIdx = new Set<number>();
+	const wantLph = new Map<number, number>();
+	let laid: Vec2[][] | null = null;
 	for (const e of input.emitters) {
 		if (!inGrid(e.col, e.row)) {
 			v.push(`input emitter (${e.col},${e.row}) is outside the grid`);
 			continue;
 		}
-		emitterIdx.add(e.row * cols + e.col);
-		const cell = byIdx.get(e.row * cols + e.col);
-		if (!cell) v.push(`emitter (${e.col},${e.row}) carries no pipe`);
-		else if (!cell.emitter) v.push(`emitter (${e.col},${e.row}) is not flagged as an emitter`);
-		else if (emitterFlowLph(net, cell) !== (e.lph ?? net.emitterLph))
+		let i = e.row * cols + e.col;
+		const reachM = e.reachM ?? 0;
+		const own = byIdx.get(i);
+		// `reachM` is PERMISSION, not obligation. A router that plumbed straight
+		// to the cell — which is what the grid router does with every terminal —
+		// has satisfied the terminal the strict old way, and is read the strict
+		// old way. Only a run that did NOT come to the cell has to show it comes
+		// close enough to reach across.
+		if (reachM > 0 && e.at && !(own && own.emitter)) {
+			laid = laid ?? networkPolylines(net, yard);
+			const near = nearestOnLines(laid, e.at);
+			if (!near || near.distM > reachM + 1e-9) {
+				v.push(
+					`the terminal at (${e.at[0].toFixed(2)},${e.at[1].toFixed(2)}) stands ` +
+						`${near ? near.distM.toFixed(2) : '∞'} m off this run's pipe, past the ` +
+						`${reachM.toFixed(2)} m of flexible pipe that is meant to reach it`
+				);
+				continue;
+			}
+			// Which cell the pipe is tapped in. The polyline is continuous and the
+			// cell chain that carries it is not — a leg run diagonally passes
+			// through corners the 4-connected chain steps around — so the cell is
+			// the nearest one of this network's own, and the flagged one where
+			// there is a choice.
+			const served = servingCell(net, near.at);
+			if (!served) {
+				v.push(
+					`the terminal at (${e.at[0].toFixed(2)},${e.at[1].toFixed(2)}) is reached from ` +
+						`a cell that carries no pipe`
+				);
+				continue;
+			}
+			i = served.row * cols + served.col;
+		}
+		emitterIdx.add(i);
+		// Two devices served off one cell is one tee with two risers, so what the
+		// cell has to discharge is what both of them draw.
+		wantLph.set(i, (wantLph.get(i) ?? 0) + (e.lph ?? net.emitterLph));
+		const cell = byIdx.get(i);
+		if (!cell) v.push(`emitter (${i % cols},${(i / cols) | 0}) carries no pipe`);
+		else if (!cell.emitter)
+			v.push(`emitter (${i % cols},${(i / cols) | 0}) is not flagged as an emitter`);
+	}
+	for (const [i, lph] of wantLph) {
+		const cell = byIdx.get(i);
+		if (!cell || !cell.emitter) continue; // already said, above
+		if (emitterFlowLph(net, cell) !== lph)
 			v.push(
-				`emitter (${e.col},${e.row}) discharges ${emitterFlowLph(net, cell)} Lph, the input asked for ${e.lph ?? net.emitterLph}`
+				`emitter (${cell.col},${cell.row}) discharges ${emitterFlowLph(net, cell)} Lph, the input asked for ${lph}`
 			);
 	}
 	for (const [i, cell] of byIdx) {

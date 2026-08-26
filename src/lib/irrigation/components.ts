@@ -409,6 +409,85 @@ export function deviceSpec(kind: DeviceKind): DeviceSpec {
 	return spec;
 }
 
+// ---------------------------------------------------------------------------
+// The last eighteen inches: the swing assembly
+// ---------------------------------------------------------------------------
+
+/**
+ * How far a sprinkler head may stand off the lateral that feeds it, meters:
+ * **0.45 m — about 18 inches**, and the reason a trunk does not have to bend
+ * to every head.
+ *
+ * In the ground a head is never plumbed rigidly onto the lateral. Between the
+ * tee on the pipe and the riser under the head goes a short length of flexible
+ * swing pipe ("funny pipe") on barbed ells — and every residential
+ * installation guide gives the same rule of thumb: **12 to 18 inches of it on
+ * every head** (Rain Bird and Hunter installation instructions; the
+ * swing-joint / flexible-riser detail in NRCS CPS 442 practice drawings). It
+ * is there so the head can be squared up and set to grade after the trench is
+ * backfilled, so a mower or a boot bends the assembly instead of cracking the
+ * lateral, and so replacing a head is a hand-tool job.
+ *
+ * Eighteen inches is the top of that band, so it is the honest ceiling: the
+ * lateral must pass within this of a head, and no further. Everything the
+ * relaxation buys — a trunk held straight past a row of slightly offset heads
+ * — is bought inside this one number. {@link FEEDER_STUB_M} in materialize.ts
+ * is the same idea one size down, for the ¼″ stub out to a point emitter.
+ */
+export const SWING_PIPE_MAX_M = 0.45;
+
+/** The swing assembly as a thing you buy, one per sprinkler head. */
+export interface SwingAssemblySpec {
+	/** What the parts list calls it. */
+	item: string;
+	/** How it is specified when you buy it, in plain words. */
+	spec: string;
+	/** Longest flexible run it covers, meters — {@link SWING_PIPE_MAX_M}. */
+	maxLengthM: number;
+	/**
+	 * Pressure loss through the assembly, kPa. **Zero, on purpose**: a head is
+	 * specified at the pressure at its own inlet, and the swing joint is inside
+	 * that — the nozzle's regulated-body allowance (30 psi at a spray, 45 at a
+	 * rotary; irrigation-numbers.md "Sprinkler layout") is quoted with the
+	 * riser and its flexible tail already in it. So the hydraulic audit reads
+	 * exactly the same numbers with the swings as without them; adding a
+	 * second helping of loss here would be counting the same centimeters twice.
+	 */
+	lossKPa: number;
+}
+
+/**
+ * The swing assembly: barbed ell, flexible swing pipe, barbed ell, and the
+ * riser the head screws onto. Bought as a kit, one per head — never cut from
+ * the lateral roll, never trenched, and never counted as meters of pipe. It is
+ * the last eighteen inches, and it is a part, not a run.
+ */
+export const SWING_ASSEMBLY: Readonly<SwingAssemblySpec> = Object.freeze({
+	item: 'swing joint kit',
+	spec: 'barbed ells and flexible swing pipe up to 0.45 m — one per head, cut to fit on site',
+	maxLengthM: SWING_PIPE_MAX_M,
+	lossKPa: 0
+});
+
+/**
+ * One head's last eighteen inches: where the lateral really passes, where the
+ * head really stands, and the flexible pipe between them.
+ *
+ * `lengthM` is measured on the pipe as it is LAID — the nearest point of the
+ * lateral's own taut polyline — not on the cell the router happened to route
+ * through. That is the length somebody cuts.
+ */
+export interface SwingConnection {
+	/** The head this assembly serves — `SprinklerHead.id`. */
+	headId: string;
+	/** Where it leaves the lateral. */
+	from: Vec2;
+	/** The head itself. */
+	to: Vec2;
+	/** Meters of flexible pipe between them. */
+	lengthM: number;
+}
+
 /** Emitter spacing along drip tape, meters — the spacing its 2.2 Lph outlet is quoted at. */
 export const TAPE_EMITTER_SPACING_M = TAPE_SPEC.emitterSpacingM;
 
@@ -590,6 +669,18 @@ export interface DripSystem {
 	 */
 	bends: number;
 	devices: PlacedDevice[];
+	/**
+	 * The swing assemblies on this system — one per sprinkler head, the short
+	 * flexible tail between the lateral and the head standing off it
+	 * ({@link SWING_PIPE_MAX_M}). Absent on a drip system: a dripper sits on
+	 * the line, and a bubbler takes the ¼″ feeder stub instead.
+	 *
+	 * Deliberately NOT `segments`. A swing is bought as a kit, laid by hand
+	 * after the trench is closed, and never dug — so it must not reach the
+	 * pipe-by-class lines of the parts list, the trench ledger, or the meters
+	 * `installerScore` prices.
+	 */
+	swings?: SwingConnection[];
 	edges: DripEdge[];
 	notes: string[];
 }
