@@ -22,7 +22,7 @@
  * framework-free — no DOM, no `Math.random`.
  */
 import type { DeviceKind, DripPartRef, DripSystem, PipeClass } from './components';
-import { PIPE_CLASSES } from './components';
+import { PIPE_CLASSES, SWING_PIPE_MAX_M } from './components';
 import { checkFlows } from './hydraulic-flow';
 import { KIT_NODE_ID } from './materialize';
 import { dist } from './geometry';
@@ -91,7 +91,7 @@ const LPH_PER_LPM = 60;
 /** Something about the pressure in this zone that a person should know. */
 export interface HydraulicViolation {
 	zoneId: string;
-	kind: 'zone-variation' | 'end-of-run' | 'flow-cap';
+	kind: 'zone-variation' | 'end-of-run' | 'flow-cap' | 'swing-reach';
 	/** The device node it is about, where it is about one device. */
 	nodeId?: string;
 	/** Plain kitchen-table English — this is what the UI shows. */
@@ -424,6 +424,30 @@ export function auditLateral(system: DripSystem, yard: Yard, valveKPa: number): 
 				`One run of ${segment.class} on ${system.zoneId} is being asked to carry ` +
 				`${Math.round(flowLph / 60)} litres a minute, and that size of pipe is only good for ` +
 				`${Math.round(limitLph / 60)}. Split this valve, or run a bigger pipe to it.`
+		});
+	}
+
+	// The last eighteen inches (T-023-01). The lateral is allowed to pass a head
+	// rather than bend to it, and the flexible swing pipe closes the gap — but
+	// only up to what a swing assembly IS. Past that the plan is quietly asking
+	// somebody to plumb a head with pipe nobody sells for the job, and it says
+	// so here rather than letting the drawing imply it is fine.
+	//
+	// It costs no pressure and so moves no number in this walk: a head is
+	// specified at the pressure at its own inlet, and the swing joint is inside
+	// that allowance already (components.ts `SWING_ASSEMBLY.lossKPa`). This is a
+	// check on the geometry, sitting beside the hydraulics because a person
+	// reading a station reads both in one place.
+	for (const swing of system.swings ?? []) {
+		if (swing.lengthM <= SWING_PIPE_MAX_M + 1e-9) continue;
+		violations.push({
+			zoneId: system.zoneId,
+			kind: 'swing-reach',
+			nodeId: swing.headId,
+			message:
+				`The sprinkler ${swing.headId} on ${system.zoneId} stands ` +
+				`${swing.lengthM.toFixed(2)} m from the nearest pipe, and a swing joint reaches ` +
+				`${SWING_PIPE_MAX_M.toFixed(2)} m. Run the lateral nearer this head, or move it.`
 		});
 	}
 

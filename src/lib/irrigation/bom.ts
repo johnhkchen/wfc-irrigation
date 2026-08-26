@@ -24,7 +24,7 @@
  * framework-free — no DOM, no `Math.random`.
  */
 import type { DeviceKind, DripSystem, FittingKind, PipeClass, DripZoneStyle } from './components';
-import { DEVICE_CATALOG, FITTING_PORTS, PIPE_CLASSES } from './components';
+import { DEVICE_CATALOG, FITTING_PORTS, PIPE_CLASSES, SWING_ASSEMBLY } from './components';
 import type { Manifold } from './manifold';
 import {
 	MAINLINE_LABEL,
@@ -468,6 +468,26 @@ export function billOfMaterials(
 			item: kind,
 			spec: `${compensation}${wetted}`,
 			quantity: count,
+			unit: 'each'
+		});
+	}
+
+	// --- Swing joints: the last eighteen inches, one per head ----------------
+	//     Counted off the swings themselves and not off the head list, because
+	//     the swing is what is actually plumbed: a head the plan could not reach
+	//     has no assembly to buy. They are NOT pipe — never meters off a roll,
+	//     never a meter of trench — which is exactly why they are a device line
+	//     and not a `lateral-19mm` one (components.ts `SWING_ASSEMBLY`).
+	const swings = [...systems, ...(supply.lateralSystems ?? [])].reduce(
+		(n, system) => n + (system.swings?.length ?? 0),
+		0
+	);
+	if (swings > 0) {
+		lines.push({
+			category: 'device',
+			item: SWING_ASSEMBLY.item,
+			spec: SWING_ASSEMBLY.spec,
+			quantity: swings,
 			unit: 'each'
 		});
 	}
