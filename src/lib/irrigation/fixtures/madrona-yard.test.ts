@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { madronaYard, madronaZones } from './madrona-yard';
 import { ringArea, pointInRing } from '../geometry';
-import { isDiggable, plotIsKeepOut } from '../keep-out';
+import { isDiggable, isLayable, plotIsKeepOut } from '../keep-out';
 import { buildPlan, dripInputFor } from '../plan';
 import { validateNetwork } from '../wfc';
 import { buildLateralInput, lateralStations } from '../laterals';
@@ -198,9 +198,21 @@ describe('the Madrona property solves out of the box', () => {
 			grid.origin[0] + (c + 0.5) * grid.cellM,
 			grid.origin[1] + (r + 0.5) * grid.cellM
 		];
-		for (const net of [...plan.dripNets, ...plan.laterals.map((l) => l.net!)]) {
+		// A pressurized lateral is still dug, every meter of it.
+		for (const lateral of plan.laterals) {
+			for (const cell of lateral.net!.cells) {
+				expect(isDiggable(cellPoint(lateral.net!.grid, cell.col, cell.row), madronaYard)).toBe(
+					true
+				);
+			}
+		}
+		// Drip went low-pressure this session: its line may lie ACROSS unflagged
+		// paving on grade, so it answers to `isLayable`. The deck is a structure
+		// and the flagged flagstones are flagged, so neither gets a meter either
+		// way (keep-out.ts).
+		for (const net of plan.dripNets) {
 			for (const cell of net.cells) {
-				expect(isDiggable(cellPoint(net.grid, cell.col, cell.row), madronaYard)).toBe(true);
+				expect(isLayable(cellPoint(net.grid, cell.col, cell.row), madronaYard, true)).toBe(true);
 			}
 		}
 

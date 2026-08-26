@@ -22,7 +22,7 @@ import type { Manifold } from './manifold';
 import { materialize } from './materialize';
 import { validateNetwork } from './wfc';
 import { auditLateral } from './hydraulic-audit';
-import { isDiggable } from './keep-out';
+import { isDiggable, isLayable } from './keep-out';
 import type { DripSystem } from './components';
 import type { DripNetwork, Hydrozone, IrrigationPlan, Vec2, Yard } from './types';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
@@ -34,15 +34,18 @@ const VALVE_KPA = 300;
 const plan = buildPlan(sampleYard, sampleZones, { seed: SEED });
 
 /** Every network the plan calls supply: the mainline legs and the station runs. */
-function supplyNets(p: IrrigationPlan): { label: string; net: DripNetwork }[] {
-	const out: { label: string; net: DripNetwork }[] = [];
+function supplyNets(p: IrrigationPlan): { label: string; net: DripNetwork; drip: boolean }[] {
+	const out: { label: string; net: DripNetwork; drip: boolean }[] = [];
 	for (const run of p.manifold.runs)
-		if (run.net) out.push({ label: `mainline ${run.fromId} -> ${run.toId}`, net: run.net });
+		if (run.net)
+			out.push({ label: `mainline ${run.fromId} -> ${run.toId}`, net: run.net, drip: false });
 	for (const lateral of p.laterals)
-		if (lateral.net) out.push({ label: lateral.stationId, net: lateral.net });
+		if (lateral.net) out.push({ label: lateral.stationId, net: lateral.net, drip: false });
 	// A drip zone with no bed in it is a spine, not a field: same treatment.
+	// `drip` marks it low-pressure — the one thing that decides which ground
+	// oracle it answers to below.
 	for (const net of p.dripNets)
-		if (!hasBed(net.zoneId, p)) out.push({ label: `${net.zoneId} spine`, net });
+		if (!hasBed(net.zoneId, p)) out.push({ label: `${net.zoneId} spine`, net, drip: true });
 	return out;
 }
 
@@ -73,8 +76,15 @@ describe('every supply network says who laid it', () => {
 		const nets = supplyNets(plan);
 		// Two mainline legs, one spur out to each box over a tee (T-022-02), one
 		// run per sprinkler valve, and the z-trees spine.
+		//
+		// Re-pinned this session: drip went LOW-PRESSURE end to end, so a supply
+		// meter beside the slab is laid on grade instead of sleeved, both of the
+		// sample yard's drip zones came out cheaper at the headworks, and there
+		// is no spur on this board any more. The arithmetic and the spur are
+		// still exercised — on the constructed far-lawn fixture in
+		// tap-in.test.ts, which is where a box over a tee still pays.
 		const spurs = plan.manifold.runs.filter((run) => run.spur).length;
-		expect(spurs).toBeGreaterThan(0);
+		expect(spurs).toBe(0);
 		expect(nets.length).toBe(2 + spurs + plan.laterals.length + 1);
 		for (const { label, net } of nets) {
 			const router = net.notes.find((n) => n.startsWith('router: '));
@@ -321,10 +331,15 @@ describe.each([
 		}
 	});
 
-	it('keeps every meter of pipe on ground that may be dug', () => {
-		for (const { label, net } of supplyNets(built))
-			for (const cell of net.cells)
-				expect(isDiggable(cellCenterOf(net, cell.col, cell.row), yard), label).toBe(true);
+	it('keeps every meter of pipe on ground that may carry it', () => {
+		// Pressurized pipe is dug and so is asked `isDiggable`, unchanged. A drip
+		// spine went LOW-PRESSURE this session and may cross unflagged hard
+		// standing on grade, so it is asked `isLayable` instead (keep-out.ts).
+		for (const { label, net, drip } of supplyNets(built))
+			for (const cell of net.cells) {
+				const p = cellCenterOf(net, cell.col, cell.row);
+				expect(drip ? isLayable(p, yard, true) : isDiggable(p, yard), label).toBe(true);
+			}
 	});
 
 	it('audits every station, and names anything it flags', { timeout: 120_000 }, () => {

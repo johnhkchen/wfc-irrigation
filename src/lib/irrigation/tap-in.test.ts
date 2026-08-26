@@ -53,6 +53,58 @@ const FIXTURES: Array<{ name: string; yard: Yard; zones: Hydrozone[] }> = [
 	{ name: 'hilly', yard: hillyYard, zones: hillyZones }
 ];
 
+/**
+ * A yard built for one question: does a box over a tee still pay ANYWHERE?
+ *
+ * This session made drip low-pressure end to end, which took the sleeve off
+ * every supply meter that runs beside hard standing — and with the headworks
+ * side that much cheaper, every board fixture's drip zone now keeps its valve
+ * at the tap. That is the right answer for those yards and the wrong reading
+ * of the rule, so this is the yard where the rule still has teeth: forty
+ * meters of plain lawn, the tap at one end, three tree wells at the other, a
+ * shed in the middle for the main to go round, and no paving anywhere to
+ * shortcut across on grade. The far wells sit about 37 m along the mainline —
+ * past the {@link TAP_IN_SAMPLE_M} sampling and far past the 25 the assembly
+ * costs — so their tee-in wins on the arithmetic and says so.
+ *
+ * The near bed is here to keep the comparison honest: a plan with a remote
+ * station in it should still have an ordinary one to hold it against.
+ */
+const farLawnYard: Yard = {
+	id: 'far-lawn',
+	name: 'Far lawn',
+	size: [40, 14],
+	plots: [
+		{ id: 'lawn', name: 'Lawn', kind: 'lawn', ring: rectRing(0, 0, 40, 14) },
+		// A shed in the middle of the lawn, so the main has to go round it and
+		// the wire out to the tee is honestly longer than the crow's flight.
+		{ id: 'shed', name: 'Shed', kind: 'structure', ring: rectRing(12, 0, 10, 8) },
+		{ id: 'near-bed', name: 'Near bed', kind: 'bed', ring: rectRing(3, 1, 4, 4) },
+		{ id: 'far-w1', name: 'Far well 1', kind: 'tree-well', ring: rectRing(30, 1, 1.6, 1.6) },
+		{ id: 'far-w2', name: 'Far well 2', kind: 'tree-well', ring: rectRing(33, 1, 1.6, 1.6) },
+		{ id: 'far-w3', name: 'Far well 3', kind: 'tree-well', ring: rectRing(36, 1, 1.6, 1.6) }
+	],
+	poc: [1, 7],
+	supplyLpm: 30,
+	soil: 'loam'
+};
+const farLawnZones: Hydrozone[] = [
+	{
+		id: 'z-near',
+		name: 'Near bed',
+		method: 'drip',
+		plotIds: ['near-bed'],
+		regimen: { minutes: 30, runsPerWeek: 3 }
+	},
+	{
+		id: 'z-far',
+		name: 'Far trees',
+		method: 'drip',
+		plotIds: ['far-w1', 'far-w2', 'far-w3'],
+		regimen: { minutes: 30, runsPerWeek: 3 }
+	}
+];
+
 const planned = new Map<string, IrrigationPlan>();
 /** One plan per fixture per option set, built once — every one of these is slow. */
 function planFor(
@@ -109,12 +161,15 @@ describe('where a drip zone could open from', () => {
 		const headworks = candidates.filter((c) => c.kind === 'headworks');
 		expect(headworks).toHaveLength(1);
 		expect(candidates[0].kind).toBe('headworks');
-		// The box this station's solenoid LEFT, not the one it moved to: the
-		// control a remote choice is weighed against has to stay askable off a
-		// finished plan (ValveBox.homeBoxId).
+		// Re-pinned this session: drip went low-pressure, so the fence bed's
+		// supply meters beside the slab stopped being sleeved, the headworks
+		// origin got cheaper by more than the tee-in assembly is worth, and this
+		// station's solenoid never leaves the box by the tap. The candidate is
+		// still the box it sits in — the control a remote choice is weighed
+		// against has to stay askable off a finished plan.
 		const box = valveBoxOf(plan.manifold, station.id)!;
-		expect(box.remote).toBe(true);
-		expect(headworks[0].boxId).toBe(box.homeBoxId);
+		expect(box.remote).toBeUndefined();
+		expect(headworks[0].boxId).toBe(box.id);
 	});
 
 	it('samples the mainline itself at least every two meters', () => {
@@ -296,27 +351,37 @@ describe('when no tee can be used at all', () => {
 // The sample yard, with teeth
 // ---------------------------------------------------------------------------
 
-describe('the sample yard tees into the mainline for its fence bed', () => {
+describe('the sample yard keeps its fence bed at the headworks', () => {
 	const plan = planFor('sample', sampleYard, sampleZones);
 	const control = planFor('sample', sampleYard, sampleZones, { tapIn: false });
 	const net = plan.dripNets.find((n) => n.zoneId === 'z-bed')!;
 
-	it('puts the fence bed on a box of its own, out by the fence', () => {
+	it('leaves the fence bed in the box by the tap', () => {
+		// Re-pinned this session: drip is LOW-PRESSURE end to end, so a supply
+		// meter beside the slab is laid on grade instead of sleeved and the
+		// headworks side of the arithmetic got cheaper. The fence bed's tee-in
+		// now prices at 124.7 meter-equivalents against 122.4 for staying put,
+		// so the assembly is not bought. A bed far enough out still buys one —
+		// see 'a bed far out along the mainline still earns a box of its own'.
 		const box = valveBoxOf(plan.manifold, 'z-bed-s1')!;
-		expect(box.remote).toBe(true);
-		expect(box.id).toBe('box-r1');
-		// The fence bed runs down the west fence; the tap is on the house's
-		// front-east corner. The box goes to the planting, not the other way.
-		expect(box.at[0]).toBeLessThan(sampleYard.poc[0] / 2);
-		expect(box.tapInAtM!).toBeGreaterThan(10);
+		expect(box.remote).toBeUndefined();
+		expect(box.tapInAtM).toBeUndefined();
+		// The box it sits in is a box by the tap, which is where every valve
+		// starts and where this one now stays.
+		expect(box.id).toMatch(/^box-\d+$/);
+		expect(dist(box.at, sampleYard.poc)).toBeLessThan(10);
 	});
 
 	it('writes the arithmetic into the network the choice paid for', () => {
-		const note = net.notes.find((n) => n.startsWith('teed the mainline at'));
+		// Same note, other branch: the choice still shows its working, it just
+		// shows why the tee was refused rather than why it was cut.
+		const note = net.notes.find((n) => n.startsWith('kept the headworks origin'));
 		expect(note).toBeDefined();
-		expect(note).toMatch(/teed the mainline at \d+\.\d m: \d+\.\d vs \d+\.\d meter-equivalents/);
-		expect(note).toContain('from the headworks');
-		expect(note).toContain(`${TEE_IN_ASSEMBLY} for the tee-in assembly`);
+		expect(note).toMatch(
+			/kept the headworks origin: \d+\.\d vs \d+\.\d meter-equivalents for the best tee-in/
+		);
+		expect(note).toContain('along the main');
+		expect(note).toContain(`the ${TEE_IN_ASSEMBLY} the assembly costs is more than`);
 	});
 
 	it('costs strictly less to install than keeping every valve at the tap', () => {
@@ -348,25 +413,70 @@ describe('the sample yard tees into the mainline for its fence bed', () => {
 // A remote station is a real station
 // ---------------------------------------------------------------------------
 
+describe('a bed far out along the mainline still earns a box of its own', () => {
+	const plan = planFor('far-lawn', farLawnYard, farLawnZones);
+	const zone = farLawnZones.find((z) => z.id === 'z-far')!;
+	const net = plan.dripNets.find((n) => n.zoneId === 'z-far')!;
+
+	it('cuts the tee out by the planting, ~37 m along the main', () => {
+		const box = valveBoxOf(plan.manifold, 'z-far-s1')!;
+		expect(box.remote).toBe(true);
+		expect(box.id).toBe('box-r1');
+		// The bed is at the far end and the tap at the near one: the box travels
+		// to the planting, and the ticket's floor for this fixture is 25 m.
+		expect(box.tapInAtM!).toBeGreaterThanOrEqual(25);
+		expect(box.at[0]).toBeGreaterThan(farLawnYard.size[0] / 2);
+		// Nothing hard to cross anywhere on this yard, so the choice cannot be
+		// an artifact of the new on-grade crossing.
+		expect(farLawnYard.plots.every((plot) => plot.kind !== 'paving')).toBe(true);
+	});
+
+	it('writes the arithmetic that bought it into the network', () => {
+		const note = net.notes.find((n) => n.startsWith('teed the mainline at'));
+		expect(note).toBeDefined();
+		expect(note).toMatch(/teed the mainline at \d+\.\d m: \d+\.\d vs \d+\.\d meter-equivalents/);
+		expect(note).toContain('from the headworks');
+		expect(note).toContain(`${TEE_IN_ASSEMBLY} for the tee-in assembly`);
+	});
+
+	it('is the choice `chooseOrigin` makes when asked directly', () => {
+		const choice = chooseOrigin(zone, farLawnYard, plan.manifold, 'z-far-s1')!;
+		expect(choice.remote).toBe(true);
+		expect(choice.best.candidate.kind).toBe('tap-in');
+		expect(choice.best.candidate.alongM).toBeGreaterThanOrEqual(25);
+		// It beats the headworks by more than the assembly costs — the whole
+		// content of "it still pays somewhere".
+		expect(choice.headworks!.totalM - choice.best.totalM).toBeGreaterThan(TEE_IN_ASSEMBLY);
+	});
+
+	it('lays the mainline out to it as a spur, not as trunk', () => {
+		const spur = plan.manifold.runs.find((run) => run.spur)!;
+		expect(spur).toBeDefined();
+		expect(spur.toId).toBe('box-r1');
+	});
+});
+
 describe('a box over a tee is a station like any other', () => {
-	const plan = planFor('sample', sampleYard, sampleZones);
+	// On the far-lawn yard, because that is where a remote box now stands: the
+	// sample yard's zones all kept the headworks once drip went low-pressure.
+	const plan = planFor('far-lawn', farLawnYard, farLawnZones);
 	const stations = plan.stations!;
-	const electrical = planElectrical(stations, plan.sprinklers, plan.dripNets, sampleYard, {
+	const electrical = planElectrical(stations, plan.sprinklers, plan.dripNets, farLawnYard, {
 		manifold: plan.manifold
 	});
 	const bom = billOfMaterials(plan, dripSystems(plan), { manifold: plan.manifold });
 	const works = planHeadworks({
 		stations,
-		zones: sampleZones,
+		zones: farLawnZones,
 		electrical,
 		bom,
 		manifold: plan.manifold
 	});
 
 	it('gets a valve box and a filter-and-reducer kit at the tee', () => {
-		const box = valveBoxOf(plan.manifold, 'z-bed-s1')!;
-		const valve = works.parts.find((p) => p.kind === 'valve' && p.zoneId === 'z-bed')!;
-		const kit = works.parts.find((p) => p.kind === 'control-zone' && p.zoneId === 'z-bed')!;
+		const box = valveBoxOf(plan.manifold, 'z-far-s1')!;
+		const valve = works.parts.find((p) => p.kind === 'valve' && p.zoneId === 'z-far')!;
+		const kit = works.parts.find((p) => p.kind === 'control-zone' && p.zoneId === 'z-far')!;
 		expect(valve.remote).toBe(true);
 		expect(kit.remote).toBe(true);
 		expect(valve.boxId).toBe(box.id);
@@ -398,20 +508,20 @@ describe('a box over a tee is a station like any other', () => {
 		// the remote one lands on the clock beside the rest.
 		const program = programForPlan(
 			stations,
-			sampleZones,
+			farLawnZones,
 			plan.sprinklers,
 			plan.dripNets,
-			sampleYard.soil,
+			farLawnYard.soil,
 			{ startMin: 300, endMin: 540, days: [1, 3, 5] }
 		);
 		const packed = program.entries.map((e) => e.stationId);
-		expect(packed).toContain('z-bed-s1');
+		expect(packed).toContain('z-far-s1');
 		expect(new Set(packed).size).toBe(stations.length);
 	});
 
 	it('runs its wire along the trench, within what 18 AWG carries', () => {
-		const box = valveBoxOf(plan.manifold, 'z-bed-s1')!;
-		const run = electrical.wireRuns.find((w) => w.stationId === 'z-bed-s1')!;
+		const box = valveBoxOf(plan.manifold, 'z-far-s1')!;
+		const run = electrical.wireRuns.find((w) => w.stationId === 'z-far-s1')!;
 		expect(run.valveAt).toEqual(box.at);
 		// The trench, not the crow: the wire follows the main out to the tee.
 		expect(run.trenchM).toBeCloseTo(box.tapInAtM!, 9);
@@ -454,13 +564,31 @@ describe('the pathology outlawed', () => {
 
 			it(`${name} ${zone.id}: never shadows the mainline`, () => {
 				const shadows = mainlineShadows(net, plan.manifold, zone, yard);
-				// madrona's tree zone is the one exception on the board, and it is
-				// not this ticket's: its spine shares the box-to-box trench for 8 m
-				// on the way to trees the mainline happens to pass. Measured on the
-				// pre-T-022-02 control it was already doing it, at 7 m. The tee that
-				// would end it prices at 49.7 meter-equivalents against 29.1 for
-				// staying at the headworks, so the arithmetic refuses to buy it.
-				if (name === 'madrona' && zone.id === 'z-trees') {
+				// madrona's tree zone is the one exception this rule was born
+				// with: its spine shares the box-to-box trench for 8 m on the way
+				// to trees the mainline happens to pass. Measured on the
+				// pre-T-022-02 control it was already doing it, at 7 m. The tee
+				// that would end it prices at 49.6 meter-equivalents against 27.6
+				// for staying at the headworks, so the arithmetic refuses to buy
+				// it.
+				//
+				// The sample yard's two drip zones joined it this session, for the
+				// same reason and by the same arithmetic. Drip went LOW-PRESSURE
+				// end to end, the supply meters beside the slab stopped being
+				// sleeved, and both zones' tee-ins stopped paying: z-bed prices at
+				// 124.7 against 122.4 for the headworks and z-trees at 49.4
+				// against 29.2. Both now leave the headworks, and the first stretch
+				// out of the headworks is the corridor the mainline itself takes —
+				// so each keeps within a meter of the line for about 6 m before it
+				// turns off toward its own planting. That is a run LEAVING a valve
+				// down a shared corridor, which is the thing the rule's own doc
+				// exempts, and not a second pipe laid down the length of the main.
+				// The check still has teeth: the test below hands it a mainline
+				// laid along a supply and it says so.
+				const alsoHeadworksBound =
+					(name === 'madrona' && zone.id === 'z-trees') ||
+					(name === 'sample' && (zone.id === 'z-bed' || zone.id === 'z-trees'));
+				if (alsoHeadworksBound) {
 					expect(shadows.length).toBe(1);
 					expect(shadows[0].lengthM).toBeLessThan(10);
 					return;
@@ -555,20 +683,32 @@ describe('every fixture stays green with the choice in', () => {
 });
 
 describe('madrona and crescent smoke', () => {
-	it('puts a box out by the planting where the beds sit far from the tap', () => {
+	it('prices the tee for every bed, and refuses the ones that do not pay', () => {
 		for (const name of ['madrona', 'crescent']) {
 			const fixture = FIXTURES.find((f) => f.name === name)!;
 			const plan = planFor(name, fixture.yard, fixture.zones);
 			const remote = remoteBoxes(plan);
-			// Madrona's west bed and crescent's wall trees are both at the far end
-			// of their yards; both buy the assembly and both come out cheaper.
-			expect(remote.length, name).toBeGreaterThan(0);
+			// Re-pinned this session. Madrona's west bed and crescent's wall trees
+			// used to buy the assembly; with drip low-pressure their supply is laid
+			// on grade where it used to be sleeved, the headworks side dropped
+			// below the tee-in on both boards, and neither buys it any more. What
+			// this holds is that the arithmetic was DONE, out loud, for every drip
+			// zone on both yards — and that whichever way it lands, the box and
+			// the note agree. The yard where the answer is still "buy it" is the
+			// constructed far-lawn fixture above.
 			for (const box of remote) {
 				expect(box.tapInAtM, `${name} ${box.id}`).toBeGreaterThan(10);
 				expect(box.stationIds.length, `${name} ${box.id}`).toBeGreaterThan(0);
 			}
-			const noted = plan.dripNets.flatMap((n) => n.notes).filter((n) => n.startsWith('teed the'));
-			expect(noted.length, name).toBe(remote.length);
+			const teed = plan.dripNets.flatMap((n) => n.notes).filter((n) => n.startsWith('teed the'));
+			expect(teed.length, name).toBe(remote.length);
+			const kept = plan.dripNets
+				.flatMap((n) => n.notes)
+				.filter((n) => n.startsWith('kept the headworks origin'));
+			const dripZones = plan.dripNets.length;
+			expect(teed.length + kept.length, name).toBe(dripZones);
+			for (const note of kept)
+				expect(note, name).toContain(`the ${TEE_IN_ASSEMBLY} the assembly costs is more than`);
 		}
 	});
 

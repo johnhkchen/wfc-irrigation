@@ -162,16 +162,22 @@ describe('pricing a plan', () => {
 	);
 
 	it(
-		'and a tap beside the bed saves it: the bed no longer needs a box of its own',
+		'and the tee-in pass changes none of it: no bed on this yard buys a box',
 		{ timeout: 60_000 },
 		() => {
-			// The fence bed runs down the west fence, so a tap in the north-west
-			// corner is already beside it and no tee earns its assembly. The tap
-			// where the sample house really has it is 21 m away, and there one
-			// does — which is a longer wire, and worth it (tap-in.ts).
+			// Re-pinned this session. Drip went LOW-PRESSURE end to end, so the
+			// fence bed's supply lies on grade where it used to be sleeved, the
+			// headworks origin came out cheaper than the best tee-in at BOTH tap
+			// positions, and no solenoid leaves the box by the tap either way.
+			// The tee-in pass is therefore a no-op on this board — the wire reads
+			// exactly as it does with the pass switched off — and the corner tap
+			// is still the longer walk. (The yard where a box is still bought is
+			// the constructed far-lawn fixture in tap-in.test.ts.)
 			const here = tallyAt(sampleYard.poc);
 			const corner = tallyAt([0.2, 0.2]);
-			expect(corner.wireM).toBeLessThan(here.wireM);
+			expect(corner.wireM).toBeGreaterThan(here.wireM);
+			expect(here.wireM).toBe(tallyAt(sampleYard.poc, { tapIn: false }).wireM);
+			expect(corner.wireM).toBe(tallyAt([0.2, 0.2], { tapIn: false }).wireM);
 		}
 	);
 });

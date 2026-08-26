@@ -36,7 +36,7 @@ import { effectiveSupplyLpm } from './supply';
 import { buildLateralInput, lateralStations } from './laterals';
 import { buildMainlineInput, trenchGrid } from './manifold';
 import { withoutRisk } from './risk';
-import { diggableMask, isDiggable } from './keep-out';
+import { diggableMask, isDiggable, isLayable } from './keep-out';
 import type { DripNetwork, Hydrozone, Vec2, Yard } from './types';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
 import { madronaYard, madronaZones } from './fixtures/madrona-yard';
@@ -226,7 +226,7 @@ describe('the Madrona yard still routes around what may not be dug', () => {
 		}
 	});
 
-	it('lays its drip zones on diggable ground too', { timeout: 600_000 }, () => {
+	it('lays its drip zones on ground a line may cross too', { timeout: 600_000 }, () => {
 		for (const zone of madronaZones) {
 			if (zone.method !== 'drip') continue;
 			const input = buildDripInput(zone, madronaYard, { seed: SEED });
@@ -234,8 +234,14 @@ describe('the Madrona yard still routes around what may not be dug', () => {
 			expect(greedy, `${zone.id}: routed`).not.toBeNull();
 			const net = improveSteiner(greedy!, input);
 			expect(validateNetwork(net, input, madronaYard), zone.id).toEqual([]);
+			// Drip is LOW-PRESSURE end to end since this session, so a drip cell is
+			// asked `isLayable` and not `isDiggable`: unflagged paving is crossable
+			// on grade out to `SURFACE_CROSS_REACH_M`. The deck, the flagged plots
+			// and the keep-out rings still refuse (keep-out.ts).
 			for (const cell of net.cells)
-				expect(isDiggable(cellCenter(net, cell.col, cell.row), madronaYard), zone.id).toBe(true);
+				expect(isLayable(cellCenter(net, cell.col, cell.row), madronaYard, true), zone.id).toBe(
+					true
+				);
 		}
 	});
 });

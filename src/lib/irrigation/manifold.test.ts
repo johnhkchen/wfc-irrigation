@@ -28,7 +28,7 @@ import { diggableMask, isDiggable } from './keep-out';
 import { validateNetwork } from './wfc';
 import { dist, rectRing } from './geometry';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
-import type { Vec2, Yard } from './types';
+import type { Hydrozone, Vec2, Yard } from './types';
 
 /**
  * What the manifold sees at its inlet, kPa. The sample house has no measured
@@ -77,18 +77,13 @@ describe('planManifold on the sample yard', () => {
 		}
 	});
 
-	it('gives a box over a tee its own name, and remembers where it came from', () => {
-		for (const box of manifold.boxes.filter((b) => b.remote)) {
-			expect(box.id, box.id).toMatch(/^box-r\d+$/);
-			expect(isDiggable(box.at, sampleYard), box.id).toBe(true);
-			// It knows what the water travels to reach it and which box by the tap
-			// its solenoid left, because both are decisions a reader may re-ask.
-			expect(box.tapInAtM, box.id).toBeGreaterThan(0);
-			expect(
-				boxes.map((b) => b.id),
-				box.id
-			).toContain(box.homeBoxId);
-		}
+	it('keeps every one of its valves by the tap now the tee-ins stopped paying', () => {
+		// Re-pinned this session: drip is LOW-PRESSURE end to end, its supply
+		// meters beside the slab stopped being sleeved, and the sample yard's
+		// two drip zones both came out cheaper staying at the headworks. So this
+		// yard has no box over a tee left to inspect — the yard that does is
+		// `farLawnYard` at the foot of this file.
+		expect(manifold.boxes.filter((b) => b.remote)).toHaveLength(0);
 	});
 
 	it('gives every station exactly one valve, and loses none', () => {
@@ -334,5 +329,66 @@ describe('the sample yard, tap to head', () => {
 		expect(trench.quantity).toBe(Math.ceil(sharedTrenchM(manifold.grid, nets)));
 		// Shared, so less ground is opened than there is pipe to put in it.
 		expect(trench.quantity).toBeLessThan(summed);
+	});
+});
+
+/**
+ * The yard where a box over a tee still pays: forty meters of lawn, the tap at
+ * one end and three tree wells at the other, a shed in the middle for the main
+ * to go round, and no paving anywhere to cross on grade. The same constructed
+ * fixture tap-in.test.ts uses, kept here so this module's own naming contract
+ * has a box to check.
+ */
+const farLawnYard: Yard = {
+	id: 'far-lawn',
+	name: 'Far lawn',
+	size: [40, 14],
+	plots: [
+		{ id: 'lawn', name: 'Lawn', kind: 'lawn', ring: rectRing(0, 0, 40, 14) },
+		{ id: 'shed', name: 'Shed', kind: 'structure', ring: rectRing(12, 0, 10, 8) },
+		{ id: 'near-bed', name: 'Near bed', kind: 'bed', ring: rectRing(3, 1, 4, 4) },
+		{ id: 'far-w1', name: 'Far well 1', kind: 'tree-well', ring: rectRing(30, 1, 1.6, 1.6) },
+		{ id: 'far-w2', name: 'Far well 2', kind: 'tree-well', ring: rectRing(33, 1, 1.6, 1.6) },
+		{ id: 'far-w3', name: 'Far well 3', kind: 'tree-well', ring: rectRing(36, 1, 1.6, 1.6) }
+	],
+	poc: [1, 7],
+	supplyLpm: 30,
+	soil: 'loam'
+};
+const farLawnZones: Hydrozone[] = [
+	{
+		id: 'z-near',
+		name: 'Near bed',
+		method: 'drip',
+		plotIds: ['near-bed'],
+		regimen: { minutes: 30, runsPerWeek: 3 }
+	},
+	{
+		id: 'z-far',
+		name: 'Far trees',
+		method: 'drip',
+		plotIds: ['far-w1', 'far-w2', 'far-w3'],
+		regimen: { minutes: 30, runsPerWeek: 3 }
+	}
+];
+
+describe('a box over a tee, on the yard that still buys one', () => {
+	const farPlan = buildPlan(farLawnYard, farLawnZones, { seed: 1 });
+	const homeBoxes = farPlan.manifold.boxes.filter((box) => !box.remote);
+
+	it('gives it its own name, and remembers where it came from', () => {
+		const remote = farPlan.manifold.boxes.filter((b) => b.remote);
+		expect(remote.length).toBeGreaterThan(0);
+		for (const box of remote) {
+			expect(box.id, box.id).toMatch(/^box-r\d+$/);
+			expect(isDiggable(box.at, farLawnYard), box.id).toBe(true);
+			// It knows what the water travels to reach it and which box by the tap
+			// its solenoid left, because both are decisions a reader may re-ask.
+			expect(box.tapInAtM, box.id).toBeGreaterThan(0);
+			expect(
+				homeBoxes.map((b) => b.id),
+				box.id
+			).toContain(box.homeBoxId);
+		}
 	});
 });

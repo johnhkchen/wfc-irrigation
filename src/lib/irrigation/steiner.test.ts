@@ -14,7 +14,7 @@ import { buildLateralInput, lateralStations } from './laterals';
 import { buildPlan } from './plan';
 import { buildStations } from './stations';
 import { sampleYard, sampleZones } from './fixtures/sample-yard';
-import { isDiggable } from './keep-out';
+import { isLayable } from './keep-out';
 import type { Vec2 } from './types';
 
 /** Fully passable grid with sensible defaults; override what a test needs. */
@@ -458,28 +458,28 @@ describe('compareRouters on the sample yard', () => {
 		}
 	);
 
-	it(
-		'reaches every terminal and stays off ground that may not be dug',
-		{ timeout: 300_000 },
-		() => {
-			for (const { label, input } of sampleInputs()) {
-				const net = routeSteiner(input);
-				expect(net, `${label} routed`).not.toBeNull();
-				const { cols, cellM, origin } = input.grid;
-				const byIdx = new Set(net!.cells.map((c) => c.row * cols + c.col));
-				for (const e of input.emitters)
-					expect(byIdx.has(e.row * cols + e.col), `${label}: emitter (${e.col},${e.row})`).toBe(
-						true
-					);
-				for (const c of net!.cells) {
-					const p: Vec2 = [origin[0] + (c.col + 0.5) * cellM, origin[1] + (c.row + 0.5) * cellM];
-					expect(isDiggable(p, sampleYard), `${label}: cell (${c.col},${c.row}) diggable`).toBe(
-						true
-					);
-				}
+	it('reaches every terminal and stays off ground no line may cross', { timeout: 300_000 }, () => {
+		for (const { label, input } of sampleInputs()) {
+			const net = routeSteiner(input);
+			expect(net, `${label} routed`).not.toBeNull();
+			const { cols, cellM, origin } = input.grid;
+			const byIdx = new Set(net!.cells.map((c) => c.row * cols + c.col));
+			for (const e of input.emitters)
+				expect(byIdx.has(e.row * cols + e.col), `${label}: emitter (${e.col},${e.row})`).toBe(true);
+			for (const c of net!.cells) {
+				const p: Vec2 = [origin[0] + (c.col + 0.5) * cellM, origin[1] + (c.row + 0.5) * cellM];
+				// Drip went LOW-PRESSURE end to end this session: a drip run may
+				// cross unflagged hard standing on grade, so the oracle it answers
+				// to is `isLayable` with its own `surfaceCross` in hand. A lateral
+				// carries `surfaceCross` false and is still asked `isDiggable`
+				// exactly as before (keep-out.ts).
+				expect(
+					isLayable(p, sampleYard, input.surfaceCross === true),
+					`${label}: cell (${c.col},${c.row}) layable`
+				).toBe(true);
 			}
 		}
-	);
+	});
 });
 
 describe('the refined tree on the sample yard', () => {
