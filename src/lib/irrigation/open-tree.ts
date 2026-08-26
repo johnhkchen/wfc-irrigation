@@ -1300,6 +1300,65 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 	// serve a whole row of them instead of one short leg per head.
 	collapseRelaxedPassThrough(tree);
 
+	return emitOpenTree(tree, input, opts, trueAt, (deepest, cellCount, tautM) => [
+		`routed in the open: ${emitters.length} terminals joined on free-space Euclidean ` +
+			`distances, ${cellCount} pipe cells, ${tautM.toFixed(2)} m laid, deepest band ` +
+			`${deepest}/${input.maxBands}`,
+		`a meter alongside a plot boundary is priced at ${EDGE_FOLLOW_FACTOR.toFixed(2)} of a ` +
+			`meter through open ground, so the run follows a bed or a path edge where one is ` +
+			`going its way`,
+		'three-way junctions relaxed toward the angle-balanced meet, so runs sweep together ' +
+			'rather than combing into a trunk',
+		'the grid is the validator here, not the router: the cells carry the tree, the bands ' +
+			'and the diggability, and the polylines are what gets built',
+		'deterministic: no rng, no sampling, no restarts — one input, one network'
+	]);
+}
+
+/**
+ * What a rasterized tree says about itself, given the numbers only the raster
+ * knows: how deep the deepest run got, how many pipe cells it took, and the
+ * meters it really lays.
+ *
+ * A callback rather than a list, because the two routers that share
+ * {@link emitOpenTree} — the free-space Steiner tree here and the constructed
+ * trident in trident.ts — have different things to say about a shape, and
+ * neither should have to rebuild the network to say them.
+ */
+export type OpenNotes = (deepest: number, cellCount: number, tautM: number) => string[];
+
+/**
+ * Hand a tree PLANNED IN THE OPEN to the grid: trace every leg onto the raster,
+ * hang the cells off the tree, and emit the `DripNetwork` `validateNetwork`
+ * reads.
+ *
+ * This is step 4 of the module's own summary, and it is exported from the
+ * middle of {@link routeOpen} for one reason: the trident (trident.ts) plans
+ * its shape in exactly the same continuous space and has exactly the same
+ * question to ask of the raster afterwards. Forking it would give this project
+ * two rasterizers whose bands, fittings and swing measurements could drift
+ * apart — and the whole point of the free-space mechanism is that the grid is
+ * the one validator.
+ *
+ * `trueAt` maps an anchor point back to the point it stands for — a source or
+ * a terminal nudged clear of an edge is planned from the clear point and drawn
+ * to the real one.
+ *
+ * Null on every refusal the trace makes: a leg the raster cannot carry, a run
+ * past `maxBands`, a parent that is not a neighbour, a relaxed head the laid
+ * pipe never comes within reach of.
+ */
+export function emitOpenTree(
+	tree: OpenTree,
+	input: DripInput,
+	opts: OpenRouteOptions,
+	trueAt: ReadonlyMap<string, Vec2>,
+	notes: OpenNotes
+): DripNetwork | null {
+	const { grid, passable } = input;
+	const { cols, rows, cellM } = grid;
+	void cellM;
+	const srcI = input.source.row * cols + input.source.col;
 	// -- Every leg, parent end first, with each end put back on its cell center.
 	const legs: Vec2[][] = [];
 	/** True where the leg ENDS at a relaxed terminal — a head reached by swing pipe. */
@@ -1473,18 +1532,6 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 		routes,
 		fittings: { elbows, tees, crosses },
 		attempts: 1,
-		notes: [
-			`routed in the open: ${emitters.length} terminals joined on free-space Euclidean ` +
-				`distances, ${cells.length} pipe cells, ${tautM.toFixed(2)} m laid, deepest band ` +
-				`${deepest}/${input.maxBands}`,
-			`a meter alongside a plot boundary is priced at ${EDGE_FOLLOW_FACTOR.toFixed(2)} of a ` +
-				`meter through open ground, so the run follows a bed or a path edge where one is ` +
-				`going its way`,
-			'three-way junctions relaxed toward the angle-balanced meet, so runs sweep together ' +
-				'rather than combing into a trunk',
-			'the grid is the validator here, not the router: the cells carry the tree, the bands ' +
-				'and the diggability, and the polylines are what gets built',
-			'deterministic: no rng, no sampling, no restarts — one input, one network'
-		]
+		notes: notes(deepest, cells.length, tautM)
 	};
 }
