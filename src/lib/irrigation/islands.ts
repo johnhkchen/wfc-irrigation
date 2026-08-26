@@ -167,11 +167,7 @@ function say(n: number): string {
  * The plain refusal an island with planting and no tap earns: what is wrong,
  * where the nearest water is, and why that is not an answer.
  */
-export function noWaterNote(
-	map: IslandMap,
-	island: Island,
-	taps: readonly Tap[]
-): string {
+export function noWaterNote(map: IslandMap, island: Island, taps: readonly Tap[]): string {
 	const near = nearestTapTo(map, island, taps);
 	if (!near) return 'No water on this patch — this yard names no tap at all.';
 	const what = near.tap.kind === 'main-tap' ? 'tap' : 'bib';

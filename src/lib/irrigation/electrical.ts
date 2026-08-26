@@ -192,7 +192,7 @@ export function planElectrical(
 function batteryTimers(stations: Station[], notes: string[]): ElectricalPlan {
 	const timers = Math.ceil(stations.length / HOSE_END_TIMER.outlets);
 	notes.push(
-		'Wire can\'t cross the slab — this patch runs on battery timers at the bib, not off the timer on the wall.'
+		"Wire can't cross the slab — this patch runs on battery timers at the bib, not off the timer on the wall."
 	);
 	if (stations.length > 0) {
 		notes.push(

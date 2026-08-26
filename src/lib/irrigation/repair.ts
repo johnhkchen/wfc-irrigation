@@ -561,6 +561,55 @@ export function blastRadius(plan: IrrigationPlan): BlastReport {
 	return { segments, stationIds, criticalM, worstLateralZones };
 }
 
+/** One island's blast radius, and which island it is. */
+export interface IslandBlast {
+	/** `island-1`, `island-2` (islands.ts), or `MAINLINE_LABEL`'s yard when there is one system. */
+	islandId: string;
+	/** Null where the island has planting and no tap — there is no pipe to break. */
+	report: BlastReport | null;
+}
+
+/**
+ * The blast radius PER ISLAND, which on a partitioned lot is the only honest
+ * way to ask it.
+ *
+ * {@link BlastReport.criticalM} counts pipe whose break stops every station on
+ * the plan it was given. Hand it a two-island yard whole and the answer is
+ * zero meters — not because the plumbing is resilient but because no one pipe
+ * was ever going to stop both bibs, which tells a person nothing they can act
+ * on. Asked of each island alone it says the true thing: how much of THIS
+ * patch's main takes THIS patch down.
+ *
+ * A yard with one system comes back as one entry, so a caller need not know
+ * which kind of yard it is holding.
+ */
+export function blastRadiusByIsland(plan: IrrigationPlan): IslandBlast[] {
+	if (!plan.systems) return [{ islandId: 'island-1', report: blastRadius(plan) }];
+	return plan.systems.map((system) => ({
+		islandId: system.islandId,
+		report: system.plan ? blastRadius(system.plan) : null
+	}));
+}
+
+/**
+ * Every island's blast radius in one sentence each, prefixed by which patch it
+ * is about. One island returns the plain line and no prefix.
+ */
+export function blastRadiusLines(plan: IrrigationPlan): string[] {
+	const byIsland = blastRadiusByIsland(plan);
+	if (byIsland.length === 1) return [blastRadiusLine(byIsland[0].report ?? emptyBlast())];
+	return byIsland.map(({ islandId, report }) =>
+		report === null
+			? `${islandId}: no water reaches this patch, so there is no pipe on it to break.`
+			: `${islandId}: ${blastRadiusLine(report)}`
+	);
+}
+
+/** The report of a system that was never built. */
+function emptyBlast(): BlastReport {
+	return { segments: [], stationIds: [], criticalM: 0, worstLateralZones: 0 };
+}
+
 /**
  * The blast radius in one sentence a person reads — the line the walk-through
  * gains per plan.

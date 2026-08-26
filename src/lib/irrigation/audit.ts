@@ -22,7 +22,7 @@
 import type { IrrigationPlan, Plot, PlotKind, SprinklerHead, Vec2 } from './types';
 import type { Station } from './stations';
 import { angleInArc, angleOfDeg, pointInRing } from './geometry';
-import { blastRadius, blastRadiusLine, findabilityNote, planFindability } from './repair';
+import { blastRadiusLines, findabilityNote, planFindability } from './repair';
 import { digDayNote, digPasses } from './passes';
 import { MAINLINE_LABEL } from './manifold';
 
@@ -358,7 +358,9 @@ export function renderAuditReport(
 
 	if (plan) {
 		lines.push('## The whole yard', '');
-		lines.push(`- ${blastRadiusLine(blastRadius(plan))}`);
+		// One line on an ordinary yard; one line PER ISLAND where a slab cut the
+		// ground into patches that cannot take each other down (T-025-01).
+		for (const line of blastRadiusLines(plan)) lines.push(`- ${line}`);
 		const main = planFindability(plan).find((f) => f.id === MAINLINE_LABEL);
 		if (main) lines.push(`- ${findabilityNote(main)}.`);
 		lines.push(`- ${digDayNote(digPasses(plan))}.`);
