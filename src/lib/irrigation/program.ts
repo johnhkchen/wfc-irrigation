@@ -27,7 +27,7 @@
  */
 import type { Station } from './stations';
 import { headModel } from './catalog';
-import type { DripNetwork, Hydrozone, SoilTexture, SprinklerLayout } from './types';
+import type { DripNetwork, Hydrozone, IrrigationPlan, SoilTexture, SprinklerLayout } from './types';
 
 /**
  * The slice of the morning watering is allowed to use.
@@ -323,4 +323,65 @@ export function programForPlan(
 	});
 
 	return packWindow(runs, window, concurrency);
+}
+
+/** One controller's schedule, and which patch of ground it stands on. */
+export interface IslandProgram {
+	/** `island-1`, `island-2` (islands.ts). */
+	islandId: string;
+	/**
+	 * False where this patch runs on battery hose-end timers at the bib rather
+	 * than off the timer on the wall — see `ElectricalPlan.hoseEndTimers`. The
+	 * schedule is the same shape either way; what differs is which box you walk
+	 * to to set it.
+	 */
+	wired: boolean;
+	/** Null on a patch with planting and no tap: there is nothing to schedule. */
+	program: Program | null;
+}
+
+/**
+ * A watering schedule PER CONTROLLER, which on a partitioned lot is the only
+ * schedule that means anything.
+ *
+ * The window is a constraint on one timer, not on a property: two patches on
+ * two timers both water from four to nine, and packing them into one window
+ * together would invent a conflict that does not exist and refuse a plan that
+ * is perfectly buildable. So each island packs its own stations into the whole
+ * window.
+ *
+ * A yard with one system comes back as one entry — the same {@link Program}
+ * {@link programForPlan} has always given it — so a caller need not know which
+ * kind of yard it is holding.
+ */
+export function programsByIsland(
+	plan: IrrigationPlan,
+	window: WateringWindow = DEFAULT_WINDOW,
+	concurrency = 1
+): IslandProgram[] {
+	const pack = (
+		stations: Station[],
+		zones: Hydrozone[],
+		sprinklers: SprinklerLayout[],
+		dripNets: DripNetwork[]
+	): Program =>
+		programForPlan(stations, zones, sprinklers, dripNets, plan.yard.soil, window, concurrency);
+
+	if (!plan.systems) {
+		return [
+			{
+				islandId: 'island-1',
+				wired: true,
+				program: pack(plan.stations ?? [], plan.zones, plan.sprinklers, plan.dripNets)
+			}
+		];
+	}
+
+	return plan.systems.map((system) => ({
+		islandId: system.islandId,
+		wired: system.wired,
+		program: system.plan
+			? pack(system.plan.stations ?? [], system.zones, system.plan.sprinklers, system.plan.dripNets)
+			: null
+	}));
 }

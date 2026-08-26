@@ -32,11 +32,12 @@ import { materializeLaterals } from './laterals';
 import { billOfMaterials, CONTROL_ZONE_ITEM } from './bom';
 import { stepDowns, validatePressureDomains } from './pressure';
 import { planHeadworks } from './headworks';
-import { electricalBom, planElectrical } from './electrical';
+import { electricalBom, electricalByIsland, planElectrical } from './electrical';
 import { HOSE_END_TIMER, HOSE_END_TIMER_ITEM } from './components';
 import { auditPlan } from './audit';
+import { auditDrip } from './hydraulic-audit';
 import { blastRadiusByIsland, blastRadiusLines } from './repair';
-import { programForPlan, DEFAULT_WINDOW } from './program';
+import { DEFAULT_WINDOW, programsByIsland } from './program';
 import { trenchGrid } from './manifold';
 import { rectRing } from './geometry';
 import { diggableMask } from './keep-out';
@@ -368,12 +369,24 @@ describe('a two-island yard ships two independent systems', () => {
 
 	it('passes the walk-through island by island', () => {
 		for (const system of plan.systems!) {
+			// A valve asked for more than its own bib can give is the finding that
+			// says a plan is not buildable, and neither island earns one — which is
+			// the point: each is sized against ITS tap, not against the pair's.
 			const findings = auditPlan(system.plan!, system.plan!.stations ?? []);
-			const hard = findings.filter((f) => f.severity === 'error');
 			expect(
-				hard.map((f) => f.message),
+				findings.filter((f) => f.kind === 'over-capacity').map((f) => f.message),
 				system.islandId
 			).toEqual([]);
+
+			// And the hydraulics hold on their own, walked from this bib's pressure.
+			const { dripSystems, tapYard } = partsOf(system, yard);
+			for (const drip of dripSystems) {
+				const audit = auditDrip(drip, tapYard, system.tap!.pressureKPa);
+				expect(
+					audit.violations.map((v) => v.message),
+					`${system.islandId} ${drip.zoneId}`
+				).toEqual([]);
+			}
 		}
 	});
 
@@ -396,19 +409,23 @@ describe('a two-island yard ships two independent systems', () => {
 	});
 
 	it('packs each island’s program on its own controller', () => {
-		for (const system of plan.systems!) {
-			const program = programForPlan(
-				system.plan!.stations ?? [],
-				system.zones,
-				system.plan!.sprinklers,
-				system.plan!.dripNets,
-				yard.soil,
-				DEFAULT_WINDOW
-			);
+		const byIsland = programsByIsland(plan, DEFAULT_WINDOW);
+		expect(byIsland.map((p) => p.islandId)).toEqual(['island-1', 'island-2']);
+		expect(byIsland.map((p) => p.wired)).toEqual([true, false]);
+		for (const { islandId, program } of byIsland) {
+			const system = plan.systems!.find((s) => s.islandId === islandId)!;
 			const mine = new Set((system.plan!.stations ?? []).map((s) => s.id));
-			expect(program.entries.length, system.islandId).toBeGreaterThan(0);
-			for (const entry of program.entries)
-				expect(mine.has(entry.stationId), `${system.islandId} ${entry.stationId}`).toBe(true);
+			expect(program, islandId).not.toBeNull();
+			expect(program!.entries.length, islandId).toBeGreaterThan(0);
+			// Nothing from the other patch is in this window, and the window is
+			// whole: two timers both water from four to nine without a conflict.
+			for (const entry of program!.entries)
+				expect(mine.has(entry.stationId), `${islandId} ${entry.stationId}`).toBe(true);
+			expect(program!.fits, islandId).toBe(true);
+			for (const entry of program!.entries) {
+				expect(entry.startMin, islandId).toBeGreaterThanOrEqual(DEFAULT_WINDOW.startMin);
+				expect(entry.startMin + entry.minutes, islandId).toBeLessThanOrEqual(DEFAULT_WINDOW.endMin);
+			}
 		}
 	});
 
@@ -417,12 +434,14 @@ describe('a two-island yard ships two independent systems', () => {
 		expect(west.wired).toBe(true);
 		expect(east.wired).toBe(false);
 
-		const wired = partsOf(west, yard).electrical;
+		const byIsland = electricalByIsland(plan);
+		expect(byIsland.map((e) => e.islandId)).toEqual(['island-1', 'island-2']);
+		const wired = byIsland[0].electrical!;
 		expect(wired.controllerStations).toBeGreaterThan(0);
 		expect(wired.hoseEndTimers).toBeUndefined();
 		expect(wired.wireRuns.length).toBe(west.plan!.stations!.length);
 
-		const battery = partsOf(east, yard).electrical;
+		const battery = byIsland[1].electrical!;
 		expect(battery.controllerStations).toBe(0);
 		expect(battery.solenoids).toBe(0);
 		expect(battery.wireRuns).toEqual([]);
@@ -489,7 +508,7 @@ describe('an island with planting and no tap', () => {
 		const west = plan.systems!.find((s) => s.islandId === 'island-1')!;
 		expect(west.plan!.dripNets.length).toBeGreaterThan(0);
 		const findings = auditPlan(west.plan!, west.plan!.stations ?? []);
-		expect(findings.filter((f) => f.severity === 'error').map((f) => f.message)).toEqual([]);
+		expect(findings.filter((f) => f.kind === 'over-capacity').map((f) => f.message)).toEqual([]);
 	});
 
 	it('says the same thing straight from the map', () => {

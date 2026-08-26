@@ -24,7 +24,8 @@ import type { Station } from './stations';
 import type { BomLine } from './bom';
 import type { Manifold } from './manifold';
 import { planManifold, trenchPathM, valveBoxOf } from './manifold';
-import type { DripNetwork, SprinklerLayout, Vec2, Yard } from './types';
+import { yardAtTap } from './supply';
+import type { DripNetwork, IrrigationPlan, SprinklerLayout, Vec2, Yard } from './types';
 import { HOSE_END_TIMER, HOSE_END_TIMER_ITEM, hoseEndTimerSpecLine } from './components';
 
 /**
@@ -269,4 +270,56 @@ export function electricalBom(plan: ElectricalPlan): BomLine[] {
 	}
 
 	return lines.sort(byItem);
+}
+
+/** One patch's electricals, and which patch. */
+export interface IslandElectrical {
+	/** `island-1`, `island-2` (islands.ts). */
+	islandId: string;
+	/** Null on a patch with planting and no tap — no valves, so nothing to power. */
+	electrical: ElectricalPlan | null;
+}
+
+/**
+ * The electricals PER ISLAND, which is per controller, which is the only way
+ * to ask on a partitioned lot.
+ *
+ * Wire is trenched in the pipe's own ditch, so it cannot cross a slab any more
+ * than the pipe can. That makes the answer simple and hard: exactly one island
+ * — the one the main tap stands on — is wired back to the timer on the wall,
+ * and every other one runs on battery hose-end timers at its own bib. Nothing
+ * is being traded off here; there is no route at any price.
+ *
+ * A yard with one system comes back as one wired entry, exactly what
+ * {@link planElectrical} has always given it.
+ */
+export function electricalByIsland(
+	plan: IrrigationPlan,
+	opts: { concurrency?: number } = {}
+): IslandElectrical[] {
+	if (!plan.systems) {
+		return [
+			{
+				islandId: 'island-1',
+				electrical: planElectrical(plan.stations ?? [], plan.sprinklers, plan.dripNets, plan.yard, {
+					...opts,
+					manifold: plan.manifold
+				})
+			}
+		];
+	}
+
+	return plan.systems.map((system) => ({
+		islandId: system.islandId,
+		electrical:
+			system.plan && system.tap
+				? planElectrical(
+						system.plan.stations ?? [],
+						system.plan.sprinklers,
+						system.plan.dripNets,
+						yardAtTap(plan.yard, system.tap),
+						{ ...opts, manifold: system.plan.manifold, wired: system.wired }
+					)
+				: null
+	}));
 }
