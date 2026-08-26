@@ -22,6 +22,8 @@ import {
 	collapseBiomes,
 	crescentYard,
 	crescentZones,
+	greenhouseLots,
+	greenhouseZones,
 	LATERAL_PIPE_CLASS,
 	MAD_PCT,
 	madronaYard,
@@ -199,11 +201,20 @@ export interface DemoYard {
  * deliberately tame; the Madrona house is the one with a deck you can't dig and
  * a courtyard the pipes have to sneak into; the crescent yard is all curves —
  * a walk you can't dig cutting it nearly in two, trees hard against the wall.
+ * The greenhouse lots is the one where the concrete wins: five pockets of dirt
+ * with no way between them, and a different answer on each — pipe here, a hose
+ * there, and one corner nothing reaches.
  */
 export const DEMO_YARDS: DemoYard[] = [
 	{ id: sampleYard.id, label: 'Sample', yard: sampleYard, zones: sampleZones },
 	{ id: madronaYard.id, label: 'Madrona', yard: madronaYard, zones: madronaZones },
-	{ id: crescentYard().id, label: 'Crescent', yard: crescentYard(), zones: crescentZones() }
+	{ id: crescentYard().id, label: 'Crescent', yard: crescentYard(), zones: crescentZones() },
+	{
+		id: greenhouseLots().id,
+		label: 'The greenhouse lots',
+		yard: greenhouseLots(),
+		zones: greenhouseZones()
+	}
 ];
 
 /** Ground that wants water at all — the only plots a zone will accept. */

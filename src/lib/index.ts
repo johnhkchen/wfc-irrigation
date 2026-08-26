@@ -275,6 +275,7 @@ export type {
 export { sampleYard, sampleZones } from './irrigation/fixtures/sample-yard';
 export { madronaYard, madronaZones } from './irrigation/fixtures/madrona-yard';
 export { crescentYard, crescentZones } from './irrigation/fixtures/crescent-yard';
+export { greenhouseLots, greenhouseZones } from './irrigation/fixtures/greenhouse-lots';
 export {
 	planHeadworks,
 	headworksSummary,
