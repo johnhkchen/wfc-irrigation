@@ -61,7 +61,7 @@ import type { RiskDisk } from './risk';
 import { routeOpen } from './open-tree';
 import { routeTrident, teeSpacingCov } from './trident';
 import { routeRowLines } from './row-lines';
-import type { DripCell, DripNetwork, Yard } from './types';
+import type { DripCell, DripNetwork, Vec2, Yard } from './types';
 import { E, N, S, W } from './types';
 import type { DripInput } from './wfc';
 import type { PriceList } from './wfc';
@@ -1179,6 +1179,20 @@ export interface SupplyRouteOptions {
 	 * it off.
 	 */
 	rowLines?: boolean;
+	/**
+	 * The trenches this yard has ALREADY OPENED, as they were laid
+	 * (`OpenGround.lines`, trenches.ts) — handed to the OPEN planner so it can
+	 * follow one rather than cut a second beside it (T-026-03, open-tree.ts
+	 * `OpenRouteOptions.trenchLines`).
+	 *
+	 * The same record `DripInput.openGround` is masked from, so the two halves
+	 * of the router see one yard: until this existed the grid half knew where
+	 * the ground was open and the half that chooses the SHAPE did not, and
+	 * every station after the first won the duel by riding trenches as a comb.
+	 *
+	 * Absent or empty is exactly the behavior that shipped before it.
+	 */
+	trenchLines?: readonly (readonly Vec2[])[];
 }
 
 /**
@@ -1311,7 +1325,10 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 			? routeOpen(input, {
 					yard: opts.yard,
 					maxBands: bandCeiling(input),
-					gate: input.portals ?? null
+					gate: input.portals ?? null,
+					...(opts.trenchLines && opts.trenchLines.length > 0
+						? { trenchLines: opts.trenchLines }
+						: {})
 				})
 			: null;
 	// Judged the way the trencher quotes: meters of ground this run has to OPEN

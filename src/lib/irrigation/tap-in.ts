@@ -870,6 +870,9 @@ export function tapIntoMainline(
 		{
 			tubing: MAINLINE_PIPE_CLASS,
 			yard,
+			// A spur out to a tee runs across a yard the trunk has already been
+			// dug across, and the open planner reads that ground too (T-026-03).
+			...(opts.openGround ? { trenchLines: opts.openGround.lines } : {}),
 			...(opts.router ? { router: opts.router } : {}),
 			...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
 		}

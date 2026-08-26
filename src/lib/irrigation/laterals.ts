@@ -596,6 +596,11 @@ function routeOne(
 		// (T-024-02).
 		trident: opts.trident !== false,
 		rowLines: opts.rowLines !== false,
+		// The trenches the mainline and the earlier stations have already cut,
+		// as they were laid — read fresh per station off the same record the
+		// mask above comes from, so the open planner and the grid router are
+		// looking at the one yard (T-026-03, trenches.ts).
+		...(opts.openGround ? { trenchLines: opts.openGround.lines } : {}),
 		...(opts.router ? { router: opts.router } : {}),
 		...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
 	};

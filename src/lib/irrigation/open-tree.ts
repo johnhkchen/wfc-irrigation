@@ -37,6 +37,7 @@
 import { dist, distToSegment, polylineLength } from './geometry';
 import {
 	EDGE_FOLLOW_FACTOR,
+	TRENCH_FOLLOW_FACTOR,
 	freeCost,
 	freePath,
 	freeAt,
@@ -1164,6 +1165,21 @@ export interface OpenRouteOptions {
 	 * the rule is kept where the raster is, when the traced run is laid.
 	 */
 	gate?: PortalGate | null;
+	/**
+	 * The trenches this yard has ALREADY OPENED, as they were laid
+	 * (`OpenGround.lines`, trenches.ts). They come into the free space as
+	 * corridors — a node a meter along each one, a step between consecutive
+	 * nodes priced at {@link TRENCH_FOLLOW_FACTOR} of its meters — exactly the
+	 * way a plot boundary's offset curve already does (T-026-03).
+	 *
+	 * The grid router has known this since T-011-03 (`DripInput.openGround`)
+	 * and the open planner did not, which is how every station after the first
+	 * came to ship as a grid comb that happened to be cheap. Sharing is real;
+	 * it should decide WHICH corridor a sweep takes, not buy a staircase.
+	 *
+	 * Absent or empty leaves this exactly the router that shipped before it.
+	 */
+	trenchLines?: readonly (readonly Vec2[])[];
 }
 
 /**
@@ -1318,7 +1334,12 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 		// (T-023-02) is planned on a space that prices the ground round a trunk
 		// dearer, and every run that does not is planned on the space that
 		// shipped before it — which is every drip run, and every control.
-		...(input.risk === undefined ? {} : { riskFactor: input.risk.factor })
+		...(input.risk === undefined ? {} : { riskFactor: input.risk.factor }),
+		// The ground the yard has already opened (T-026-03). A run planned with
+		// trenches in hand is planned on its own space — the corridors are part
+		// of what makes two spaces different — and a caller that hands none over
+		// gets the space that shipped before this existed, cache entry and all.
+		...(opts.trenchLines && opts.trenchLines.length > 0 ? { trenchLines: opts.trenchLines } : {})
 	});
 	const sourceAt = centerOf(grid, input.source.col, input.source.row);
 	const sourceAnchor = anchorFor(fs, sourceAt, cellM);
@@ -1394,6 +1415,14 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 		`a meter alongside a plot boundary is priced at ${EDGE_FOLLOW_FACTOR.toFixed(2)} of a ` +
 			`meter through open ground, so the run follows a bed or a path edge where one is ` +
 			`going its way`,
+		...(opts.trenchLines && opts.trenchLines.length > 0
+			? [
+					`${opts.trenchLines.length} runs are already in the ground here, and a meter ` +
+						`along one of them is priced at ${TRENCH_FOLLOW_FACTOR.toFixed(2)} of a fresh ` +
+						`meter — the tubing without the digging, which is what a shared trench really ` +
+						`costs`
+				]
+			: []),
 		'three-way junctions relaxed toward the angle-balanced meet, so runs sweep together ' +
 			'rather than combing into a trunk',
 		'the grid is the validator here, not the router: the cells carry the tree, the bands ' +

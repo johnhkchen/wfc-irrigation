@@ -31,6 +31,14 @@
  *   installer digs — cheaper to cut, cheaper to backfill, and invisible when
  *   the garden grows in. It is a preference and nothing more: the meters a
  *   route really lays are always its true length.
+ * - **Trench following.** The polylines of runs the yard has ALREADY dug
+ *   (trenches.ts) come in the same way a plot boundary does: nodes a meter
+ *   apart along each opened run, and a step from one to the next along the
+ *   same run priced at {@link TRENCH_FOLLOW_FACTOR} of its meters. A trench
+ *   somebody has opened is not a feature line to run beside — it is ground
+ *   already open, and dropping a second pipe in it costs the laying and none
+ *   of the digging. Off by default: a space cut with no
+ *   {@link FreeSpaceOptions.trenchLines} is the space that shipped before this.
  * - **The trees.** A run that pays the tree-risk multiplier (risk.ts) is
  *   quoted `RISK_COST_FACTOR` on the meters of it that fall inside a
  *   tree's risk disk, so the mainline sweeps round a trunk where sweeping
@@ -56,10 +64,11 @@
  * Deterministic: no rng, no clock, fixed iteration counts, ties broken by
  * index. Pure and framework-free. Units follow types.ts — meters, y down.
  */
-import { dist, distToRing, distToSegment, pointInRing } from './geometry';
+import { dist, distToRing, distToSegment, pointInRing, polylineLength } from './geometry';
 import { GRAIN_WEIGHT, grainLegCostM, legOffGrain, yardGrainField } from './grain';
 import type { GrainField } from './grain';
 import { SURFACE_CROSS_REACH_M, isDiggable, plotIsKeepOut } from './keep-out';
+import { DIG_COST_PER_M } from './laying';
 import { legRiskM, treeRiskDisks } from './risk';
 import type { RiskDisk } from './risk';
 import type { Ring, Vec2, Yard } from './types';
@@ -79,6 +88,62 @@ export const EDGE_FOLLOW_FACTOR = 0.9;
 
 /** How far off a plot boundary its candidate corridor runs, meters. */
 export const EDGE_OFFSET_M = TRENCH_WIDTH_M;
+
+/**
+ * What a meter along a trench somebody has ALREADY OPENED costs against a
+ * meter of fresh ground: `1 / (1 + DIG_COST_PER_M)` — **0.25**.
+ *
+ * Not a taste. It is the arithmetic of the two bills, taken off laying.ts.
+ * Laying a meter of pipe in fresh ground is the tubing (one unit, by
+ * definition) plus the digging ({@link DIG_COST_PER_M} of it): `1 +
+ * DIG_COST_PER_M` in all. Laying the same meter in a trench a run before it
+ * already opened is the tubing alone — the spade work is somebody else's
+ * spend, counted once by the ledger (trenches.ts) and never charged twice. So
+ * the shared meter costs `1` where the fresh one costs `1 + DIG_COST_PER_M`,
+ * and the ratio between them is what a router should be quoted.
+ *
+ * Well under {@link EDGE_FOLLOW_FACTOR}, and it should be: a bed edge is a
+ * nicer place to cut a trench, an open trench is not a place you cut one at
+ * all. It stays a PREFERENCE like every other number in here — the meters a
+ * run really lays are always its true length, and `installerScore` is where
+ * the sharing is actually settled against the bill.
+ */
+export const TRENCH_FOLLOW_FACTOR = 1 / (1 + DIG_COST_PER_M);
+
+/**
+ * How long a trench has to be before it is offered as a corridor, meters:
+ * **2** — `MIN_MACHINE_PASS_M` (passes.ts), written out here rather than
+ * imported because passes.ts reads the routers and a module the routers read
+ * cannot read it back.
+ *
+ * A run's polylines are cut junction to junction, so a lateral out to eight
+ * heads leaves a trunk and eight short stubs. The trunk is a corridor: it is
+ * one machine pass, it goes somewhere, and a second pipe in it is the whole
+ * point of this. A meter-and-a-half stub off it is not — diverting a run to
+ * pick up three discounted meters buys two bends and a second trench setup for
+ * ground the trencher never even lowered the machine into. So the corridor
+ * offer starts where the machine does.
+ */
+export const TRENCH_CORRIDOR_MIN_M = 2;
+
+/**
+ * How far apart the nodes on a trench corridor stand, meters: **2**, against
+ * {@link CURVE_NODE_SPACING_M}'s one on a plot boundary.
+ *
+ * A yard has a fixed dozen plot boundaries and they are cut into the space
+ * once. Its opened trenches are not fixed: there is one more run in them after
+ * every station, the space has to be cut again for each, and the visibility
+ * graph costs the square of its nodes to build. Spending a node a meter on
+ * ground that grows all afternoon is how a planner comes to spend more time
+ * thinking about the trench than the trench takes to dig.
+ *
+ * Two meters is not an arbitrary trim: it is `MIN_MACHINE_PASS_M`, the
+ * shortest stretch anybody brings the machine out for (passes.ts). A corridor
+ * offering to be joined more finely than that is offering something no trencher
+ * does. What a run pays per meter is unchanged — {@link TRENCH_FOLLOW_FACTOR}
+ * is a price, not a spacing.
+ */
+export const TRENCH_NODE_SPACING_M = TRENCH_CORRIDOR_MIN_M;
 
 /** How far apart the points on an offset curve stand, meters. */
 export const CURVE_NODE_SPACING_M = 1;
@@ -252,6 +317,10 @@ export interface FreeSpace {
 	sampleM: number;
 	clearanceM: number;
 	edgeFollowFactor: number;
+	/** What a meter along an already-open trench costs — {@link TRENCH_FOLLOW_FACTOR}. */
+	trenchFollowFactor: number;
+	/** The opened runs this space offers as corridors, world coordinates. Empty by default. */
+	trenchLines: Vec2[][];
 	/**
 	 * The yard's grain. Always read, whatever the weight: at weight 0 it buys no
 	 * meters but still settles draws ({@link TIE_BAND}).
@@ -265,10 +334,18 @@ export interface FreeSpace {
 	riskFactor: number;
 	/** Visibility-graph node positions, obstacle corners first. */
 	nodes: Vec2[];
-	/** Which offset curve a node stands on, or -1 for an obstacle corner. */
+	/** Which corridor a node stands on, or -1 for an obstacle corner. */
 	curveOf: Int32Array;
-	/** Where along that curve it stands. -1 for an obstacle corner. */
+	/** Where along that corridor it stands. -1 for an obstacle corner. */
 	stepOf: Int32Array;
+	/**
+	 * What a step ALONG each corridor is discounted by, indexed by the id in
+	 * {@link curveOf}: {@link edgeFollowFactor} for a plot boundary's offset
+	 * curve, {@link trenchFollowFactor} for a run the yard has already dug.
+	 * One array rather than two kinds of node, so the adjacency build prices
+	 * every corridor through the same line.
+	 */
+	curveFactor: number[];
 	adj: Sightline[][];
 	obstacles: Obstacle[];
 	/**
@@ -303,6 +380,24 @@ export interface FreeSpaceOptions {
 	clearanceM?: number;
 	/** What a meter along a plot boundary costs (default {@link EDGE_FOLLOW_FACTOR}). */
 	edgeFollowFactor?: number;
+	/**
+	 * The polylines of runs the yard has ALREADY DUG (`OpenGround.lines`,
+	 * trenches.ts), offered to this space as corridors: nodes a meter apart
+	 * along each one, steps between consecutive nodes priced at
+	 * {@link trenchFollowFactor}.
+	 *
+	 * This is how the open planner comes to know what the grid router has
+	 * always known (`DripInput.openGround`) — that a run laid after another one
+	 * is laid into a yard with ground already open in it. Empty or absent
+	 * leaves the space exactly as it was before T-026-03.
+	 *
+	 * Routing preference only: no hard rule reads it, `freeAt` still owns which
+	 * ground is diggable, and `FreePath.lengthM` is the true meters whatever is
+	 * passed here.
+	 */
+	trenchLines?: readonly (readonly Vec2[])[];
+	/** What a meter in one of them costs (default {@link TRENCH_FOLLOW_FACTOR}). */
+	trenchFollowFactor?: number;
 	/**
 	 * What a meter across the grain costs on top of itself, overriding
 	 * {@link GRAIN_WEIGHT}, which is **0**: the shipped router prices legs in
@@ -460,9 +555,33 @@ function resampleClosed(points: readonly Vec2[], spacingM: number): Vec2[] {
 	return out;
 }
 
+/** An OPEN polyline walked at `spacingM`, both ends kept, order preserved. */
+function resampleOpen(points: readonly Vec2[], spacingM: number): Vec2[] {
+	if (points.length === 0) return [];
+	const out: Vec2[] = [points[0]];
+	let carried = 0;
+	for (let i = 0; i + 1 < points.length; i++) {
+		const a = points[i];
+		const b = points[i + 1];
+		const legM = dist(a, b);
+		if (legM < EPS_M) continue;
+		let at = spacingM - carried;
+		while (at < legM - EPS_M) {
+			const t = at / legM;
+			out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+			at += spacingM;
+		}
+		carried = legM - (at - spacingM);
+	}
+	const last = points[points.length - 1];
+	if (dist(out[out.length - 1], last) > EPS_M) out.push([last[0], last[1]]);
+	return out;
+}
+
 /**
  * Cut the free space of one yard: the clearance oracle, the visibility graph,
- * and the offset curves a route may prefer to follow.
+ * and the corridors a route may prefer to follow — the plot boundaries' offset
+ * curves, and the trenches earlier runs have already opened.
  */
 export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 	const clearanceM = opts.clearanceM ?? TRENCH_CLEARANCE_M;
@@ -486,6 +605,8 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 		sampleM: opts.cellM / 2,
 		clearanceM,
 		edgeFollowFactor: opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR,
+		trenchFollowFactor: opts.trenchFollowFactor ?? TRENCH_FOLLOW_FACTOR,
+		trenchLines: (opts.trenchLines ?? []).map((line) => line.map((p) => [p[0], p[1]] as Vec2)),
 		grain: yardGrainField(yard),
 		grainWeight,
 		riskDisks: riskFactor > 1 ? treeRiskDisks(yard) : [],
@@ -493,6 +614,7 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 		nodes: [],
 		curveOf: new Int32Array(0),
 		stepOf: new Int32Array(0),
+		curveFactor: [],
 		adj: [],
 		obstacles,
 		crossable,
@@ -504,6 +626,7 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 	const nodes: Vec2[] = [];
 	const curveOf: number[] = [];
 	const stepOf: number[] = [];
+	const curveFactor: number[] = [];
 
 	// Corners first: every un-diggable ring, simplified, each surviving corner
 	// pushed clear of the ring it belongs to. These are the points a Euclidean
@@ -527,45 +650,66 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 	// walked at a meter a step. A stretch that runs into a wall or a keep-out
 	// simply stops being a curve there and picks up again on the far side, so a
 	// curve is always a run of points a trench could really follow.
-	let curveId = 0;
-	for (const plot of yard.plots) {
-		const ring = resampleClosed(offsetRing(plot.ring, EDGE_OFFSET_M), CURVE_NODE_SPACING_M);
+	/**
+	 * One walked line laid down as corridors: every unbroken run of points that
+	 * a trench could really sit on becomes a corridor of its own, priced at
+	 * `factor` a meter along it.
+	 */
+	const layCorridor = (walked: readonly Vec2[], factor: number): void => {
 		let run: Vec2[] = [];
 		const flush = (): void => {
 			if (run.length >= 2) {
 				for (let i = 0; i < run.length; i++) {
 					nodes.push(run[i]);
-					curveOf.push(curveId);
+					curveOf.push(curveFactor.length);
 					stepOf.push(i);
 				}
-				curveId++;
+				curveFactor.push(factor);
 			}
 			run = [];
 		};
-		for (const p of ring) {
+		for (const p of walked) {
 			if (freeAt(fs, p)) run.push(p);
 			else flush();
 		}
 		flush();
+	};
+
+	for (const plot of yard.plots)
+		layCorridor(
+			resampleClosed(offsetRing(plot.ring, EDGE_OFFSET_M), CURVE_NODE_SPACING_M),
+			fs.edgeFollowFactor
+		);
+
+	// Then the trenches the yard has already opened, walked the same way and at
+	// the same spacing — the corridor an installer would drop this run straight
+	// into rather than cutting a second one beside it. The line is followed as
+	// it was LAID, so a run that swept round a tree offers a corridor that
+	// sweeps round it too.
+	for (const line of fs.trenchLines) {
+		if (polylineLength(line) < TRENCH_CORRIDOR_MIN_M) continue;
+		layCorridor(resampleOpen(line, TRENCH_NODE_SPACING_M), fs.trenchFollowFactor);
 	}
 
 	fs.nodes = nodes;
 	fs.curveOf = Int32Array.from(curveOf);
 	fs.stepOf = Int32Array.from(stepOf);
+	fs.curveFactor = curveFactor;
 	fs.adj = nodes.map(() => []);
 	for (let i = 0; i < nodes.length; i++) {
 		for (let j = i + 1; j < nodes.length; j++) {
 			if (!freeSightline(fs, nodes[i], nodes[j])) continue;
 			const lengthM = dist(nodes[i], nodes[j]);
-			// Consecutive points on one offset curve ARE that curve: the discount
-			// is for following it, not for cutting across the ground it encloses.
+			// Consecutive points on one corridor ARE that corridor: the discount is
+			// for following it, not for cutting across the ground it encloses.
 			const along =
 				fs.curveOf[i] >= 0 &&
 				fs.curveOf[i] === fs.curveOf[j] &&
 				Math.abs(fs.stepOf[i] - fs.stepOf[j]) === 1;
+			const factor = along ? fs.curveFactor[fs.curveOf[i]] : 1;
 			const riskM = legRiskExtraM(fs, nodes[i], nodes[j]);
-			const costM = (along ? lengthM * fs.edgeFollowFactor : lengthM) + riskM;
-			const grainM = legCostM(fs, nodes[i], nodes[j], along);
+			const costM = lengthM * factor + riskM;
+			const grainM = legCostM(fs, nodes[i], nodes[j], factor);
 			const offM = legOffGrainM(fs, nodes[i], nodes[j]);
 			fs.adj[i].push({ to: j, lengthM, costM, grainM, offM });
 			fs.adj[j].push({ to: i, lengthM, costM, grainM, offM });
@@ -576,15 +720,16 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 
 /**
  * What one straight leg costs this free space: its true meters, the grain
- * charged on top (T-021-02), and the edge-following discount where the leg IS
- * a step along a plot boundary's offset curve.
+ * charged on top (T-021-02), and the corridor discount where the leg IS a step
+ * along one — a plot boundary's offset curve, or a trench already open.
  *
- * The one place a leg is priced, so the visibility graph and the two loose
- * ends a search splices onto it can never be on different price lists.
+ * `factor` is 1 for a leg that follows no corridor, which is every loose end a
+ * search splices on. The one place a leg is priced, so the visibility graph and
+ * those loose ends can never be on different price lists.
  */
-function legCostM(fs: FreeSpace, a: Vec2, b: Vec2, along = false): number {
+function legCostM(fs: FreeSpace, a: Vec2, b: Vec2, factor = 1): number {
 	const costM = grainLegCostM(fs.grain, a, b, fs.grainWeight);
-	return (along ? costM * fs.edgeFollowFactor : costM) + legRiskExtraM(fs, a, b);
+	return costM * factor + legRiskExtraM(fs, a, b);
 }
 
 /**
@@ -624,8 +769,113 @@ function legOffGrainM(fs: FreeSpace, a: Vec2, b: Vec2): number {
 	return legOffGrain(fs.grain, a, b) * dist(a, b);
 }
 
+/**
+ * The same space with the yard's opened trenches added to it as corridors.
+ *
+ * A yard's plot boundaries are cut once; its trenches grow by one run every
+ * station, and cutting the whole space again for each of them would rebuild a
+ * visibility graph that has not changed in the part that costs the most —
+ * every corner against every other corner. So the base space is cut once and
+ * kept, and this adds only what is new: the corridor nodes, and their
+ * sightlines against everything already standing.
+ *
+ * The result is node for node and edge for edge what {@link buildFreeSpace}
+ * would have produced with the same lines in hand — the nodes go on in the
+ * same order and are priced through the same line — and a test pins the two
+ * together.
+ */
+function withTrenchCorridors(
+	base: FreeSpace,
+	lines: readonly (readonly Vec2[])[],
+	factor: number
+): FreeSpace {
+	const fs: FreeSpace = {
+		...base,
+		trenchFollowFactor: factor,
+		trenchLines: lines.map((line) => line.map((p) => [p[0], p[1]] as Vec2)),
+		nodes: [...base.nodes],
+		curveFactor: [...base.curveFactor],
+		adj: base.adj.map((row) => [...row]),
+		memo: new Map(),
+		sight: new Map()
+	};
+	const curveOf = [...base.curveOf];
+	const stepOf = [...base.stepOf];
+
+	const grown = base.nodes.length;
+	for (const line of fs.trenchLines) {
+		if (polylineLength(line) < TRENCH_CORRIDOR_MIN_M) continue;
+		let run: Vec2[] = [];
+		const flush = (): void => {
+			if (run.length >= 2) {
+				for (let i = 0; i < run.length; i++) {
+					fs.nodes.push(run[i]);
+					curveOf.push(fs.curveFactor.length);
+					stepOf.push(i);
+				}
+				fs.curveFactor.push(factor);
+			}
+			run = [];
+		};
+		for (const p of resampleOpen(line, TRENCH_NODE_SPACING_M)) {
+			if (freeAt(base, p)) run.push(p);
+			else flush();
+		}
+		flush();
+	}
+	fs.curveOf = Int32Array.from(curveOf);
+	fs.stepOf = Int32Array.from(stepOf);
+	for (let i = grown; i < fs.nodes.length; i++) fs.adj.push([]);
+	for (let j = grown; j < fs.nodes.length; j++)
+		for (let i = 0; i < j; i++) {
+			if (!freeSightline(fs, fs.nodes[i], fs.nodes[j])) continue;
+			const lengthM = dist(fs.nodes[i], fs.nodes[j]);
+			const along =
+				fs.curveOf[i] >= 0 &&
+				fs.curveOf[i] === fs.curveOf[j] &&
+				Math.abs(fs.stepOf[i] - fs.stepOf[j]) === 1;
+			const stepFactor = along ? fs.curveFactor[fs.curveOf[i]] : 1;
+			const riskM = legRiskExtraM(fs, fs.nodes[i], fs.nodes[j]);
+			const costM = lengthM * stepFactor + riskM;
+			const grainM = legCostM(fs, fs.nodes[i], fs.nodes[j], stepFactor);
+			const offM = legOffGrainM(fs, fs.nodes[i], fs.nodes[j]);
+			fs.adj[i].push({ to: j, lengthM, costM, grainM, offM });
+			fs.adj[j].push({ to: i, lengthM, costM, grainM, offM });
+		}
+	return fs;
+}
+
 /** One free space per yard and raster, cut once and handed out. */
 const CACHE = new WeakMap<Yard, Map<string, FreeSpace>>();
+
+/**
+ * The corridors a space was cut with, as one short string.
+ *
+ * A yard's opened ground GROWS as the plan is laid — one more run in it after
+ * every station — so the trench lines are part of what makes two spaces
+ * different and have to be part of the cache key. Written out in full they are
+ * thousands of characters a station; folded here to a length, a total, and an
+ * FNV-1a hash of the coordinates rounded to the millimeter, which is finer
+ * than any trench is dug to. Deterministic: the same lines in the same order
+ * always fold to the same string.
+ */
+function trenchKey(lines: readonly (readonly Vec2[])[] | undefined): string {
+	if (!lines || lines.length === 0) return '-';
+	let hash = 0x811c9dc5;
+	let points = 0;
+	const bite = (v: number): void => {
+		hash = Math.imul(hash ^ (Math.round(v * 1000) | 0), 0x01000193) >>> 0;
+	};
+	for (const line of lines) {
+		bite(line.length);
+		for (const p of line) {
+			bite(p[0]);
+			bite(p[1]);
+			points++;
+		}
+	}
+	return `${lines.length}.${points}.${hash.toString(36)}`;
+}
 
 /** {@link buildFreeSpace}, remembered — the same yard is not cut twice. */
 export function freeSpaceFor(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
@@ -634,10 +884,22 @@ export function freeSpaceFor(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 		byKey = new Map();
 		CACHE.set(yard, byKey);
 	}
-	const key = `${opts.cellM}|${opts.clearanceM ?? TRENCH_CLEARANCE_M}|${opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR}|${opts.grainWeight ?? GRAIN_WEIGHT}|${opts.riskFactor ?? 1}|${opts.surfaceCross === true ? 'x' : 't'}`;
+	const key = `${opts.cellM}|${opts.clearanceM ?? TRENCH_CLEARANCE_M}|${opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR}|${opts.grainWeight ?? GRAIN_WEIGHT}|${opts.riskFactor ?? 1}|${opts.surfaceCross === true ? 'x' : 't'}|${opts.trenchFollowFactor ?? TRENCH_FOLLOW_FACTOR}|${trenchKey(opts.trenchLines)}`;
 	const found = byKey.get(key);
 	if (found) return found;
-	const fs = buildFreeSpace(yard, opts);
+	const lines = opts.trenchLines ?? [];
+	// With trenches in hand the base space — the one this yard would be cut
+	// without them — is fetched (and cached) first, and the corridors are added
+	// to a copy of it. Every station gets its own space that way without every
+	// station paying for the corners again.
+	const fs =
+		lines.length > 0
+			? withTrenchCorridors(
+					freeSpaceFor(yard, { ...opts, trenchLines: [] }),
+					lines,
+					opts.trenchFollowFactor ?? TRENCH_FOLLOW_FACTOR
+				)
+			: buildFreeSpace(yard, opts);
 	byKey.set(key, fs);
 	return fs;
 }

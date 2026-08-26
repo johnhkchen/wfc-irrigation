@@ -12,6 +12,15 @@
  * yard has opened so far — which cells, which edges, and WHOSE pipe is in
  * them — and answers two questions with it:
  *
+ * - **To the OPEN planner, before a run is planned:** {@link OpenGround.lines}
+ *   holds the polylines of the runs already laid, and the free space cuts them
+ *   into corridors a meter a node the way it already cuts a plot boundary
+ *   (freespace.ts `TRENCH_FOLLOW_FACTOR`). Until T-026-03 only the grid router
+ *   knew about opened ground, so every station after the first shipped as the
+ *   staircase that happened to be cheap; now the planner that chooses the
+ *   SHAPE knows it too, and sharing decides which corridor a sweep takes
+ *   rather than buying a comb.
+ *
  * - **To the solver, before a run is routed:** {@link openGroundMask} says, on
  *   whatever raster that run is being solved on, which cells already have a
  *   trench in them (level {@link OPEN_TRENCH}) and which are beside one
@@ -36,7 +45,8 @@
  * no DOM, no `Math.random`; the same routing order always gives the same
  * ledger.
  */
-import type { DripNetwork, GridSpec } from './types';
+import { networkPolylines } from './taut';
+import type { DripNetwork, GridSpec, Vec2 } from './types';
 import { E, N, S, W } from './types';
 import { BESIDE_TRENCH, OPEN_TRENCH } from './wfc';
 
@@ -59,11 +69,23 @@ export interface OpenGround {
 	cells: Map<number, string[]>;
 	/** Edge key (see {@link edgeKey}) → the runs that follow that edge. */
 	edges: Map<string, string[]>;
+	/**
+	 * The trenches as they were really LAID — one polyline per run of every
+	 * network recorded, in the order they went in the ground.
+	 *
+	 * The cells and the edges above are the raster's account of the same
+	 * ground, and they are what a raster solver can read. A planner working in
+	 * continuous space cannot use them: a chain of cells is a staircase, and
+	 * offering a staircase as a corridor is offering the very shape this
+	 * project spent T-019-01 getting rid of. So the line itself is kept, and
+	 * freespace.ts walks it at a node a meter.
+	 */
+	lines: Vec2[][];
 }
 
 /** An empty record of open ground on one raster: nothing dug yet. */
 export function openGround(grid: GridSpec): OpenGround {
-	return { grid, cells: new Map(), edges: new Map() };
+	return { grid, cells: new Map(), edges: new Map(), lines: [] };
 }
 
 /** Name an edge from its lower end, so both of its cells agree on the name. */
@@ -98,6 +120,10 @@ export function recordTrench(
 	net: DripNetwork | null | undefined
 ): void {
 	if (!net || !sameRaster(net.grid, ground.grid)) return;
+	// The lines first, and under the very same raster gate the meters are: a
+	// network laid on another raster is dripline on a bed, not trench, and
+	// there is no ground open along it to drop a second pipe into.
+	for (const line of networkPolylines(net)) if (line.length >= 2) ground.lines.push(line);
 	const { cols } = ground.grid;
 	for (const cell of net.cells) {
 		claim(ground.cells, cell.row * cols + cell.col, label);
@@ -119,6 +145,7 @@ export function recordTrench(
 		const dr = Math.abs(leg.to.row - leg.from.row);
 		if (dc + dr === 1)
 			claim(ground.edges, edgeKey(leg.from.col, leg.from.row, leg.to.col, leg.to.row), label);
+		if (leg.points.length >= 2) ground.lines.push(leg.points.map((p) => [p[0], p[1]] as Vec2));
 	}
 }
 

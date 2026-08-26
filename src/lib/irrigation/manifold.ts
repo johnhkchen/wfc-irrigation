@@ -496,6 +496,9 @@ function routeLeg(
 		{
 			tubing: MAINLINE_PIPE_CLASS,
 			yard,
+			// Box to box is ground the tap leg may already have opened, and the
+			// open planner is told so in the same breath the solver is (T-026-03).
+			...(ground ? { trenchLines: ground.lines } : {}),
 			...(router ? { router } : {}),
 			...(openRoute === undefined ? {} : { openRoute })
 		}

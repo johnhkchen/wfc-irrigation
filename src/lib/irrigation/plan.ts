@@ -298,6 +298,11 @@ export function* planSteps(
 			yard,
 			buildDripInput(zone, yard, { seed: opts.seed }),
 			opts,
+			// Cold: nothing has been dug yet at first look, and this network is
+			// thrown away below unless the valve cut moves. An empty record says
+			// exactly that, and keeps the first look on the price list it has
+			// always been on.
+			openGround(trenchGrid(yard)),
 			coldFixes,
 			profiler
 		);
@@ -385,6 +390,9 @@ export function* planSteps(
 				inletKPa,
 				route: {
 					tubing: LATERAL_PIPE_CLASS,
+					// The ladder re-lays a run, so it plans against the same opened
+					// ground the first attempt did (T-026-03).
+					trenchLines: ground.lines,
 					...(opts.router ? { router: opts.router } : {})
 				},
 				canSplit,
@@ -438,7 +446,7 @@ export function* planSteps(
 		}
 		// After the tee, not before: a spur is trench the drip may share.
 		input.openGround = openGroundMask(ground, input.grid);
-		const net = routeDripZone(zone, yard, input, opts, sharedFixes, profiler);
+		const net = routeDripZone(zone, yard, input, opts, ground, sharedFixes, profiler);
 		if (net && choice) net.notes.push(...choice.notes);
 		end();
 		if (net) {
@@ -731,10 +739,11 @@ function routeDripZone(
 	yard: Yard,
 	input: DripInput,
 	opts: PlanOptions,
+	ground: OpenGround,
 	into?: Remediation[],
 	profiler: Profiler = NOOP_PROFILER
 ): DripNetwork | null {
-	const laid = layDripZone(zone, yard, input, opts);
+	const laid = layDripZone(zone, yard, input, opts, ground);
 	if (!laid) return null;
 	// Audit it and, where it fails, walk the ladder (T-016-03). A drip zone has
 	// two rungs rather than three: its valves are cut out of ONE network, so
@@ -750,6 +759,7 @@ function routeDripZone(
 		cls: DRIP_PIPE_CLASS,
 		route: {
 			tubing: `${DRIP_PIPE_CLASS} drip spine`,
+			trenchLines: ground.lines,
 			...(opts.router ? { router: opts.router } : {})
 		},
 		profiler
@@ -765,7 +775,8 @@ function layDripZone(
 	zone: Hydrozone,
 	yard: Yard,
 	input: DripInput,
-	opts: PlanOptions
+	opts: PlanOptions,
+	ground: OpenGround
 ): DripNetwork | null {
 	// One way in (T-016-01): a drip zone's supply crosses onto the ground it
 	// waters once, at a cell chosen before anything is routed.
@@ -782,6 +793,11 @@ function layDripZone(
 				// it gets the constructed trident as a second candidate exactly as
 				// a sprinkler lateral does (T-024-02, trident.ts).
 				trident: true,
+				// A spine is trench, and the pipe crews have already been through
+				// here: the mainline, every station's lateral, and any spur out to
+				// a tee. The open planner is told, exactly as the solver is by
+				// `input.openGround` a few lines above (T-026-03).
+				trenchLines: ground.lines,
 				...(opts.router ? { router: opts.router } : {}),
 				...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
 			});
