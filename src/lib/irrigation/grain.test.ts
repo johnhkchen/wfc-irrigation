@@ -404,26 +404,46 @@ describe('wired into the plan', () => {
 		// learned to split a nudge between two crowded fittings where neither can
 		// take the whole of it.
 		//
+		// Re-measured again this session (T-026-03), and all four moved again.
+		// Three things did it:
+		// - **The open planner sees opened trenches.** Earlier runs' polylines
+		//   reach the free space as corridors, a node a meter along each, priced
+		//   at `TRENCH_FOLLOW_FACTOR` — the ratio of a shared meter to a fresh
+		//   one (freespace.ts).
+		// - **The sharing credit is capped.** A network may claim back at most
+		//   what digging its own trenched meters would have cost (wfc.ts
+		//   `SHARED_CREDIT_CAP_PER_DUG_M`). It used to be counted per CELL
+		//   against pipe counted along the POLYLINE, so a run riding a corridor
+		//   at 45 degrees could come out with a negative pipe bill.
+		// - **Ground standing open rides in nobody's pass.** The score stops
+		//   charging a trencher setup for stretches an earlier run already dug,
+		//   exactly as `digPasses` already stopped charging them meters
+		//   (passes.ts, wfc.ts `passPrice`).
+		//
+		// Downstream of those: every yard's laterals are laid on a different
+		// bill, so the ground they open moves, and the drip zones sharing it
+		// move with them.
+		//
 		// They are still a byte-for-byte pin. A change that moves one of these
 		// without meaning to has moved a plan, and that is what this says.
 		{
 			name: 'sample',
 			yard: sampleYard,
 			zones: sampleZones,
-			plan: '58b3e7270a7fc01ad2a809d4e195e4d2'
+			plan: 'f6bbe770be35dbf04f9ed67dbe2313de'
 		},
-		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: '89c3fdfa5433aa85d0ee6a5c9840cf8e' },
+		{ name: 'hilly', yard: hillyYard, zones: hillyZones, plan: 'b70f697e828d6f68584b91740aa66a55' },
 		{
 			name: 'madrona',
 			yard: madronaYard,
 			zones: madronaZones,
-			plan: '2ee84a7b00ad940ebc17ca9201d8ae33'
+			plan: '3833787a2048c6f1e693b32079e9ac37'
 		},
 		{
 			name: 'crescent',
 			yard: crescentYard(),
 			zones: crescentZones(),
-			plan: '0946312b747b5a4c8c24cc3e34b8b2c3'
+			plan: '9f9c674511a4ecca2e939ac1b9efb2b4'
 		}
 	];
 

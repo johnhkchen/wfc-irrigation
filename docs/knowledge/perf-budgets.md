@@ -46,6 +46,24 @@ gives the passes downstream less to chew on:
 - **madrona** 1598.5 ms — lay the laterals
 - **crescent** 1426.4 ms — lay the laterals
 
+Re-measured 2026-08-26 on T-026-03, which gives the open planner the yard's
+already-opened trenches as corridors (freespace.ts `TRENCH_FOLLOW_FACTOR`) — a
+wider search, and exactly the kind of change this note asks to be re-measured
+for. Same laptop, same command, same seed. Every yard got dearer, because a
+yard's opened ground GROWS as it is laid and the free space has to be cut again
+for each station rather than once for the yard:
+
+- **sample** 1121.1 ms — lay the laterals
+- **hilly** 319.5 ms — route: lower bed and shrubs → walk the ladder → …
+- **madrona** 2100.5 ms — lay the laterals
+- **crescent** 1455.4 ms — lay the laterals
+
+The corners are cut ONCE per yard and the corridors added to a copy
+(freespace.ts `withTrenchCorridors`), and the corridor nodes stand two meters
+apart rather than one (`TRENCH_NODE_SPACING_M`). Without those two the same
+change measured madrona at 3849.6 ms, which is over its budget — the numbers
+above are what the mechanism costs when it is built the way it should be.
+
 The budgets are LEFT WHERE THEY ARE rather than halved to match. They are meant
 to catch a stage getting several times dearer, and the server suite runs the
 sample yard's check alongside seventy-odd other files on the same cores — a
