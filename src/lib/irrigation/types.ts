@@ -20,6 +20,7 @@ import type { Manifold } from './manifold';
 import type { Station } from './stations';
 import type { Remediation } from './remediate';
 import type { PipeClass } from './components';
+import type { HoseZone } from './hose';
 
 export type Vec2 = readonly [number, number];
 
@@ -178,6 +179,16 @@ export interface Yard {
 	 * ground it stands on — see islands.ts, which is where that is decided.
 	 */
 	taps?: Tap[];
+	/**
+	 * How long the garden hose on the hook is, meters — the reach a patch
+	 * beyond every trench is served within (hose.ts, T-025-02).
+	 *
+	 * Absent on every yard, which means the 25 ft coil {@link HOSE_LENGTH_M}
+	 * assumes. Say it out loud only where the hose really is a different
+	 * length; nothing here will plan a patch on a hose somebody has to go and
+	 * buy first.
+	 */
+	hoseLengthM?: number;
 	/**
 	 * The lay of the land. Absent means flat — there is no zero-filled default
 	 * terrain, so every module can treat `terrain === undefined` as "no slope
@@ -610,6 +621,15 @@ export interface IrrigationPlan {
 	 * MAIN tap's, because a plan carries one; the others are on their systems.
 	 */
 	systems?: IslandSystem[];
+	/**
+	 * The patches this yard waters off a hose rather than off pipe (hose.ts,
+	 * T-025-02) — the same objects hanging on {@link IslandSystem.hose},
+	 * gathered so a caller drawing the hose runs or listing their parts need
+	 * not walk the systems.
+	 *
+	 * Absent on the ordinary yard, where nothing is on a hose.
+	 */
+	hoseZones?: HoseZone[];
 	report: WaterReport;
 }
 
@@ -641,6 +661,17 @@ export interface IslandSystem {
 	 * and elsewhere runs on battery hose-end timers at the bib.
 	 */
 	wired: boolean;
+	/**
+	 * Set where this patch is on the HOSE TIER (hose.ts, T-025-02): watered
+	 * overland off a bib within hose reach, through a battery timer and a drip
+	 * kit staked into the ground, rather than off buried pipe.
+	 *
+	 * {@link IslandSystem.tap} in that case is the hose END standing on the
+	 * patch, which is where the water really arrives, and `plan` is the
+	 * ordinary plan laid off it. Absent on every piped patch, and a reader that
+	 * does not know about hoses sees a normal system fed by a normal bib.
+	 */
+	hose?: HoseZone;
 	/** What a person should know about this patch, in plain words. */
 	notes: string[];
 }

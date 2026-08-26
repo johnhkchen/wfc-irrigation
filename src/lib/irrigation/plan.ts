@@ -59,6 +59,7 @@ import { applyOrigin, chooseOrigin, tapIntoMainline } from './tap-in';
 import { effectiveSupplyLpm, tapPressureKPa, yardAtTap, yardTaps } from './supply';
 import type { Island, IslandMap } from './islands';
 import { assertIslandBound, islandsOf, noWaterNote, portionsOn } from './islands';
+import { hoseRunFor, hoseZoneFor, planHoseZones } from './hose';
 import { LPH_PER_LPM } from './hydraulic-flow';
 import type { Profiler } from './profile';
 import { NOOP_PROFILER } from './profile';
@@ -592,6 +593,31 @@ function planIslands(
 		const zonesHere = portions.map((portion) => portion.zone);
 		const fed = tapForIsland(island, taps);
 
+		// Below buried pipe there is the hose (hose.ts, T-025-02). Asked first,
+		// because it is the answer on two islands a trench cannot serve: one with
+		// no tap at all, and one so small that opening the ground for it costs
+		// more than the kit does. `hoseRunFor` returns null on every other island,
+		// so an ordinary patch never sees this branch.
+		const run = hoseRunFor(map, yard, island);
+		if (run) {
+			const hose = hoseZoneFor(yard, run, zonesHere);
+			// The hose END is a tap standing on the patch, so the patch is planned
+			// off it by the same orchestration every yard goes through — which is
+			// what makes its water report, its audit and its schedule ordinary.
+			const here = drain(yardAtTap(yard, hose.tap), zonesHere, opts);
+			assertIslandBound(map, island.id, `${island.id} hose zone`, laidPoints(here));
+			systems.push({
+				islandId: island.id,
+				tap: hose.tap,
+				zones: zonesHere,
+				plan: here,
+				wired: false,
+				hose,
+				notes: hose.notes
+			});
+			continue;
+		}
+
 		if (!fed) {
 			systems.push({
 				islandId: island.id,
@@ -648,6 +674,7 @@ function mergeSystems(
 	// is on its own system — which is where a reader has to look anyway, since
 	// the boxes on it are fed by a different bib.
 	const main = built.find((system) => system.tap?.kind === 'main-tap') ?? built[0];
+	const hoseZones = planHoseZones(systems);
 
 	const endGrid = profiler.start('the water report');
 	const report = analyze(yard, zones, sprinklers, dripNets);
@@ -673,6 +700,7 @@ function mergeSystems(
 		stations,
 		remediations,
 		systems,
+		...(hoseZones.length > 0 ? { hoseZones } : {}),
 		report
 	};
 }
