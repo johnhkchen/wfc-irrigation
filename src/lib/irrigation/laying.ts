@@ -27,6 +27,7 @@
 import type { PipeClass } from './components';
 import { pressureDomainOf } from './components';
 import { distToRing, lerp, pointInRing } from './geometry';
+import { RISK_COST_FACTOR, insideRisk, paysRisk, treeRiskDisks } from './risk';
 import type { Plot, PlotKind, Vec2, Yard } from './types';
 
 /**
@@ -189,9 +190,21 @@ function nearOrInside(p: Vec2, plot: Plot): boolean {
 	return pointInRing(p, plot.ring) || distToRing(p, plot.ring) <= LAYING_CELL_M;
 }
 
-/** What one meter of a given run costs, as a multiple of plain tubing-laying. */
+/**
+ * What one meter of a given run costs, as a multiple of plain tubing-laying.
+ *
+ * The ground it goes into decides most of it ({@link layingContext}), and then
+ * the trees decide the rest: a meter of PRESSURIZED pipe whose middle falls
+ * inside a tree's risk disk is charged {@link RISK_COST_FACTOR} on top,
+ * because that is the meter somebody has to find and reopen through a root mat
+ * (risk.ts, which also says at length why drip tubing is exempt).
+ */
 export function layingCostPerM(segment: LaidRun, yard: Yard): number {
-	return LAYING_COST_PER_M[layingContext(segment, yard)];
+	const perM = LAYING_COST_PER_M[layingContext(segment, yard)];
+	if (!paysRisk(segment.class)) return perM;
+	const disks = treeRiskDisks(yard);
+	if (disks.length === 0) return perM;
+	return insideRisk(disks, lerp(segment.from, segment.to, 0.5)) ? perM * RISK_COST_FACTOR : perM;
 }
 
 /** Meters of pipe by how they get into the ground. Always all three keys. */

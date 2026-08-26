@@ -31,6 +31,12 @@
  *   installer digs — cheaper to cut, cheaper to backfill, and invisible when
  *   the garden grows in. It is a preference and nothing more: the meters a
  *   route really lays are always its true length.
+ * - **The trees.** A run that pays the tree-risk multiplier (risk.ts) is
+ *   quoted `RISK_COST_FACTOR` on the meters of it that fall inside a
+ *   tree's risk disk, so the mainline sweeps round a trunk where sweeping
+ *   round is short and goes under it where it is not. Off by default
+ *   ({@link FreeSpaceOptions.riskFactor} is 1): drip tubing is surface-laid
+ *   and exempt, and only the callers laying pressurized pipe turn it on.
  * - **The grain.** The grain of the ground (grain.ts) buys **no meters**: the
  *   plan is minimally spanning, and {@link GRAIN_WEIGHT} ships at 0, so every
  *   leg is priced in plain meters exactly as it was before the grain existed.
@@ -54,6 +60,8 @@ import { dist, distToSegment, pointInRing } from './geometry';
 import { GRAIN_WEIGHT, grainLegCostM, legOffGrain, yardGrainField } from './grain';
 import type { GrainField } from './grain';
 import { isDiggable, plotIsKeepOut } from './keep-out';
+import { legRiskM, treeRiskDisks } from './risk';
+import type { RiskDisk } from './risk';
 import type { Ring, Vec2, Yard } from './types';
 
 /** How wide a trench is cut, meters — a mattock's width, not a pipe's. */
@@ -245,6 +253,10 @@ export interface FreeSpace {
 	grain: GrainField;
 	/** What fighting it multiplies a meter by at worst — 0, and see {@link GRAIN_WEIGHT}. */
 	grainWeight: number;
+	/** The trees this space's runs have to reckon with (risk.ts). Empty on a yard with none. */
+	riskDisks: RiskDisk[];
+	/** What a meter inside one of them costs, as a multiple. 1 leaves the space risk-blind. */
+	riskFactor: number;
 	/** Visibility-graph node positions, obstacle corners first. */
 	nodes: Vec2[];
 	/** Which offset curve a node stands on, or -1 for an obstacle corner. */
@@ -290,6 +302,17 @@ export interface FreeSpaceOptions {
 	 * whatever this is set to.
 	 */
 	grainWeight?: number;
+	/**
+	 * What a meter inside a tree's RISK DISK costs this run, as a multiple of
+	 * the same meter anywhere else (risk.ts): {@link RISK_COST_FACTOR} for the
+	 * pressurized runs that pay it, and **1** — the default — for everything
+	 * else, which prices the space exactly as it was priced before T-023-02.
+	 *
+	 * Routing preference only. No hard rule reads it, `freeAt` still owns which
+	 * ground is diggable, and `FreePath.lengthM` is the true meters whatever
+	 * this is set to.
+	 */
+	riskFactor?: number;
 }
 
 /**
@@ -416,6 +439,7 @@ function resampleClosed(points: readonly Vec2[], spacingM: number): Vec2[] {
 export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 	const clearanceM = opts.clearanceM ?? TRENCH_CLEARANCE_M;
 	const grainWeight = opts.grainWeight ?? GRAIN_WEIGHT;
+	const riskFactor = opts.riskFactor ?? 1;
 	const obstacles: Obstacle[] = keepOutRings(yard).map((ring) => ({ ring, ...bboxOf(ring) }));
 	const hash = buildEdgeHash(obstacles, Math.max(0.5, clearanceM * 4));
 	const fs: FreeSpace = {
@@ -426,6 +450,8 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 		edgeFollowFactor: opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR,
 		grain: yardGrainField(yard),
 		grainWeight,
+		riskDisks: riskFactor > 1 ? treeRiskDisks(yard) : [],
+		riskFactor,
 		nodes: [],
 		curveOf: new Int32Array(0),
 		stepOf: new Int32Array(0),
@@ -498,7 +524,8 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 				fs.curveOf[i] >= 0 &&
 				fs.curveOf[i] === fs.curveOf[j] &&
 				Math.abs(fs.stepOf[i] - fs.stepOf[j]) === 1;
-			const costM = along ? lengthM * fs.edgeFollowFactor : lengthM;
+			const riskM = legRiskExtraM(fs, nodes[i], nodes[j]);
+			const costM = (along ? lengthM * fs.edgeFollowFactor : lengthM) + riskM;
 			const grainM = legCostM(fs, nodes[i], nodes[j], along);
 			const offM = legOffGrainM(fs, nodes[i], nodes[j]);
 			fs.adj[i].push({ to: j, lengthM, costM, grainM, offM });
@@ -518,7 +545,31 @@ export function buildFreeSpace(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
  */
 function legCostM(fs: FreeSpace, a: Vec2, b: Vec2, along = false): number {
 	const costM = grainLegCostM(fs.grain, a, b, fs.grainWeight);
-	return along ? costM * fs.edgeFollowFactor : costM;
+	return (along ? costM * fs.edgeFollowFactor : costM) + legRiskExtraM(fs, a, b);
+}
+
+/**
+ * What a leg pays for the trees it runs under, in meters on top of its own:
+ * the meters of it inside a risk disk, times what the multiplier adds
+ * (risk.ts).
+ *
+ * Zero on a risk-blind space and zero on a yard with no trees, so a space cut
+ * without {@link FreeSpaceOptions.riskFactor} prices every leg to the last bit
+ * exactly as it did before this existed.
+ */
+function legRiskExtraM(fs: FreeSpace, a: Vec2, b: Vec2): number {
+	if (fs.riskFactor <= 1 || fs.riskDisks.length === 0) return 0;
+	return legRiskM(fs.riskDisks, a, b) * (fs.riskFactor - 1);
+}
+
+/**
+ * What the SEARCH prices one loose-end leg at: its plain meters — a loose end
+ * never lies along an offset curve — plus the trees it runs under. The
+ * visibility graph's own edges are priced the same way when it is built, which
+ * is what keeps the two halves of a path on one price list.
+ */
+function legSearchM(fs: FreeSpace, a: Vec2, b: Vec2): number {
+	return dist(a, b) + legRiskExtraM(fs, a, b);
 }
 
 /**
@@ -544,7 +595,7 @@ export function freeSpaceFor(yard: Yard, opts: FreeSpaceOptions): FreeSpace {
 		byKey = new Map();
 		CACHE.set(yard, byKey);
 	}
-	const key = `${opts.cellM}|${opts.clearanceM ?? TRENCH_CLEARANCE_M}|${opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR}|${opts.grainWeight ?? GRAIN_WEIGHT}`;
+	const key = `${opts.cellM}|${opts.clearanceM ?? TRENCH_CLEARANCE_M}|${opts.edgeFollowFactor ?? EDGE_FOLLOW_FACTOR}|${opts.grainWeight ?? GRAIN_WEIGHT}|${opts.riskFactor ?? 1}`;
 	const found = byKey.get(key);
 	if (found) return found;
 	const fs = buildFreeSpace(yard, opts);
@@ -653,7 +704,7 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 	grainM[START] = 0;
 	offM[START] = 0;
 	if (Number.isFinite(straight)) {
-		cost[GOAL] = straight;
+		cost[GOAL] = legSearchM(fs, a, b);
 		laid[GOAL] = straight;
 		grainM[GOAL] = legCostM(fs, a, b);
 		offM[GOAL] = legOffGrainM(fs, a, b);
@@ -661,7 +712,7 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 	}
 	for (const i of fromStart) {
 		const d = dist(a, fs.nodes[i]);
-		cost[i] = d;
+		cost[i] = legSearchM(fs, a, fs.nodes[i]);
 		laid[i] = d;
 		grainM[i] = legCostM(fs, a, fs.nodes[i]);
 		offM[i] = legOffGrainM(fs, a, fs.nodes[i]);
@@ -692,7 +743,7 @@ function solvePath(fs: FreeSpace, a: Vec2, b: Vec2): FreePath | null {
 			const d = dist(fs.nodes[best], b);
 			offer(
 				GOAL,
-				cost[best] + d,
+				cost[best] + legSearchM(fs, fs.nodes[best], b),
 				laid[best] + d,
 				grainM[best] + legCostM(fs, fs.nodes[best], b),
 				offM[best] + legOffGrainM(fs, fs.nodes[best], b),

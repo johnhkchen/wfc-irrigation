@@ -81,6 +81,7 @@ import { networkPolylines } from './taut';
 import { dist, distToSegment, lerp, pointInRing } from './geometry';
 import type { SupplyRouter } from './steiner';
 import { routeSupply } from './steiner';
+import { riskFor } from './risk';
 import type { OpenGround } from './trenches';
 import { recordTrench } from './trenches';
 
@@ -843,6 +844,8 @@ export function tapIntoMainline(
 		router?: SupplyRouter;
 		/** Whether it is planned in the open first — likewise. */
 		openRoute?: boolean;
+		/** What a meter under a tree costs the spur (risk.ts) — likewise. */
+		riskFactor?: number;
 	} = {}
 ): TappedIn | null {
 	const grid = manifold.grid;
@@ -861,7 +864,8 @@ export function tapIntoMainline(
 			candidate.cell,
 			opts.carriedLph ?? 0,
 			opts.seed,
-			opts.openGround
+			opts.openGround,
+			riskFor(yard, grid, opts.riskFactor)
 		),
 		{
 			tubing: MAINLINE_PIPE_CLASS,

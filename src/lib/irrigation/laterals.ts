@@ -58,6 +58,7 @@ import type { SupplyRouter } from './steiner';
 import { routeSupply } from './steiner';
 import type { OpenGround } from './trenches';
 import { openGroundMask, recordTrench } from './trenches';
+import { riskFor } from './risk';
 import { diggableMask } from './keep-out';
 import { portalGateFor } from './portals';
 import { chooseFeedPoint } from './feed-choice';
@@ -188,6 +189,17 @@ export interface LateralOptions {
 	 * and the banded-WFC solver does not read it at all.
 	 */
 	openRoute?: boolean;
+	/**
+	 * What a meter of 19 mm lateral inside a TREE'S RISK DISK costs, as a
+	 * multiple of the same meter on ordinary ground (risk.ts). Default
+	 * `RISK_COST_FACTOR`, and that is the shipping behavior: a sprinkler
+	 * lateral is pressurized pipe, always dug, and the trench beside a trunk is
+	 * the one somebody has to reopen through roots.
+	 *
+	 * Only a test standing up the pre-T-023-02 control has any business setting
+	 * it to 1. Routing only: no hard rule and no validator reads it.
+	 */
+	riskFactor?: number;
 	/**
 	 * The zones the stations belong to, so a run knows which ground is the
 	 * ground it waters and can be brought across its edge ONCE (portals.ts).
@@ -358,6 +370,9 @@ export function buildLateralInput(
 		emitterLph: 0
 	};
 	if (opts.seed !== undefined) input.seed = opts.seed;
+	// The trees (T-023-02). A lateral holds line pressure and lives in a trench,
+	// so its meters under a tree are meters somebody reopens through roots.
+	input.risk = riskFor(yard, grid, opts.riskFactor);
 	// The hard rail (T-016-03): a path that would eat the zone's WHOLE pressure
 	// budget before the water gets there is not a run, it is a fantasy — there
 	// is nothing left at the end of it — so the router refuses to grow one, the

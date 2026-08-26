@@ -76,6 +76,18 @@ export interface PlanOptions {
 	 */
 	openRoute?: boolean;
 	/**
+	 * What a meter of PRESSURIZED pipe inside a tree's risk disk costs this
+	 * plan, as a multiple of the same meter on ordinary ground (risk.ts).
+	 * Default `RISK_COST_FACTOR`, and that is the shipping behavior — the
+	 * mainline and the sprinkler laterals sweep round a trunk where sweeping
+	 * round is short and go under it, knowingly and in the notes, where it is
+	 * not. Drip is exempt whatever this says: it lies on the bed.
+	 *
+	 * Only a test standing up the pre-T-023-02 control has any business setting
+	 * it to 1. Routing only: no hard rule and no validator reads it.
+	 */
+	riskFactor?: number;
+	/**
 	 * Whether every supply run is held to ONE way into each piece of the ground
 	 * its zone waters (portals.ts, default true — the shipping behavior).
 	 *
@@ -296,7 +308,8 @@ export function* planSteps(
 		...(opts.portals === false ? { portals: false } : {}),
 		...(opts.feedPoint === false ? { feedPoint: false } : {}),
 		...(opts.router ? { router: opts.router } : {}),
-		...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
+		...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute }),
+		...(opts.riskFactor === undefined ? {} : { riskFactor: opts.riskFactor })
 	};
 	let splits: Map<string, string[][]> = new Map();
 	// Written by every pass and read after the last one. The loop below always
@@ -335,7 +348,8 @@ export function* planSteps(
 			seed: opts.seed,
 			openGround: ground,
 			...(opts.router ? { router: opts.router } : {}),
-			...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
+			...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute }),
+			...(opts.riskFactor === undefined ? {} : { riskFactor: opts.riskFactor })
 		});
 		endManifold();
 		const resolved = lateralStations(stations, sprinklers);
@@ -722,7 +736,8 @@ function tapIn(
 			...(home ? { homeBoxId: home.id } : {}),
 			...(opts.seed === undefined ? {} : { seed: opts.seed }),
 			...(opts.router ? { router: opts.router } : {}),
-			...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute })
+			...(opts.openRoute === undefined ? {} : { openRoute: opts.openRoute }),
+			...(opts.riskFactor === undefined ? {} : { riskFactor: opts.riskFactor })
 		}
 	);
 	if (!tapped) {

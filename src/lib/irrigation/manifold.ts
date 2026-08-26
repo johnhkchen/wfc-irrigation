@@ -42,6 +42,7 @@
  */
 import type { DripNetwork, GridSpec, SprinklerHead, SprinklerLayout, Vec2, Yard } from './types';
 import type { PipeClass } from './components';
+import type { RunRisk } from './risk';
 import { PIPE_CLASSES } from './components';
 import type { Station } from './stations';
 import type { DripInput } from './wfc';
@@ -52,6 +53,7 @@ import { openGround, openGroundMask, recordTrench, trenchLedger } from './trench
 import { diggableMask } from './keep-out';
 import { reachableMask } from './reach';
 import { dist } from './geometry';
+import { riskFor } from './risk';
 
 /** Liters/hour in one liter/minute — stations are labeled Lpm, the solver reads Lph. */
 const LPH_PER_LPM = 60;
@@ -205,6 +207,17 @@ export interface ManifoldOptions {
 	 * and the banded-WFC solver does not read it at all.
 	 */
 	openRoute?: boolean;
+	/**
+	 * What a meter of mainline inside a TREE'S RISK DISK costs, as a multiple
+	 * of the same meter on ordinary ground (risk.ts). Default
+	 * `RISK_COST_FACTOR`, and that is the shipping behavior: the main is
+	 * pressurized pipe in a trench, and the trench beside a trunk is the one
+	 * somebody has to reopen through roots.
+	 *
+	 * Only a test standing up the pre-T-023-02 control has any business setting
+	 * it to 1. Routing only: no hard rule and no validator reads it.
+	 */
+	riskFactor?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -431,7 +444,8 @@ export function buildMainlineInput(
 	to: { col: number; row: number },
 	carriedLph: number,
 	seed?: number,
-	ground?: OpenGround
+	ground?: OpenGround,
+	risk?: RunRisk
 ): DripInput {
 	const input: DripInput = {
 		zoneId: 'mainline',
@@ -442,6 +456,10 @@ export function buildMainlineInput(
 		maxBands: Math.floor(PIPE_CLASSES[MAINLINE_PIPE_CLASS].maxRunM / grid.cellM),
 		emitterLph: 0
 	};
+	// The trees (T-023-02). The main is pressurized pipe and pressurized pipe is
+	// always dug, so every meter of it that ends up inside a risk disk is a
+	// meter somebody reopens through a root mat one day.
+	if (risk) input.risk = risk;
 	if (seed !== undefined) input.seed = seed;
 	// The second leg follows the first: box to box is ground the tap leg may
 	// already have opened, and there is no reason to dig beside it.
@@ -463,20 +481,25 @@ function routeLeg(
 	notes: string[],
 	ground?: OpenGround,
 	router?: SupplyRouter,
-	openRoute?: boolean
+	openRoute?: boolean,
+	riskFactor?: number
 ): MainlineRun {
+	const risk = riskFor(yard, grid, riskFactor);
 	if (from.col === to.col && from.row === to.row) {
 		notes.push(
 			`The mainline from ${fromId} to ${toId} is nothing to dig — they sit on the same ground.`
 		);
 		return { fromId, toId, net: null, lengthM: 0 };
 	}
-	const net = routeSupply(buildMainlineInput(grid, passable, from, to, carriedLph, seed, ground), {
-		tubing: MAINLINE_PIPE_CLASS,
-		yard,
-		...(router ? { router } : {}),
-		...(openRoute === undefined ? {} : { openRoute })
-	});
+	const net = routeSupply(
+		buildMainlineInput(grid, passable, from, to, carriedLph, seed, ground, risk),
+		{
+			tubing: MAINLINE_PIPE_CLASS,
+			yard,
+			...(router ? { router } : {}),
+			...(openRoute === undefined ? {} : { openRoute })
+		}
+	);
 	if (ground) recordTrench(ground, MAINLINE_LABEL, net);
 	if (!net) {
 		notes.push(
@@ -602,7 +625,8 @@ export function planManifold(
 			notes,
 			opts.openGround,
 			opts.router,
-			opts.openRoute
+			opts.openRoute,
+			opts.riskFactor
 		)
 	];
 	if (boxes.length > 1) {
@@ -620,7 +644,8 @@ export function planManifold(
 				notes,
 				opts.openGround,
 				opts.router,
-				opts.openRoute
+				opts.openRoute,
+				opts.riskFactor
 			)
 		);
 	}

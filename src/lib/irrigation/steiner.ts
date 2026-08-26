@@ -56,6 +56,8 @@ import { frictionLossKPa } from './hydraulic-audit';
 import type { PortalGate } from './portals';
 import { crossesOnce, gateAllows, withoutGate } from './portals';
 import { networkPolylines, withTautMeters } from './taut';
+import { networkRiskM, riskExtraM, riskNote, withoutRisk, worstRiskDisk } from './risk';
+import type { RiskDisk } from './risk';
 import { routeOpen } from './open-tree';
 import type { DripCell, DripNetwork, Yard } from './types';
 import { E, N, S, W } from './types';
@@ -131,6 +133,23 @@ export const SHARED_COST = 2;
  */
 export const TURN_COST = 15;
 
+/**
+ * What a step into ground under a tree costs on top of the cell itself, in the
+ * same integer units the rest of this fan-out is priced in: **`OPEN_COST`
+ * times what the risk multiplier adds**, rounded — 6, at
+ * `RISK_COST_FACTOR` 1.6 and {@link OPEN_COST} 10.
+ *
+ * Integer, like every other price on this grid and for the same reason: a
+ * fraction would put the priority queue's comparisons at the mercy of a
+ * rounding bit and cost the router its determinism (see {@link TURN_COST}).
+ * Zero wherever the run pays no risk at all, which is drip and every control,
+ * and then the fan-out is the search it has always been.
+ */
+export function riskStepCost(input: DripInput): number {
+	const factor = input.risk?.factor ?? 1;
+	return factor > 1 ? Math.round(OPEN_COST * (factor - 1)) : 0;
+}
+
 /** States per cell in the fan-out: one per incoming direction, plus "no turn owed". */
 const DIRS = 5;
 /** The state a tree cell starts in — nothing was entered, so nothing is a turn. */
@@ -201,6 +220,14 @@ class RouteState {
 		readonly passable: Uint8Array,
 		readonly open: Uint8Array,
 		turnCost: number = TURN_COST,
+		/**
+		 * Ground under a tree (risk.ts), 1 per cell, and what a step into one
+		 * costs on top of the cell. Empty and 0 leave the fan-out exactly the
+		 * search it was before T-023-02 — which is every drip run and every
+		 * control.
+		 */
+		readonly risk: Uint8Array = EMPTY_OPEN,
+		readonly riskStep: number = 0,
 		/**
 		 * Where this run may cross into the ground its zone waters (portals.ts).
 		 * Absent, every step is allowed and the search is exactly what it was
@@ -354,7 +381,22 @@ class RouteState {
 	 * cell is entered from nowhere, so its first step out is never a turn.
 	 */
 	dijkstra(isTarget: (i: number) => boolean, farthest = false): number {
-		const { n, cols, passable, open, inTree, band, adj, from, key, depth, SPAN, turn } = this;
+		const {
+			n,
+			cols,
+			passable,
+			open,
+			risk,
+			riskStep,
+			inTree,
+			band,
+			adj,
+			from,
+			key,
+			depth,
+			SPAN,
+			turn
+		} = this;
 		key.fill(Infinity);
 		depth.fill(0);
 		from.fill(-1);
@@ -411,12 +453,16 @@ class RouteState {
 				// cell BESIDE it is worth exactly what a cell beside this run's own
 				// pipe is worth and no more: heading for a corridor is worth a small
 				// detour, but that meter still has to be opened by somebody.
-				const step =
+				const base =
 					open[j] === OPEN_TRENCH
 						? SHARED_COST
 						: open[j] !== 0 || adj[j] > 0
 							? ADJACENT_COST
 							: OPEN_COST;
+				// And the trees. A cell under one is a cell somebody reopens
+				// through a root mat, so it is dearer whatever else it is — a
+				// shared trench beside a trunk is still beside the trunk.
+				const step = base + (risk.length > 0 && risk[j] ? riskStep : 0);
 				// The turn is charged where it is made — leaving cell `i` on a
 				// heading it was not entered on.
 				const bend = din !== FREE_DIR && din !== d ? turn : 0;
@@ -537,6 +583,8 @@ function growTree(input: DripInput, order: InsertOrder, t: Terminals): RouteStat
 		passable,
 		input.openGround ?? EMPTY_OPEN,
 		input.turnCost ?? TURN_COST,
+		input.risk?.cells ?? EMPTY_OPEN,
+		riskStepCost(input),
 		input.portals ?? null
 	);
 
@@ -673,6 +721,8 @@ function stateFromNetwork(input: DripInput, net: DripNetwork, t: Terminals): Rou
 		input.passable,
 		input.openGround ?? EMPTY_OPEN,
 		input.turnCost ?? TURN_COST,
+		input.risk?.cells ?? EMPTY_OPEN,
+		riskStepCost(input),
 		input.portals ?? null
 	);
 	// Shallowest first, so a cell's parent is always already standing.
@@ -751,7 +801,9 @@ function stateScore(
 	cellM: number,
 	conn: Uint8Array,
 	prices: PriceList,
-	parallelPenalty: number
+	parallelPenalty: number,
+	/** What a meter under a tree costs ON TOP of itself — `factor - 1`, 0 risk-blind. */
+	riskExtraPerM = 0
 ): number {
 	const { cols, n } = st;
 	conn.fill(0);
@@ -763,6 +815,7 @@ function stateScore(
 		parallelPairs = 0,
 		nonEmitter = 0,
 		deepest = 0,
+		riskCells = 0,
 		sharedCells = 0;
 	for (let i = 0; i < n; i++) {
 		if (!st.inTree[i]) continue;
@@ -789,6 +842,7 @@ function stateScore(
 		if (st.band[i] > deepest) deepest = st.band[i];
 		if (!t.emitterFlag[i]) nonEmitter++;
 		if (st.open[i] === OPEN_TRENCH) sharedCells++;
+		if (riskExtraPerM > 0 && st.risk.length > 0 && st.risk[i]) riskCells++;
 		const col = i % cols;
 		// East and south only, so each unordered pair of neighbours is seen
 		// once; the column guard keeps `i + 1` on the last column from being
@@ -808,6 +862,9 @@ function stateScore(
 	return (
 		tubingM -
 		sharedCells * cellM +
+		// The trees, priced the same way the fan-out prices them, so a sweep
+		// cannot undo a detour the greedy build paid for (T-023-02).
+		riskCells * cellM * riskExtraPerM +
 		prices.elbow * elbows +
 		prices.tee * tees +
 		prices.cross * crosses +
@@ -836,7 +893,9 @@ function refineTree(st: RouteState, t: Terminals, input: DripInput): void {
 	const conn = new Uint8Array(st.n);
 	const prices = pricesFor(input);
 	const penalty = input.parallelRunPenalty ?? PARALLEL_RUN_PENALTY;
-	const score = (): number => stateScore(st, t, input.grid.cellM, conn, prices, penalty);
+	const riskExtraPerM = Math.max(0, (input.risk?.factor ?? 1) - 1);
+	const score = (): number =>
+		stateScore(st, t, input.grid.cellM, conn, prices, penalty, riskExtraPerM);
 	const terminals: number[] = [];
 	for (let i = 0; i < st.n; i++) if (t.emitterFlag[i] && i !== t.srcI) terminals.push(i);
 
@@ -1193,6 +1252,50 @@ function freshMetersOf(net: DripNetwork, input: DripInput): number {
 	return fresh;
 }
 
+/**
+ * Could this run have had anything to do with a tree? Its own bounding box,
+ * grown by the widest risk disk in the yard, against each trunk — cheap, and
+ * conservative in the only direction that matters: it says yes wherever a
+ * detour could have been on the table.
+ */
+function nearAnyDisk(net: DripNetwork, disks: readonly RiskDisk[]): boolean {
+	if (disks.length === 0) return false;
+	let minX = Infinity,
+		minY = Infinity,
+		maxX = -Infinity,
+		maxY = -Infinity;
+	for (const line of networkPolylines(net))
+		for (const [x, y] of line) {
+			if (x < minX) minX = x;
+			if (y < minY) minY = y;
+			if (x > maxX) maxX = x;
+			if (y > maxY) maxY = y;
+		}
+	if (!Number.isFinite(minX)) return false;
+	for (const disk of disks) {
+		const r = disk.radiusM;
+		if (
+			disk.at[0] >= minX - r &&
+			disk.at[0] <= maxX + r &&
+			disk.at[1] >= minY - r &&
+			disk.at[1] <= maxY + r
+		)
+			return true;
+	}
+	return false;
+}
+
+/**
+ * The same run, laid with the trees taken out of the price list — the control
+ * a risk note quotes its detour against. Null wherever the run does not solve
+ * risk-blind either, and then the note simply has nothing to compare with.
+ */
+function riskBlindRoute(input: DripInput): DripNetwork | null {
+	const blind = withoutRisk(input);
+	const greedy = routeSteiner(blind);
+	return greedy ? improveSteiner(greedy, blind) : null;
+}
+
 /** One run laid by the deterministic router, with its notes written. */
 function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null {
 	const greedy = routeSteiner(input);
@@ -1223,23 +1326,71 @@ function layRun(input: DripInput, opts: SupplyRouteOptions): DripNetwork | null 
 	// has opened one, a route that drops into it beats a shorter one through
 	// fresh dirt — which is the whole point of routing a yard in sequence
 	// (trenches.ts), and it is the grid router that knows how to do it.
-	const gridM = grid.tautM ?? grid.tubingM;
-	const openM = open?.tautM ?? Infinity;
-	const gridFresh = freshMetersOf(grid, input);
-	const openFresh = open ? freshMetersOf(open, input) : Infinity;
+	// The trees (T-023-02). A run that pays the tree-risk multiplier is judged
+	// on meters PLUS what the meters under a tree cost on top of themselves —
+	// otherwise the open plan would sweep round a trunk, come back a meter
+	// longer, and lose to the grid route it went round to beat. At factor 1,
+	// which is drip and every control, `riskExtraM` is zero and every number
+	// below is exactly the number that shipped before this existed.
+	const riskFactor = input.risk?.factor ?? 1;
+	const disks = input.risk?.disks ?? [];
+
+	const gridRiskM = networkRiskM(grid, disks);
+	const openRiskM = open ? networkRiskM(open, disks) : 0;
+	const gridM = (grid.tautM ?? grid.tubingM) + riskExtraM(gridRiskM, riskFactor);
+	const openM = open ? (open.tautM ?? open.tubingM) + riskExtraM(openRiskM, riskFactor) : Infinity;
+	// The control the risk note is measured against: this same run laid by this
+	// same fan-out with the trees taken out of the price list. It is the grid
+	// route alone — the cheap half of the two below — because the question it
+	// answers is "what would the router have done if it did not mind the tree?",
+	// and a route that minds nothing is a route the grid lays as well as
+	// anything. Nothing ships off it: it exists to put a number on the detour.
+	//
+	// Only laid where a tree is near enough to this run for the answer to be
+	// anything but "the same route": a run nowhere near one detoured round
+	// nothing, and routing it twice to prove that would be a second solve per
+	// station bought for a sentence that reads "none of it".
+	const blind =
+		riskFactor > 1 && (nearAnyDisk(grid, disks) || (open !== null && nearAnyDisk(open, disks)))
+			? riskBlindRoute(input)
+			: null;
+	const gridFresh = freshMetersOf(grid, input) + riskExtraM(gridRiskM, riskFactor);
+	const openFresh = open
+		? freshMetersOf(open, input) + riskExtraM(openRiskM, riskFactor)
+		: Infinity;
 	const openWins =
 		openFresh < gridFresh - 1e-6 || (openFresh <= gridFresh + 1e-6 && openM < gridM - 1e-6);
 	const net = open && openWins ? open : grid;
+	const openLaidM = open ? (open.tautM ?? open.tubingM) : Infinity;
+	const gridLaidM = grid.tautM ?? grid.tubingM;
 	if (open && net === open)
 		net.notes.push(
-			`planned in the open against the grid route: ${openM.toFixed(2)} m laid against ` +
-				`${gridM.toFixed(2)} m — the open plan ships`
+			`planned in the open against the grid route: ${openLaidM.toFixed(2)} m laid against ` +
+				`${gridLaidM.toFixed(2)} m — the open plan ships`
 		);
 	else if (open)
 		net.notes.push(
-			`planned in the open as well and it laid ${openM.toFixed(2)} m against this ` +
-				`${gridM.toFixed(2)} m, so the grid route ships`
+			`planned in the open as well and it laid ${openLaidM.toFixed(2)} m against this ` +
+				`${gridLaidM.toFixed(2)} m, so the grid route ships`
 		);
+
+	// What the trees cost this run, and what going round them bought — said
+	// whichever way the choice went, because "we paid it knowingly" is exactly
+	// as much a decision as "we went round".
+	if (riskFactor > 1) {
+		const shippedRiskM = net === open ? openRiskM : gridRiskM;
+		const shippedLaidM = net === open ? openLaidM : gridLaidM;
+		net.notes.push(
+			riskNote({
+				what: input.zoneId,
+				riskM: shippedRiskM,
+				controlRiskM: blind ? networkRiskM(blind, disks) : shippedRiskM,
+				laidM: shippedLaidM,
+				controlLaidM: blind ? (blind.tautM ?? blind.tubingM) : shippedLaidM,
+				disk: worstRiskDisk(blind ?? net, disks)
+			})
+		);
+	}
 
 	const made = opts.tubing ? ` of ${opts.tubing}` : '';
 	net.notes.push(

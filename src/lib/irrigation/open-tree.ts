@@ -1226,7 +1226,12 @@ export function routeOpen(input: DripInput, opts: OpenRouteOptions): DripNetwork
 		cellM,
 		// The grain multiplier rides on the input, so a control run and the
 		// shipped run cut two free spaces rather than sharing one (T-021-02).
-		...(input.grainWeight === undefined ? {} : { grainWeight: input.grainWeight })
+		...(input.grainWeight === undefined ? {} : { grainWeight: input.grainWeight }),
+		// And the trees, the same way: a run that pays the tree-risk multiplier
+		// (T-023-02) is planned on a space that prices the ground round a trunk
+		// dearer, and every run that does not is planned on the space that
+		// shipped before it — which is every drip run, and every control.
+		...(input.risk === undefined ? {} : { riskFactor: input.risk.factor })
 	});
 	const sourceAt = centerOf(grid, input.source.col, input.source.row);
 	const sourceAnchor = anchorFor(fs, sourceAt, cellM);

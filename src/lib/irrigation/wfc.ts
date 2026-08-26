@@ -29,6 +29,7 @@ import { TAPE_ROW_SPACING_M } from './tape';
 import { dist, makeRng, pointInRing, ringCentroid } from './geometry';
 import { TWIST_COST, excessTurnDeg, yardGrainField } from './grain';
 import type { GrainField } from './grain';
+import type { RunRisk } from './risk';
 
 export { TWIST_COST } from './grain';
 import type { LayingMeters } from './laying';
@@ -203,6 +204,21 @@ export interface DripInput {
 	 * not read it at all.
 	 */
 	grainWeight?: number;
+	/**
+	 * The trees this run is laid among, and what a meter under one costs it
+	 * (risk.ts) — `RISK_COST_FACTOR` on the pressurized runs that pay it, and
+	 * absent, which is risk-blind, on everything else.
+	 *
+	 * Drip is exempt on purpose and risk.ts says why at length: dripline lies
+	 * on the bed under the mulch, so a root does not crush it and a split is
+	 * mended standing up. Only the callers laying pressurized pipe — the
+	 * mainline (manifold.ts) and the sprinkler laterals (laterals.ts) — set it,
+	 * and a test standing up the pre-T-023-02 control sets it back to 1.
+	 *
+	 * Routing only: no hard rule, no domain and no validator reads it, and the
+	 * banded-WFC solver does not read it at all.
+	 */
+	risk?: RunRisk;
 	/**
 	 * The grain of the yard this run is laid in (grain.ts), where the caller
 	 * had a yard to read it from — `buildDripInput` sets it, a hand-built input
