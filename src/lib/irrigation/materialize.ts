@@ -41,6 +41,7 @@ import { angleOfDeg, dist, distToSegment, normDeg, pointInRing } from './geometr
 import { PIPE_BEND_POLICY, applyBendRules, snapRigidPolyline } from './bends';
 import type { SnappedTurn } from './bends';
 import { corridorOf, plannedRun, pullTautIndices } from './taut';
+import { spaceJunctions } from './repair';
 import type { Profiler } from './profile';
 import { NOOP_PROFILER } from './profile';
 
@@ -427,10 +428,16 @@ export function materialize(
 	}
 
 	// Turns are placed as elbows above; the bend rules decide which of them a
-	// real pipe actually needs a fitting for.
-	return applyBendRules(
-		{ zoneId: zone.id, kit, segments, fittings, bends: 0, devices, edges, notes },
-		cellM
+	// real pipe actually needs a fitting for. And then room to work (T-023-02):
+	// two junctions the raster left stacked inside a spade's width are nudged
+	// apart along their own pipe, here rather than in the router, because here
+	// is where the fittings exist to be spaced.
+	return spaceJunctions(
+		applyBendRules(
+			{ zoneId: zone.id, kit, segments, fittings, bends: 0, devices, edges, notes },
+			cellM
+		),
+		yard
 	);
 }
 

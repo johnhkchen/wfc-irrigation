@@ -22,6 +22,8 @@
 import type { IrrigationPlan, Plot, PlotKind, SprinklerHead, Vec2 } from './types';
 import type { Station } from './stations';
 import { angleInArc, angleOfDeg, pointInRing } from './geometry';
+import { blastRadius, blastRadiusLine, findabilityNote, planFindability } from './repair';
+import { MAINLINE_LABEL } from './manifold';
 
 // ---------------------------------------------------------------------------
 // Thresholds. Every one of these has a source; none of them is a taste call.
@@ -330,10 +332,16 @@ export const CLEAN_PLAN_LINE = 'Nothing to fix — every station waters what it 
  * Pass `stationIds` — every station in the plan, in plan order — to give the
  * quiet stations their clean bill too; without it the report only covers the
  * stations that turned something up.
+ *
+ * Pass `plan` as well and the report opens with the two things that are true
+ * of the WHOLE yard rather than of any one station (T-023-02, repair.ts): how
+ * much of it one break takes down, and how much of its pipe somebody could
+ * find again. Leave it out and the report is exactly what it was.
  */
 export function renderAuditReport(
 	findings: readonly AuditFinding[],
-	stationIds?: readonly string[]
+	stationIds?: readonly string[],
+	plan?: IrrigationPlan
 ): string {
 	const byStation = new Map<string, AuditFinding[]>();
 	for (const f of findings) {
@@ -344,6 +352,14 @@ export function renderAuditReport(
 
 	const ids = stationIds ?? [...byStation.keys()];
 	const lines: string[] = ['# What the walk-through found', ''];
+
+	if (plan) {
+		lines.push('## The whole yard', '');
+		lines.push(`- ${blastRadiusLine(blastRadius(plan))}`);
+		const main = planFindability(plan).find((f) => f.id === MAINLINE_LABEL);
+		if (main) lines.push(`- ${findabilityNote(main)}.`);
+		lines.push('');
+	}
 
 	if (ids.length === 0) {
 		lines.push(CLEAN_PLAN_LINE, '');
